@@ -843,8 +843,11 @@ async fn test_r15_05_and_06_concurrent_controllers_delete_current_order_and_reco
     // 4. R15-06 Failure injection: attach a real AudioSink that fails on the 2nd prepare(),
     //    start playing a valid track, then attempt a jump to a 2nd track AND a queue transfer
     //    to a deleted file. Both MUST fail cleanly and leave SQLite + PlaybackEngine coherent!
+    let prepares_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let write_bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     struct FailOnSecondPrepareSink {
-        prepares: std::sync::atomic::AtomicUsize,
+        prepares: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        write_bytes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         state: michi_playback::SinkState,
     }
     #[async_trait::async_trait]
@@ -872,7 +875,14 @@ async fn test_r15_05_and_06_concurrent_controllers_delete_current_order_and_reco
             Ok(())
         }
         async fn write_pcm(&mut self, data: &[u8]) -> Result<usize, michi_playback::PlaybackError> {
+            self.write_bytes
+                .fetch_add(data.len(), std::sync::atomic::Ordering::SeqCst);
             self.state = michi_playback::SinkState::AudioFlowing;
+            // Realistic 48kHz stereo s16le (192,000 B/s) sink backpressure so ffmpeg does not
+            // drain a 3-second WAV to EOF in ~50ms on contended CI runners before the jump fires
+            // (MS-009). Bounded well below the engine's 250ms per-write timeout.
+            let pace_ms = (data.len() as u64 * 1000 / 192_000).clamp(5, 25);
+            tokio::time::sleep(std::time::Duration::from_millis(pace_ms)).await;
             Ok(data.len())
         }
         async fn pause(&mut self) -> Result<(), michi_playback::PlaybackError> {
@@ -956,7 +966,8 @@ async fn test_r15_05_and_06_concurrent_controllers_delete_current_order_and_reco
         .await
         .unwrap();
     let sink = FailOnSecondPrepareSink {
-        prepares: std::sync::atomic::AtomicUsize::new(0),
+        prepares: prepares_counter.clone(),
+        write_bytes: write_bytes_counter.clone(),
         state: michi_playback::SinkState::Ready,
     };
     state
@@ -991,7 +1002,31 @@ async fn test_r15_05_and_06_concurrent_controllers_delete_current_order_and_reco
         .unwrap()
         .to_string();
 
+    let version_pre_jump = add_bad_res["queue_version"].as_u64().unwrap();
+    let items_pre_jump: Vec<String> =
+        sqlx::query_scalar::<_, String>("SELECT id FROM queue_items ORDER BY position ASC")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+
     let snap_before_jump = state.playback_engine.snapshot().await.unwrap();
+    assert!(
+        snap_before_jump.lifecycle.is_playing()
+            || snap_before_jump.lifecycle == michi_playback::PlaybackLifecycle::Preparing
+            || snap_before_jump.lifecycle == michi_playback::PlaybackLifecycle::Buffering,
+        "engine must still be active on paced sink before failing jump, got {:?}",
+        snap_before_jump.lifecycle
+    );
+    assert_eq!(
+        snap_before_jump.sinks.len(),
+        1,
+        "fail-inject sink must remain attached before failing jump"
+    );
+    assert_eq!(
+        prepares_counter.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly 1 prepare() must have occurred prior to jump"
+    );
     let (st_jump_fail, _jump_err) = send_json(
         &app,
         "POST",
@@ -1005,7 +1040,17 @@ async fn test_r15_05_and_06_concurrent_controllers_delete_current_order_and_reco
         st_jump_fail.is_server_error(),
         "jump failing in sink prepare must return 5xx, got {st_jump_fail}"
     );
+    assert_eq!(
+        prepares_counter.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "jump itself must have invoked the 2nd failing sink.prepare()"
+    );
     let snap_after_jump = state.playback_engine.snapshot().await.unwrap();
+    assert_eq!(
+        snap_after_jump.lifecycle,
+        michi_playback::PlaybackLifecycle::Failed,
+        "failed sink prepare during jump must transition engine lifecycle to Failed"
+    );
     assert_eq!(
         snap_after_jump.current_track.as_ref().map(|t| t.id),
         snap_before_jump.current_track.as_ref().map(|t| t.id),
@@ -1021,13 +1066,22 @@ async fn test_r15_05_and_06_concurrent_controllers_delete_current_order_and_reco
     let _ = std::fs::remove_file(music_dir.join("corrupt_target.wav"));
     let (st_before, q_before) = send_json(&app, "GET", "/api/v1/queue", &auth, None, false).await;
     assert_eq!(st_before, StatusCode::OK);
+    assert_eq!(q_before["queue_degraded"], false);
     let version_before = q_before["queue_version"].as_u64().unwrap();
+    assert_eq!(
+        version_before, version_pre_jump,
+        "failed jump must not bump queue_version"
+    );
     let items_before: Vec<String> = q_before["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|i| i["id"].as_str().unwrap().to_string())
         .collect();
+    assert_eq!(
+        items_before, items_pre_jump,
+        "failed jump must preserve SQLite queue items unchanged"
+    );
 
     let (st_fail, _fail_body) = send_json(
         &app,

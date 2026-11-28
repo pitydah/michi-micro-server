@@ -1,0 +1,58 @@
+# KILLCRITIC R1.7.1 — Independent ZimaOS Test / Lab Installation Compose (Modality A — R171-08)
+#
+# IMPORTANT SAFETY RULES:
+#   - Uses the EXACT immutable R1.7.1 image tag imported from the verified OCI tarball
+#     (NEVER `:latest`, NEVER `1.0.0-rc.3`, NEVER `1.0.0-rc.4`).
+#   - Mounts STRICTLY ISOLATED ZimaOS lab volumes under `/DATA/AppData/michi-r171-lab/...`
+#     (NEVER mounts production `/DATA/AppData/michi` or `/DATA/Media/Music`).
+#   - Uses differentiated TCP ports (`19090` HTTP / `19443` HTTPS) so it does not collide
+#     with an existing production Michi Micro Server on `9090` / `9443`.
+#   - Requires an explicit strong password (`MICHI_R171_ADMIN_PASS`) — NO hardcoded default.
+#   - Uses `network_mode: host` (NO `privileged: true`) for automatic LAN Whisker multicast
+#     (`224.0.0.167:53318`) and mDNS (`_michi-link._tcp.local.`).
+#   - NEVER run `docker compose down -v` on any production stack.
+
+name: michi-micro-server-r171-lab
+services:
+  michi-micro-server-r171-lab:
+    image: ${MICHI_R171_IMAGE:?Set MICHI_R171_IMAGE to exact imported tag e.g. michi-micro-server:r1.7.1-<shortsha>}
+    container_name: michi-micro-server-r171-lab
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${MICHI_R171_CONFIG_PATH:-/DATA/AppData/michi-r171-lab/config}
+        target: /config
+      - type: bind
+        source: ${MICHI_R171_CACHE_PATH:-/DATA/AppData/michi-r171-lab/cache}
+        target: /cache
+      - type: bind
+        source: ${MICHI_R171_MUSIC_PATH:-/DATA/AppData/michi-r171-lab/music}
+        target: /music
+        read_only: true
+    environment:
+      - TZ=${TZ:-UTC}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - MICHI_PORT=${MICHI_R171_PORT:-19090}
+      - MICHI_TLS_PORT=${MICHI_R171_TLS_PORT:-19443}
+      - MICHI_PUBLIC_HTTPS_URL=${MICHI_R171_PUBLIC_HTTPS_URL:-}
+      - MICHI_TLS_CERT_PATH=${MICHI_R171_TLS_CERT_PATH:-/config/tls/fullchain.pem}
+      - MICHI_TLS_KEY_PATH=${MICHI_R171_TLS_KEY_PATH:-/config/tls/server.key}
+      - MICHI_MUSIC_PATH=/music
+      - MICHI_CONFIG_PATH=/config
+      - MICHI_CACHE_PATH=/cache
+      - MICHI_DATABASE=sqlite:///config/michi.db
+      - MICHI_AUTH_USERNAME=${MICHI_R171_ADMIN_USER:-labadmin}
+      - MICHI_AUTH_PASSWORD=${MICHI_R171_ADMIN_PASS:?Set MICHI_R171_ADMIN_PASS explicitly (no hardcoded default)}
+      - MICHI_ADVERTISE_HOST=${MICHI_ADVERTISE_HOST:-}
+      - MICHI_DEPLOYMENT_PLATFORM=zimaos
+      - RUST_LOG=info
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${MICHI_R171_PORT:-19090}/health/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    devices: []
+    cap_add: []

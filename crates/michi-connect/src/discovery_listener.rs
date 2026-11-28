@@ -16,6 +16,8 @@ use tracing::{debug, info, warn};
 pub struct WhiskerMetrics {
     pub packets_received: AtomicU64,
     pub announces_verified: AtomicU64,
+    pub client_presence_verified: AtomicU64,
+    pub client_presence_rejected: AtomicU64,
     pub signature_rejected: AtomicU64,
     pub timestamp_rejected: AtomicU64,
     pub replay_rejected: AtomicU64,
@@ -108,6 +110,8 @@ pub struct WhiskerDiscoveryListener {
     multicast_port: u16,
     probe_trigger: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     probe_sources: Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, Instant>>>,
+    presence_sources:
+        Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, (u32, Instant)>>>,
 }
 
 impl WhiskerDiscoveryListener {
@@ -134,6 +138,7 @@ impl WhiskerDiscoveryListener {
             multicast_port: MULTICAST_PORT,
             probe_trigger: None,
             probe_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            presence_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -162,6 +167,7 @@ impl WhiskerDiscoveryListener {
             multicast_port: port,
             probe_trigger: None,
             probe_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            presence_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -316,6 +322,104 @@ impl WhiskerDiscoveryListener {
                 }
             }
             return false;
+        }
+
+        // R171-03 / ML-006: Additive signed client_presence over Whisker UDP multicast
+        // (<= 2048 bytes). Allows serverless foreground Mobile clients to advertise presence
+        // without inventing fake HTTP endpoints and without polluting ReceiverRegistry.
+        if let Ok(raw_val) = serde_json::from_slice::<serde_json::Value>(buf) {
+            if raw_val.get("type").and_then(|v| v.as_str()) == Some("client_presence") {
+                if buf.len() > michi_identity::MAX_CLIENT_PRESENCE_BYTES {
+                    self.metrics
+                        .client_presence_rejected
+                        .fetch_add(1, Ordering::Relaxed);
+                    self.metrics
+                        .signature_rejected
+                        .fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+                // Bounded per-source rate limit (max 12 presence packets / 10s / IP, hard cap 1024 IPs)
+                let mut allowed = true;
+                if let Ok(mut map) = self.presence_sources.lock() {
+                    if map.len() >= 1024 {
+                        map.retain(|_, (_, ts)| now.saturating_duration_since(*ts).as_secs() < 10);
+                    }
+                    if map.len() >= 1024 && !map.contains_key(&source.ip()) {
+                        allowed = false;
+                    } else {
+                        let entry = map.entry(source.ip()).or_insert((0u32, now));
+                        if now.saturating_duration_since(entry.1).as_secs() >= 10 {
+                            *entry = (1, now);
+                        } else if entry.0 >= 12 {
+                            allowed = false;
+                        } else {
+                            entry.0 += 1;
+                        }
+                    }
+                }
+                if !allowed {
+                    self.metrics
+                        .client_presence_rejected
+                        .fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+
+                let presence: michi_identity::WhiskerClientPresence =
+                    match serde_json::from_slice(buf) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            debug!(err = %e, "Whisker: rejected malformed ML-006 client_presence");
+                            self.metrics
+                                .client_presence_rejected
+                                .fetch_add(1, Ordering::Relaxed);
+                            self.metrics
+                                .signature_rejected
+                                .fetch_add(1, Ordering::Relaxed);
+                            return false;
+                        }
+                    };
+
+                match self.engine.verify_client_presence(&presence, Some(source)) {
+                    Ok(TrustLevel::Verified(_michi_id)) => {
+                        self.metrics
+                            .client_presence_verified
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .announces_verified
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .last_verified_announce_at
+                            .store(now_epoch_ms, Ordering::Relaxed);
+                        self.scent.observe_client_presence(&presence, source, now);
+                        return true;
+                    }
+                    Err(michi_identity::IdentityError::TimestampOutOfWindow) => {
+                        self.metrics
+                            .timestamp_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .client_presence_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        return false;
+                    }
+                    Err(michi_identity::IdentityError::ReplayDetected) => {
+                        self.metrics.replay_rejected.fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .client_presence_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        return false;
+                    }
+                    Ok(_) | Err(_) => {
+                        self.metrics
+                            .signature_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .client_presence_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        return false;
+                    }
+                }
+            }
         }
 
         let announce: Announce = match serde_json::from_slice(buf) {

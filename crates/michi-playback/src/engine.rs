@@ -479,6 +479,8 @@ impl PlaybackEngine {
             }
             RepeatMode::All => {
                 if !self.queue.is_empty() {
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     if self.play_order_pos + 1 >= self.play_order.len() {
                         if self.shuffle {
                             self.recompute_play_order_new_cycle(self.queue_index);
@@ -492,6 +494,8 @@ impl PlaybackEngine {
                     let next_track = self.queue[self.queue_index].clone();
                     info!("repeat all: advancing to track {}", next_track.id);
                     if let Err(e) = self.start_playback_internal(next_track, 0).await {
+                        self.play_order_pos = prev_play_order_pos;
+                        self.queue_index = prev_queue_index;
                         self.fail_playback(e).await;
                     }
                     return;
@@ -499,11 +503,15 @@ impl PlaybackEngine {
             }
             RepeatMode::Off => {
                 if !self.queue.is_empty() && self.play_order_pos + 1 < self.play_order.len() {
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     self.play_order_pos += 1;
                     self.queue_index = self.play_order[self.play_order_pos];
                     let next_track = self.queue[self.queue_index].clone();
                     info!("queue advance: next track {}", next_track.id);
                     if let Err(e) = self.start_playback_internal(next_track, 0).await {
+                        self.play_order_pos = prev_play_order_pos;
+                        self.queue_index = prev_queue_index;
                         self.fail_playback(e).await;
                     }
                     return;
@@ -578,6 +586,10 @@ impl PlaybackEngine {
         }
 
         if prepared.is_empty() {
+            if let Some(mut d) = self.decoder.take() {
+                let _ = d.stop().await;
+            }
+            self.playing_started_at = None;
             self.state = PlaybackLifecycle::Failed;
             self.output_health = "failed".to_string();
             self.last_error = Some("all output sinks failed to prepare".to_string());
@@ -747,7 +759,9 @@ impl PlaybackEngine {
                     .unwrap_or(0);
                 let target_track = self.queue[index].clone();
 
-                if (self.state.is_playing() || self.state == PlaybackLifecycle::Preparing)
+                if (self.state.is_playing()
+                    || self.state == PlaybackLifecycle::Preparing
+                    || self.state == PlaybackLifecycle::Buffering)
                     && !self.sinks.is_empty()
                 {
                     let res = self.start_playback_internal(target_track, 0).await;
@@ -1246,7 +1260,9 @@ impl PlaybackEngine {
                 self.recompute_play_order(index);
                 let target_track = self.queue[index].clone();
 
-                if (self.state.is_playing() || self.state == PlaybackLifecycle::Preparing)
+                if (self.state.is_playing()
+                    || self.state == PlaybackLifecycle::Preparing
+                    || self.state == PlaybackLifecycle::Buffering)
                     && !self.sinks.is_empty()
                 {
                     match self
@@ -2603,5 +2619,33 @@ mod tests {
             PlaybackLifecycle::Ended,
             "EOF on D after deleting C must reach Ended, never backtrack to B"
         );
+    }
+
+    #[tokio::test]
+    async fn test_r171_ms009_eof_advance_failure_preserves_queue_index_coherence() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+
+        // Playing A (index 0) with no sinks (simulates sink preparation failure on advance to B)
+        engine.queue = vec![a.clone(), b.clone()];
+        engine.queue_index = 0;
+        engine.recompute_play_order(0);
+        engine.current_track = Some(a.clone());
+        engine.state = PlaybackLifecycle::Playing;
+
+        engine.handle_eof().await;
+        assert_eq!(engine.state, PlaybackLifecycle::Failed);
+        assert_eq!(
+            engine.current_track.as_ref().map(|t| t.id),
+            Some(a.id),
+            "current_track remains A when EOF advance fails"
+        );
+        assert_eq!(
+            engine.queue_index, 0,
+            "MS-009: queue_index must roll back to 0 when EOF auto-advance fails so it never diverges from current_track"
+        );
+        assert_eq!(engine.play_order_pos, 0);
     }
 }

@@ -1,9 +1,9 @@
-# MICHI MICRO SERVER ↔ MICHI MUSIC MOBILE — START HERE (R1.7 Final Closure)
+# MICHI MICRO SERVER ↔ MICHI MUSIC MOBILE — START HERE (R1.7.1 Final Corrective Closure)
 
 > **HONESTY BOUNDARY — READ FIRST**
-> - `LINK_CONTRACT_COMPLETE = YES` (`pitydah/michi-link` `main` @ `29694930925a423d87912810759f4275da707e41`, CI `46182646555` 6/6 PASS).
-> - `SERVER_IMPLEMENTATION_COMPLETE = YES` (`pitydah/michi-micro-server` `refactor/killcritic-interop-r1`, PR #26 — all R1–R1.7 contracts, zero-config discovery, endpoint PoP, Home, AirCat, Michi Control, isolated Lab & OCI builder complete).
-> - `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = LOTE_04_PUBLISHED_LOTE_05_IN_PROGRESS` (audited read-only at `pitydah/michi-music-mobile` @ `bebba958f1e6bcf979ced3804e31d2a9958af57d`, CI `46175477719` PASS; OpenCode is sole authorized Mobile developer).
+> - `LINK_CONTRACT_COMPLETE = YES` (`pitydah/michi-link` `main` @ `3dcf34a5f5dff6dcdf256a33769e801a04572f19`, CI `46201544017` 6/6 PASS — includes `ML-006` serverless Mobile presence over Whisker).
+> - `SERVER_IMPLEMENTATION_COMPLETE = YES` (`pitydah/michi-micro-server` `refactor/killcritic-interop-r1`, PR #26 — `MS-009` fixed + 30/30 stress verified, `ML-006` consumed, `MS-010` clean-tree provenance enforced, PoP multi-origin memory cap hardened, Lab & ZimaOS Modality A/B deliverables complete).
+> - `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = LOTE_05_PUBLISHED` (audited read-only at `pitydah/michi-music-mobile` @ `1e6ddac0f940392b0f135bc587ef412867111f0f` / LOTE 05 `6231a8c3215fac13f36b3ea65927013359d7ed1c`; OpenCode is sole authorized Mobile developer).
 > - `ANDROID_REAL_DEVICE_E2E = NOT_RUN`
 > - `ZIMAOS_ANDROID_PHYSICAL_E2E = NOT_RUN`
 >

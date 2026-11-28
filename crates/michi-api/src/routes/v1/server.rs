@@ -210,12 +210,17 @@ pub async fn discovery_status_handler(State(state): State<AppState>) -> Json<ser
     Json(build_discovery_diagnostics_json(&state).await)
 }
 
-/// POST /api/v1/identity/prove (R17-03)
+pub const IDENTITY_PROOF_MAX_ORIGINS: usize = 4096;
+pub const IDENTITY_PROOF_WINDOW_SECS: u64 = 60;
+pub const IDENTITY_PROOF_MAX_PER_WINDOW: u32 = 10;
+
+/// POST /api/v1/identity/prove (R17-03 / R171-04)
 ///
-/// Public, unauthenticated, strictly rate-limited (10 req/min/IP) endpoint identity
-/// proof-of-possession. Allows clients discovering this server via unsigned mDNS or manual IP
-/// to verify live Ed25519 private-key possession without enrollment or TLS.
-/// Grants ZERO Home trust, membership, or permissions.
+/// Public, unauthenticated, strictly rate-limited (10 req/min/IP, hard-capped at
+/// `IDENTITY_PROOF_MAX_ORIGINS` concurrent origins to prevent multi-origin OOM)
+/// endpoint identity proof-of-possession. Allows clients discovering this server
+/// via unsigned mDNS or manual IP to verify live Ed25519 private-key possession
+/// without enrollment or TLS. Grants ZERO Home trust, membership, or permissions.
 pub async fn identity_prove_handler(
     connect_info: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
     headers: axum::http::HeaderMap,
@@ -232,13 +237,27 @@ pub async fn identity_prove_handler(
             .identity_proof_attempts
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if guard.len() > 10_000 {
-            guard.retain(|_, (_, ts)| now.duration_since(*ts).as_secs() <= 60);
+        if guard.len() >= IDENTITY_PROOF_MAX_ORIGINS {
+            guard.retain(|_, (_, ts)| {
+                now.duration_since(*ts).as_secs() <= IDENTITY_PROOF_WINDOW_SECS
+            });
+            if guard.len() >= IDENTITY_PROOF_MAX_ORIGINS && !guard.contains_key(&client_ip) {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(serde_json::json!({
+                        "error": {
+                            "code": "RATE_LIMITED",
+                            "message": "Too many identity proof requests across origins. Retry after 60 seconds.",
+                            "details": {}
+                        }
+                    })),
+                ));
+            }
         }
         let entry = guard.entry(client_ip).or_insert((0u32, now));
-        if now.duration_since(entry.1).as_secs() > 60 {
+        if now.duration_since(entry.1).as_secs() > IDENTITY_PROOF_WINDOW_SECS {
             *entry = (1, now);
-        } else if entry.0 >= 10 {
+        } else if entry.0 >= IDENTITY_PROOF_MAX_PER_WINDOW {
             return Err((
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(serde_json::json!({

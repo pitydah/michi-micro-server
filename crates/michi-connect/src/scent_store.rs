@@ -99,23 +99,46 @@ pub enum ScentEvent {
     },
 }
 
-/// Ecosystem peer observed via Whisker UDP or mDNS across all Michi roles
-/// (Player, Mobile, Stream, peer Micro Server) without polluting `ReceiverRegistry`.
+/// Ecosystem peer observed via Whisker UDP (`Announce` or ML-006 `client_presence`)
+/// or mDNS across all Michi roles (Player, Mobile, Stream, peer Micro Server) without
+/// polluting `ReceiverRegistry`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EcosystemPeerRecord {
     pub michi_id: String,
     pub device_id: String,
     pub name: String,
     pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub roles: Vec<String>,
-    pub host: String,
-    pub port: u16,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_source_ip: Option<String>,
+    pub presence_mode: String,
+    pub reachable_http: bool,
     pub verified: bool,
     pub michi_home_id: Option<String>,
+    pub ttl_seconds: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_generation: Option<u64>,
+    #[serde(default)]
+    pub capabilities: std::collections::BTreeMap<String, bool>,
     pub source: String,
     pub last_seen_at: String,
     #[serde(skip)]
     pub last_seen_instant: Option<Instant>,
+}
+
+impl EcosystemPeerRecord {
+    /// Returns true if this peer's presence is still within its declared TTL at `now`.
+    pub fn is_fresh_at(&self, now: Instant) -> bool {
+        let ttl = Duration::from_secs(self.ttl_seconds.clamp(15, 300) as u64);
+        self.last_seen_instant
+            .is_some_and(|t| now.saturating_duration_since(t) < ttl)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -141,8 +164,8 @@ impl ScentStore {
         }
     }
 
-    /// Observe any verified Michi ecosystem peer (Player, Mobile, Stream, Server)
-    /// keyed strictly by `michi_id` (deduplicated across IP/device_id changes).
+    /// Observe any verified Michi ecosystem peer announcing a server/receiver endpoint
+    /// (`discovery-announce.schema.json`), keyed strictly by `michi_id`.
     #[allow(clippy::too_many_arguments)]
     pub fn observe_ecosystem_peer(
         &self,
@@ -159,6 +182,7 @@ impl ScentStore {
         now: Instant,
     ) {
         if let Ok(mut map) = self.ecosystem_peers.write() {
+            let observed_ip = host.clone();
             map.insert(
                 michi_id.clone(),
                 EcosystemPeerRecord {
@@ -166,11 +190,19 @@ impl ScentStore {
                     device_id,
                     name,
                     service,
+                    device_type: None,
+                    version: None,
                     roles,
-                    host,
-                    port,
+                    host: Some(host),
+                    port: Some(port),
+                    observed_source_ip: Some(observed_ip),
+                    presence_mode: "server_announce".to_string(),
+                    reachable_http: true,
                     verified,
                     michi_home_id,
+                    ttl_seconds: SCENT_EXPIRY_TIMEOUT.as_secs() as u32,
+                    presence_generation: None,
+                    capabilities: std::collections::BTreeMap::new(),
                     source: source.to_string(),
                     last_seen_at: chrono::Utc::now().to_rfc3339(),
                     last_seen_instant: Some(now),
@@ -179,21 +211,105 @@ impl ScentStore {
         }
     }
 
-    /// Returns all currently fresh (within `SCENT_EXPIRY_TIMEOUT`) observed ecosystem peers.
-    pub fn list_ecosystem_peers(&self) -> Vec<EcosystemPeerRecord> {
-        let now = Instant::now();
+    /// Observe a cryptographically verified ML-006 `WhiskerClientPresence` payload
+    /// (e.g. serverless foreground Android `michi-mobile`). Keyed strictly by `michi_id`,
+    /// deduplicating IP/name/generation updates, NEVER inventing an HTTP endpoint for
+    /// `serverless_client`, and NEVER polluting `ReceiverRegistry` / `self.records`.
+    pub fn observe_client_presence(
+        &self,
+        presence: &michi_identity::WhiskerClientPresence,
+        source: SocketAddr,
+        now: Instant,
+    ) {
+        let reachable_http = presence.has_http_endpoint();
+        let roles: Vec<String> = presence
+            .roles
+            .iter()
+            .map(|r| r.as_str().to_string())
+            .collect();
+        let ttl = presence.ttl_seconds.clamp(
+            michi_identity::CLIENT_PRESENCE_TTL_MIN_SECS,
+            michi_identity::CLIENT_PRESENCE_TTL_MAX_SECS,
+        );
+        if let Ok(mut map) = self.ecosystem_peers.write() {
+            // Bounded capacity guard (prevent unbounded memory growth from unique forged/rotated IDs)
+            if map.len() >= 1024 && !map.contains_key(&presence.michi_id) {
+                map.retain(|_, p| p.is_fresh_at(now));
+            }
+            if map.len() >= 1024 && !map.contains_key(&presence.michi_id) {
+                warn!(
+                    "Scent: ecosystem_peers table at capacity (1024); dropping new client presence"
+                );
+                return;
+            }
+            map.insert(
+                presence.michi_id.clone(),
+                EcosystemPeerRecord {
+                    michi_id: presence.michi_id.clone(),
+                    device_id: presence.device_id.clone(),
+                    name: presence.name.clone(),
+                    service: presence.service.as_str().to_string(),
+                    device_type: Some(presence.device_type.as_str().to_string()),
+                    version: Some(presence.version.clone()),
+                    roles,
+                    host: if reachable_http {
+                        presence.host.clone()
+                    } else {
+                        None
+                    },
+                    port: if reachable_http { presence.port } else { None },
+                    observed_source_ip: Some(source.ip().to_string()),
+                    presence_mode: presence.presence_mode.as_str().to_string(),
+                    reachable_http,
+                    verified: true,
+                    michi_home_id: presence.michi_home_id.clone(),
+                    ttl_seconds: ttl,
+                    presence_generation: Some(presence.presence_generation),
+                    capabilities: presence.capabilities.clone(),
+                    source: "WHISKER_CLIENT_PRESENCE".to_string(),
+                    last_seen_at: chrono::Utc::now().to_rfc3339(),
+                    last_seen_instant: Some(now),
+                },
+            );
+        }
+    }
+
+    /// Returns all currently fresh observed ecosystem peers at `now`.
+    pub fn list_ecosystem_peers_at(&self, now: Instant) -> Vec<EcosystemPeerRecord> {
         self.ecosystem_peers
             .read()
-            .map(|m| {
-                m.values()
-                    .filter(|p| {
-                        p.last_seen_instant
-                            .is_some_and(|t| now.duration_since(t) < SCENT_EXPIRY_TIMEOUT)
-                    })
-                    .cloned()
-                    .collect()
-            })
+            .map(|m| m.values().filter(|p| p.is_fresh_at(now)).cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Returns all currently fresh observed ecosystem peers.
+    pub fn list_ecosystem_peers(&self) -> Vec<EcosystemPeerRecord> {
+        self.list_ecosystem_peers_at(Instant::now())
+    }
+
+    /// Returns true if `michi_id` has a fresh, cryptographically verified ecosystem peer record at `now`.
+    pub fn is_verified_ecosystem_peer_online_at(&self, michi_id: &str, now: Instant) -> bool {
+        self.ecosystem_peers
+            .read()
+            .ok()
+            .and_then(|m| m.get(michi_id).map(|p| p.verified && p.is_fresh_at(now)))
+            .unwrap_or(false)
+    }
+
+    /// Returns true if `michi_id` has a fresh, cryptographically verified ecosystem peer record now.
+    pub fn is_verified_ecosystem_peer_online(&self, michi_id: &str) -> bool {
+        self.is_verified_ecosystem_peer_online_at(michi_id, Instant::now())
+    }
+
+    /// Explicitly removes expired ecosystem peer records (called periodically by expiry sweeper).
+    pub fn prune_expired_ecosystem_peers(&self, now: Instant) -> usize {
+        if let Ok(mut map) = self.ecosystem_peers.write() {
+            let before = map.len();
+            map.retain(|_, p| p.is_fresh_at(now));
+            before.saturating_sub(map.len())
+        } else {
+            0
+        }
     }
 
     /// Subscribe to typed presence events.
@@ -507,6 +623,8 @@ impl ScentStore {
         for ev in &events {
             let _ = self.event_tx.send(ev.clone());
         }
+
+        self.prune_expired_ecosystem_peers(now);
 
         events
     }

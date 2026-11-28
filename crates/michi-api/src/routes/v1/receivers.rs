@@ -2285,9 +2285,18 @@ pub async fn whisker_discovery_handler(State(state): State<AppState>) -> Json<se
                 "device_id": p.device_id,
                 "name": p.name,
                 "service": p.service,
+                "device_type": p.device_type,
+                "version": p.version,
                 "roles": p.roles,
                 "host": p.host,
                 "port": p.port,
+                "observed_source_ip": p.observed_source_ip,
+                "presence_mode": p.presence_mode,
+                "presence_generation": p.presence_generation,
+                "ttl_seconds": p.ttl_seconds,
+                "capabilities": p.capabilities,
+                "reachable": p.reachable_http,
+                "signed_identity": p.verified,
                 "verified": p.verified,
                 "michi_home_id": p.michi_home_id,
                 "source": p.source,
@@ -2312,6 +2321,8 @@ pub async fn whisker_discovery_handler(State(state): State<AppState>) -> Json<se
         "last_packet_at": if last_packet > 0 { Some(last_packet) } else { None },
         "packets_received": metrics.packets_received.load(std::sync::atomic::Ordering::Relaxed),
         "announces_verified": metrics.announces_verified.load(std::sync::atomic::Ordering::Relaxed),
+        "client_presence_verified": metrics.client_presence_verified.load(std::sync::atomic::Ordering::Relaxed),
+        "client_presence_rejected": metrics.client_presence_rejected.load(std::sync::atomic::Ordering::Relaxed),
         "signature_rejected": metrics.signature_rejected.load(std::sync::atomic::Ordering::Relaxed),
         "timestamp_rejected": metrics.timestamp_rejected.load(std::sync::atomic::Ordering::Relaxed),
         "replay_rejected": metrics.replay_rejected.load(std::sync::atomic::Ordering::Relaxed),
@@ -2600,7 +2611,10 @@ pub async fn home_roster_handler(
                     state.scent_store.effective_presence_now(&rec)
                         == michi_connect::scent_store::EffectivePresence::VerifiedOnline
                 })
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || state
+                    .scent_store
+                    .is_verified_ecosystem_peer_online(&m.device_michi_id);
 
             let projection = evaluate_home_member_presence(
                 revoked,

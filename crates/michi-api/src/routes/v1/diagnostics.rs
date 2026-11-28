@@ -612,15 +612,26 @@ pub async fn diagnostics_handler(State(state): State<AppState>) -> Json<Diagnost
     let discovery_publisher =
         crate::routes::v1::server::build_discovery_diagnostics_json(&state).await;
 
-    // R16-10: Project observed ecosystem peers (Mobile, Player, Stream, Server) with orthogonal states
+    // R16-10 / R171-03: Project observed ecosystem peers (Mobile ML-006, Player, Stream, Server)
+    // with strictly orthogonal states: never mark serverless Mobile HTTP-reachable and never
+    // conflate signed presence with Home membership or authenticated session.
     let home_id = state.home_root_authority.home_id();
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let revoked_ids: std::collections::HashSet<String> =
+        michi_db::list_home_revocations_db(&state.db, &home_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.revoked_device_michi_id)
+            .collect();
     let enrolled_ids: std::collections::HashSet<String> =
         michi_db::list_home_members(&state.db, &home_id)
             .await
             .unwrap_or_default()
             .into_iter()
-            .filter(|m| !m.revoked && m.home_id == home_id)
+            .filter(|m| {
+                !m.revoked && m.home_id == home_id && !revoked_ids.contains(&m.device_michi_id)
+            })
             .map(|m| m.device_michi_id)
             .collect();
     let ecosystem_peers: Vec<serde_json::Value> = state
@@ -628,30 +639,41 @@ pub async fn diagnostics_handler(State(state): State<AppState>) -> Json<Diagnost
         .list_ecosystem_peers()
         .into_iter()
         .map(|p| {
-            let is_home_member = enrolled_ids.contains(&p.michi_id);
-            let is_authenticated = state
-                .aircat_security
-                .has_active_home_session(&p.michi_id, now_ms);
-            let receiver_available = p.roles.iter().any(|r| r == "audio_receiver");
-            let controller_available = p
-                .roles
-                .iter()
-                .any(|r| r == "remote_controller" || r == "mobile_player" || r == "desktop_player");
+            let is_revoked = revoked_ids.contains(&p.michi_id);
+            let is_home_member = !is_revoked && enrolled_ids.contains(&p.michi_id);
+            let is_authenticated = !is_revoked
+                && state
+                    .aircat_security
+                    .has_active_home_session(&p.michi_id, now_ms);
+            let receiver_available = !is_revoked && p.roles.iter().any(|r| r == "audio_receiver");
+            let controller_available = !is_revoked
+                && p.roles.iter().any(|r| {
+                    r == "remote_controller" || r == "mobile_player" || r == "desktop_player"
+                });
             serde_json::json!({
                 "michi_id": p.michi_id,
                 "device_id": p.device_id,
                 "name": p.name,
                 "service": p.service,
+                "device_type": p.device_type,
+                "version": p.version,
                 "roles": p.roles,
                 "host": p.host,
                 "port": p.port,
+                "observed_source_ip": p.observed_source_ip,
+                "presence_mode": p.presence_mode,
+                "presence_generation": p.presence_generation,
+                "ttl_seconds": p.ttl_seconds,
+                "capabilities": p.capabilities,
                 "source": p.source,
                 "last_seen_at": p.last_seen_at,
                 "discovered": true,
-                "reachable": true,
+                "signed_identity": p.verified,
+                "reachable": p.reachable_http,
                 "verified": p.verified,
                 "home_member": is_home_member,
                 "authenticated": is_authenticated,
+                "revoked": is_revoked,
                 "receiver_available": receiver_available,
                 "controller_available": controller_available,
             })
