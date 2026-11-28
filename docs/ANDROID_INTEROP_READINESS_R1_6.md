@@ -1,7 +1,7 @@
 # Michi Micro Server — KILLCRITIC R1.6 Readiness & Zero-Configuration Discovery Runbook
 
 > **HONESTY BOUNDARY**
-> - **Michi Link (`main`)**: Frozen at `7c5eef8725954985005a83ada746e2b4f7780ba9` (CI run `46150399392` 6/6 PASS).
+> - **Michi Link (`main`)**: Frozen at `710cc1753ed2534883469d72981dbaf7f99b766f` (docs alignment over `7c5eef8` CI run `46150399392` 6/6 PASS).
 > - **Michi Micro Server (`refactor/killcritic-interop-r1`, PR #26)**: Certified at R1.6 (Levels A, B, C, D).
 > - **Michi Music Mobile (`master` @ `31fd1477e54242e2fbe0fd40ce4aadda8774166c`, read-only)**: `PARTIAL_IN_PROGRESS` (OpenCode is sole authorized implementer).
 > - **`ANDROID_REAL_DEVICE_E2E = NOT_RUN`** — physical Android verification on LAN awaits OpenCode + physical phone execution (see Section 5).

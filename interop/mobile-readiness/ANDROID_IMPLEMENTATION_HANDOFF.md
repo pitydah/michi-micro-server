@@ -2,7 +2,7 @@
 
 > **READ-ONLY AUDIT BASELINE**: `pitydah/michi-music-mobile` (`master` @ `31fd1477e54242e2fbe0fd40ce4aadda8774166c`, CI run `46105945553` 9/9 PASS, MIM declared 90%, R1.5/R1.6 consumer adoption pending).
 > **STATUS**: `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = PARTIAL_IN_PROGRESS` (OpenCode is the sole authorized implementer for Mobile).
-> **NORMATIVE PIN**: `pitydah/michi-link` (`main` @ `7c5eef8725954985005a83ada746e2b4f7780ba9`, CI `46150399392` 6/6 PASS).
+> **NORMATIVE PIN**: `pitydah/michi-link` (`main` @ `710cc1753ed2534883469d72981dbaf7f99b766f`).
 
 ## 1. Workarounds OpenCode Can Now DELETE in Mobile (Resolved at Server Origin in R1.5)
 
@@ -17,7 +17,7 @@
 
 ## 2. Exact Next Implementation Steps for OpenCode
 
-1. **Sync `michi-link` Contract Reference** to `7c5eef8725954985005a83ada746e2b4f7780ba9` and add JVM contract tests against `tests/vectors/interop/r15-queue-playback-vectors.json` and `tests/vectors/interop/r16-universal-discovery-vectors.json` (keeping `HomeAuthCryptoTest` against `micro-mobile-interop-vectors.json` 100% green).
+1. **Sync `michi-link` Contract Reference** to `710cc1753ed2534883469d72981dbaf7f99b766f` and add JVM contract tests against `tests/vectors/interop/r15-queue-playback-vectors.json` and `tests/vectors/interop/r16-universal-discovery-vectors.json` (keeping `HomeAuthCryptoTest` against `micro-mobile-interop-vectors.json` 100% green).
 2. **Adopt Zero-Configuration Dual-Transport Discovery (R1.6)**:
    - **Whisker UDP Multicast (`224.0.0.167:53318`)**: Existing `LinkDiscovery.kt` + `LinkAnnounceSourceBindingPolicy` now matches the server's per-interface `IP_MULTICAST_IF` broadcast (`announce.host == UDP source IP`, fast `0s/2s/5s` bootstrap burst → `< 5s` detection).
    - **mDNS / Android `NsdManager` (`_michi-link._tcp.`)**: Add `NsdManager` browser alongside Whisker to close the documented Mobile discovery gap; validate `BLAKE3(public_key) == michi_id` from secret-free TXT properties (`mdns-txt-record.schema.json`), deduplicate by `michi_id`, and confirm via `GET /api/v1/server/info` (parsing `device_type`, `ready`, `tls_ready`, `tls_port`, `discovery`).

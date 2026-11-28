@@ -1,6 +1,6 @@
 # Contract Index (R1.6 Frozen)
 
-All schemas and signed golden vectors below live in the pinned `vendor/michi-link` submodule (`7c5eef8725954985005a83ada746e2b4f7780ba9`, CI run `46150399392` 6/6 PASS). **Do not duplicate or re-sign vectors** — consume directly from `vendor/michi-link`.
+All schemas and signed golden vectors below live in the pinned `vendor/michi-link` submodule (`710cc1753ed2534883469d72981dbaf7f99b766f`, building on `7c5eef8` CI run `46150399392` 6/6 PASS). **Do not duplicate or re-sign vectors** — consume directly from `vendor/michi-link`.
 
 ## 1. Normative Contract Document & Rust Reference
 

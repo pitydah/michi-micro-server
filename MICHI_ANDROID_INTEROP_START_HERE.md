@@ -12,7 +12,7 @@
 ## 1. Authoritative Reading Order for OpenCode
 
 1. **[`interop/mobile-readiness/README.md`](interop/mobile-readiness/README.md)** — Package map, non-negotiable security invariants, and verification boundary.
-2. **[`interop/mobile-readiness/CONTRACT_INDEX.md`](interop/mobile-readiness/CONTRACT_INDEX.md)** — Exact JSON Schemas and golden vectors pinned in `vendor/michi-link` (`7c5eef8725954985005a83ada746e2b4f7780ba9`, CI `46150399392` 6/6 PASS).
+2. **[`interop/mobile-readiness/CONTRACT_INDEX.md`](interop/mobile-readiness/CONTRACT_INDEX.md)** — Exact JSON Schemas and golden vectors pinned in `vendor/michi-link` (`710cc1753ed2534883469d72981dbaf7f99b766f`).
 3. **[`interop/mobile-readiness/DISCOVERY.md`](interop/mobile-readiness/DISCOVERY.md)** — **R1.6 Zero-Configuration Discovery**: production Whisker announcer (`0s/2s/5s` burst, `IP_MULTICAST_IF`, LAN NIC selection), idempotent mDNS `_michi-link._tcp.local.` secret-free TXT, `/api/v1/discovery/status`, Docker `network_mode: host` vs bridge, and orthogonal ecosystem peer states.
 4. **[`interop/mobile-readiness/ENDPOINT_MATRIX.md`](interop/mobile-readiness/ENDPOINT_MATRIX.md)** — Every HTTP/HTTPS endpoint, transport requirement, auth mode, headers, preconditions, and status codes (incl. R1.6 `GET /api/v1/discovery/status` and extended `/api/v1/server/info`).
 5. **[`interop/mobile-readiness/AUTH_STATE_MACHINE.md`](interop/mobile-readiness/AUTH_STATE_MACHINE.md)** — Byte-exact Home crypto transcripts (`michi-link-*`), single-active-session rotation, R1.6 multi-server same-Home session isolation, AirCat session expiry vs revocation policy, and multi-boot reconnect.
@@ -29,7 +29,7 @@
 
 | Component | Repository / Path | Status |
 | --- | --- | --- |
-| Normative Contracts & Schemas | `pitydah/michi-link` (`main` @ `7c5eef8725954985005a83ada746e2b4f7780ba9`, vendored at `vendor/michi-link`) | Frozen R1.6 (CI run `46150399392` 6/6 PASS) |
+| Normative Contracts & Schemas | `pitydah/michi-link` (`main` @ `710cc1753ed2534883469d72981dbaf7f99b766f`, vendored at `vendor/michi-link`) | Frozen R1.6 |
 | Server Implementation | `pitydah/michi-micro-server` (`refactor/killcritic-interop-r1`, PR #26) | Certified R1.6 Server-Ready |
 | Independent LAN Diagnostic CLI | `crates/michi-connect/src/bin/michi-discovery-probe.rs` | Real Whisker + mDNS + HTTP probe (`json`/`markdown`) |
 | R1.6 Discovery, Multi-Process, Multi-Boot & Consistency Suite | `crates/michi-api/tests/interop_r1_6_discovery_cert_tests.rs` | 5/5 PASS (Levels A, B, D + R16-07..10) |
