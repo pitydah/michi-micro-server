@@ -1006,6 +1006,20 @@
       "auth": "protected"
     },
     {
+      "id": "diagnostics.discovery_refresh",
+      "surface": "settings.diagnostics",
+      "element": "button[onclick='loadDiscoveryDiagnostics()']",
+      "frontend_handler": "loadDiscoveryDiagnostics",
+      "authority": "server",
+      "endpoint": {
+        "method": "GET",
+        "path": "/api/v1/discovery/status"
+      },
+      "effect": "Fetches public zero-config Whisker/mDNS discovery publisher status, interfaces, and warnings",
+      "test": "WEBUI-ACT-DG-002",
+      "auth": "public"
+    },
+    {
       "id": "jobs.refresh",
       "surface": "settings.jobs",
       "element": "button[onclick='loadJobs()']",

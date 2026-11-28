@@ -888,6 +888,7 @@ class TestWebUIActionContractsComprehensive:
         WEBUI-ACT-BK-003: backup.restore (POST /api/v1/backup/restore)
         WEBUI-ACT-BK-004: backup.verify (GET /api/v1/backup/verify)
         WEBUI-ACT-DG-001: diagnostics.refresh (GET /api/v1/diagnostics)
+        WEBUI-ACT-DG-002: diagnostics.discovery_refresh (GET /api/v1/discovery/status)
         WEBUI-ACT-JB-001: jobs.refresh (GET /api/v1/jobs)
         WEBUI-ACT-JB-002: jobs.cancel (POST /api/v1/jobs/:id/cancel)
         WEBUI-ACT-HS-001: history.export (GET /api/v1/history/export)
@@ -897,6 +898,9 @@ class TestWebUIActionContractsComprehensive:
         # Diagnostics
         status, _ = _get(opener, "/api/v1/diagnostics")
         assert status == 200
+        status, disc_body = _get(opener, "/api/v1/discovery/status")
+        assert status == 200
+        assert "whisker" in disc_body and "mdns" in disc_body
 
         # Jobs
         status, _ = _get(opener, "/api/v1/jobs")

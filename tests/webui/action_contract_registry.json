@@ -595,6 +595,14 @@
       "auth_condition": null,
       "frontend_handler": "loadDiagnostics"
     },
+    "diagnostics.discovery_refresh": {
+      "test_id": "WEBUI-ACT-DG-002",
+      "test_file": "tests/e2e/test_webui_action_effects.py",
+      "test_function": "test_admin_and_diagnostics_actions_contract",
+      "auth": "public",
+      "auth_condition": null,
+      "frontend_handler": "loadDiscoveryDiagnostics"
+    },
     "jobs.refresh": {
       "test_id": "WEBUI-ACT-JB-001",
       "test_file": "tests/e2e/test_webui_action_effects.py",
