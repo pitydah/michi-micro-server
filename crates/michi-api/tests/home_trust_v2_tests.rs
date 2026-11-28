@@ -124,8 +124,8 @@ async fn test_home_trust_v2_info_roster_and_revocation() {
     michi_identity::home::verify_membership(&membership, root_pk, home_id, &[])
         .expect("server membership must verify under home root authority");
 
-    // 2. Register a mock receiver in registry
-    let device_michi_id = "test-device-michi-id-xyz";
+    // 2. Register a mock receiver in registry with a valid 43-char Base64URL cryptographic MichiId
+    let device_michi_id = "rz2gnw8LRcZPMln7OHAknoEL5Dg8TFyJ7utfFKJyPlE";
     let receiver_id = "rec-123";
     {
         let reg_arc = state.receiver_manager.registry().await;

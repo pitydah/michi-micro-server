@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
@@ -11,6 +11,13 @@ use crate::playback_queue::{
     snapshot_queue_items, sync_active_queue_to_engine, validate_and_load_tracks, QueueItemBackup,
 };
 use crate::AppState;
+
+#[derive(Debug, Default, Deserialize)]
+pub struct QueuePreconditionsQuery {
+    pub queue_id: Option<Uuid>,
+    pub expected_queue_version: Option<u64>,
+    pub server_boot_id: Option<Uuid>,
+}
 
 fn v1_error(
     status: StatusCode,
@@ -106,25 +113,44 @@ pub async fn queue_handler(
         None
     };
 
+    let current_item_id: Option<String> = current_index.and_then(|idx| {
+        items
+            .get(idx as usize)
+            .and_then(|it| it["id"].as_str())
+            .map(ToString::to_string)
+    });
+
     Ok(Json(serde_json::json!({
         "queue_id": active_queue_id,
         "queue_version": state.queue_coordinator.version(),
+        "server_boot_id": state.queue_coordinator.server_boot_id(),
         "queue_degraded": state.queue_coordinator.is_degraded(),
         "queue_degraded_reason": state.queue_coordinator.degraded_reason(),
         "items_count": items.len(),
         "items": items,
+        "current_item_id": current_item_id,
         "current_track_id": snap.track_id,
         "current_index": current_index,
         "position_ms": position_ms,
         "playing": is_playing,
         "volume": snap.volume,
+        "shuffle": snap.shuffle,
+        "shuffle_enabled": snap.shuffle,
+        "repeat": snap.repeat.as_str(),
+        "repeat_mode": snap.repeat.as_str(),
     })))
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueueItemsBody {
     pub track_ids: Vec<Uuid>,
+    pub position: Option<String>,
+    pub after_item_id: Option<Uuid>,
     pub name: Option<String>,
+    pub queue_id: Option<Uuid>,
+    pub expected_queue_version: Option<u64>,
+    pub server_boot_id: Option<Uuid>,
 }
 
 pub async fn queue_items_handler(
@@ -146,12 +172,38 @@ pub async fn queue_items_handler(
         ));
     }
 
+    let normalized_position = match body.position.as_deref() {
+        None => {
+            if body.after_item_id.is_some() {
+                "after_item"
+            } else {
+                "end"
+            }
+        }
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "next" => "next",
+            "end" => {
+                if body.after_item_id.is_some() {
+                    return Err(v1_error(
+                        StatusCode::BAD_REQUEST,
+                        "CONFLICTING_SELECTORS",
+                        "position='end' cannot be combined with after_item_id",
+                    ));
+                }
+                "end"
+            }
+            other => {
+                return Err(v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_REQUEST",
+                    &format!("invalid queue insert position '{other}'; expected 'next' or 'end'"),
+                ));
+            }
+        },
+    };
+
     let _mutation_guard = state.queue_coordinator.lock().await;
     state.queue_coordinator.ensure_coherent()?;
-
-    // P0-04 Functional Truth: All-or-nothing validation against DB, disk, and configured library roots
-    let _validated =
-        validate_and_load_tracks(&state.db, &body.track_ids, &state.config.music_paths).await?;
 
     let active_queue_id = get_or_create_active_queue(&state.db).await.map_err(|e| {
         v1_error(
@@ -160,8 +212,136 @@ pub async fn queue_items_handler(
             &e.to_string(),
         )
     })?;
-    let previous_items = snapshot_queue_items(&state.db, &active_queue_id).await?;
 
+    state.queue_coordinator.verify_preconditions(
+        &active_queue_id,
+        body.queue_id,
+        body.expected_queue_version,
+        body.server_boot_id,
+        false,
+    )?;
+
+    // P0-04 Functional Truth: All-or-nothing validation against DB, disk, and configured library roots.
+    // Intentional duplicate track IDs are preserved as distinct queue item instances.
+    let validated_new_tracks =
+        validate_and_load_tracks(&state.db, &body.track_ids, &state.config.music_paths).await?;
+
+    let previous_items = snapshot_queue_items(&state.db, &active_queue_id).await?;
+    let engine_snap = state.playback_engine.snapshot().await.map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ENGINE_UNAVAILABLE",
+            &e.to_string(),
+        )
+    })?;
+
+    // Resolve authoritative active queue slot inside the coordinator lock.
+    let active_idx: Option<usize> = engine_snap.track_id.and_then(|cur_tid| {
+        let cur_tid_str = cur_tid.to_string();
+        engine_snap
+            .queue_index
+            .filter(|&idx| {
+                previous_items
+                    .get(idx)
+                    .map(|it| it.track_id == cur_tid_str)
+                    .unwrap_or(false)
+            })
+            .or_else(|| {
+                previous_items
+                    .iter()
+                    .position(|it| it.track_id == cur_tid_str)
+            })
+    });
+
+    let (insert_idx, place_next_in_play_order) = if let Some(after_id) = body.after_item_id {
+        let after_id_str = after_id.to_string();
+        let anchor_idx = previous_items
+            .iter()
+            .position(|it| it.id == after_id_str)
+            .ok_or_else(|| {
+                v1_error(
+                    StatusCode::NOT_FOUND,
+                    "QUEUE_ITEM_NOT_FOUND",
+                    &format!("after_item_id {after_id} does not belong to active queue"),
+                )
+            })?;
+        (anchor_idx + 1, active_idx == Some(anchor_idx))
+    } else if normalized_position == "next" {
+        match active_idx {
+            Some(idx) => (idx + 1, true),
+            None => (0, true),
+        }
+    } else {
+        (previous_items.len(), false)
+    };
+
+    // Pre-validate existing tracks too BEFORE committing SQLite so we never fail mid-sync.
+    let existing_track_ids: Vec<Uuid> = previous_items
+        .iter()
+        .map(|it| {
+            Uuid::parse_str(&it.track_id).map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_INVARIANT_VIOLATION",
+                    &format!("invalid track UUID '{}' in queue: {e}", it.track_id),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let existing_tracks = if existing_track_ids.is_empty() {
+        Vec::new()
+    } else {
+        validate_and_load_tracks(&state.db, &existing_track_ids, &state.config.music_paths).await?
+    };
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut new_rows: Vec<(String, String, String)> = Vec::with_capacity(body.track_ids.len());
+    let mut added_item_ids: Vec<Uuid> = Vec::with_capacity(body.track_ids.len());
+    for track_id in &body.track_ids {
+        let item_id = Uuid::new_v4();
+        added_item_ids.push(item_id);
+        new_rows.push((item_id.to_string(), track_id.to_string(), now.clone()));
+    }
+
+    let mut final_rows: Vec<(String, String, String)> =
+        Vec::with_capacity(previous_items.len() + new_rows.len());
+    for item in &previous_items[..insert_idx] {
+        final_rows.push((
+            item.id.clone(),
+            item.track_id.clone(),
+            item.added_at.clone(),
+        ));
+    }
+    for row in &new_rows {
+        final_rows.push(row.clone());
+    }
+    for item in &previous_items[insert_idx..] {
+        final_rows.push((
+            item.id.clone(),
+            item.track_id.clone(),
+            item.added_at.clone(),
+        ));
+    }
+
+    let mut final_tracks = Vec::with_capacity(existing_tracks.len() + validated_new_tracks.len());
+    final_tracks.extend_from_slice(&existing_tracks[..insert_idx]);
+    final_tracks.extend(validated_new_tracks);
+    final_tracks.extend_from_slice(&existing_tracks[insert_idx..]);
+
+    let added_items_json: Vec<serde_json::Value> = added_item_ids
+        .iter()
+        .zip(body.track_ids.iter())
+        .enumerate()
+        .map(|(offset, (item_id, tid))| {
+            serde_json::json!({
+                "id": item_id,
+                "track_id": tid,
+                "position": insert_idx + offset,
+            })
+        })
+        .collect();
+
+    // Atomic SQLite commit of the exact inserted rows and contiguous 0..N-1 positions.
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -170,45 +350,59 @@ pub async fn queue_items_handler(
         )
     })?;
 
-    let max_pos: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(position), -1) FROM queue_items WHERE queue_id = ?",
-    )
-    .bind(active_queue_id.to_string())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| {
-        v1_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DATABASE_ERROR",
-            &e.to_string(),
-        )
-    })?;
-
-    let now = chrono::Utc::now().to_rfc3339();
-    let mut current_pos = max_pos + 1;
-    for track_id in &body.track_ids {
-        let item_id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO queue_items (id, queue_id, track_id, position, added_at) VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(item_id.to_string())
-        .bind(active_queue_id.to_string())
-        .bind(track_id.to_string())
-        .bind(current_pos)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
+    if insert_idx == previous_items.len() {
+        for (offset, (item_id, tid, added_at)) in new_rows.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO queue_items (id, queue_id, track_id, position, added_at) VALUES (?, ?, ?, ?, ?)",
             )
-        })?;
-        current_pos += 1;
+            .bind(item_id)
+            .bind(active_queue_id.to_string())
+            .bind(tid)
+            .bind((insert_idx + offset) as i64)
+            .bind(added_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &e.to_string(),
+                )
+            })?;
+        }
+    } else {
+        sqlx::query("DELETE FROM queue_items WHERE queue_id = ?")
+            .bind(active_queue_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &e.to_string(),
+                )
+            })?;
+        for (pos, (item_id, tid, added_at)) in final_rows.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO queue_items (id, queue_id, track_id, position, added_at) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(item_id)
+            .bind(active_queue_id.to_string())
+            .bind(tid)
+            .bind(pos as i64)
+            .bind(added_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &e.to_string(),
+                )
+            })?;
+        }
     }
 
-    // Update queue updated_at
     sqlx::query("UPDATE queues SET updated_at = ? WHERE id = ?")
         .bind(&now)
         .bind(active_queue_id.to_string())
@@ -230,45 +424,50 @@ pub async fn queue_items_handler(
         )
     })?;
 
-    let cur_track_id = match state.playback_engine.snapshot().await {
-        Ok(snap) => snap.track_id,
-        Err(e) => {
-            return Err(restore_queue_items_or_degrade(
-                &state,
-                &active_queue_id,
-                &previous_items,
-                None,
-                &e.to_string(),
-            )
-            .await);
-        }
-    };
+    let active_idx_after = active_idx
+        .map(|idx| {
+            if insert_idx <= idx {
+                idx + body.track_ids.len()
+            } else {
+                idx
+            }
+        })
+        .unwrap_or(0);
 
-    if let Err((_, err_json)) =
-        sync_active_queue_to_engine(&state, &active_queue_id, cur_track_id).await
+    if let Err(engine_err) = state
+        .playback_engine
+        .insert_queue_items(
+            final_tracks,
+            insert_idx,
+            body.track_ids.len(),
+            active_idx_after,
+            engine_snap.track_id,
+            place_next_in_play_order,
+        )
+        .await
     {
-        let err_msg = err_json.0["error"]["message"]
-            .as_str()
-            .unwrap_or("runtime queue sync failed")
-            .to_string();
         return Err(restore_queue_items_or_degrade(
             &state,
             &active_queue_id,
             &previous_items,
             None,
-            &err_msg,
+            &engine_err.to_string(),
         )
         .await);
     }
 
     let queue_version = state.queue_coordinator.bump_version();
+    let server_boot_id = state.queue_coordinator.server_boot_id();
 
     let _ = state.tx.send(
         serde_json::json!({
             "type": "queue_updated",
             "queue_id": active_queue_id,
             "queue_version": queue_version,
+            "server_boot_id": server_boot_id,
+            "position": normalized_position,
             "added_count": body.track_ids.len(),
+            "added_item_ids": added_item_ids,
         })
         .to_string(),
     );
@@ -277,14 +476,23 @@ pub async fn queue_items_handler(
         "status": "ok",
         "queue_id": active_queue_id,
         "queue_version": queue_version,
+        "server_boot_id": server_boot_id,
+        "position": normalized_position,
         "added": body.track_ids.len(),
+        "added_item_ids": added_item_ids,
+        "added_items": added_items_json,
     })))
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueueJumpBody {
     pub queue_id: Option<Uuid>,
-    pub index: u32,
+    pub queue_item_id: Option<Uuid>,
+    pub index: Option<u32>,
+    pub position_ms: Option<u64>,
+    pub expected_queue_version: Option<u64>,
+    pub server_boot_id: Option<Uuid>,
 }
 
 pub async fn queue_jump_handler(
@@ -298,6 +506,14 @@ pub async fn queue_jump_handler(
             "playback module is disabled",
         ));
     }
+    if body.queue_item_id.is_none() && body.index.is_none() {
+        return Err(v1_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REQUEST",
+            "either queue_item_id or index must be provided",
+        ));
+    }
+
     let _mutation_guard = state.queue_coordinator.lock().await;
     state.queue_coordinator.ensure_coherent()?;
 
@@ -308,6 +524,17 @@ pub async fn queue_jump_handler(
             &e.to_string(),
         )
     })?;
+
+    // Canonical jump by queue_item_id strictly requires matching the active queue when queue_id is supplied;
+    // legacy index-only jump continues supporting saved-queue promotion.
+    let allow_other_queue_id = body.queue_item_id.is_none();
+    state.queue_coordinator.verify_preconditions(
+        &active_queue_id,
+        body.queue_id,
+        body.expected_queue_version,
+        body.server_boot_id,
+        allow_other_queue_id,
+    )?;
 
     let queue_id = body.queue_id.unwrap_or(active_queue_id);
 
@@ -333,19 +560,51 @@ pub async fn queue_jump_handler(
         ));
     }
 
-    if body.index as usize >= items.len() {
-        return Err(v1_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_INDEX",
-            &format!(
-                "index {} out of bounds for queue length {}",
-                body.index,
-                items.len()
-            ),
-        ));
-    }
+    let target_index: usize = match (body.queue_item_id, body.index) {
+        (Some(target_item_id), maybe_idx) => {
+            let target_str = target_item_id.to_string();
+            let resolved = items
+                .iter()
+                .position(|(id, _, _)| id == &target_str)
+                .ok_or_else(|| {
+                    v1_error(
+                        StatusCode::NOT_FOUND,
+                        "QUEUE_ITEM_NOT_FOUND",
+                        &format!("queue_item_id {target_item_id} not found in queue {queue_id}"),
+                    )
+                })?;
+            if let Some(explicit_idx) = maybe_idx {
+                if explicit_idx as usize != resolved {
+                    return Err(v1_error(
+                        StatusCode::CONFLICT,
+                        "CONFLICTING_SELECTORS",
+                        &format!(
+                            "queue_item_id {target_item_id} resolves to index {resolved}, conflicting with supplied index {explicit_idx}"
+                        ),
+                    ));
+                }
+            }
+            resolved
+        }
+        (None, Some(idx)) => {
+            if idx as usize >= items.len() {
+                return Err(v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_INDEX",
+                    &format!(
+                        "index {} out of bounds for queue length {}",
+                        idx,
+                        items.len()
+                    ),
+                ));
+            }
+            idx as usize
+        }
+        (None, None) => unreachable!(),
+    };
 
-    let target_track_id_str = &items[body.index as usize].1;
+    let target_item_id_str = items[target_index].0.clone();
+    let target_track_id_str = &items[target_index].1;
     let target_track_id = Uuid::parse_str(target_track_id_str).map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -377,6 +636,7 @@ pub async fn queue_jump_handler(
         None
     };
 
+    let mut effective_item_id = target_item_id_str;
     if queue_id != active_queue_id {
         // V-P0-04: Promote to canonical active-queue in SQLite transaction
         let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
@@ -400,6 +660,9 @@ pub async fn queue_jump_handler(
         let now = chrono::Utc::now().to_rfc3339();
         for (pos, tid) in track_ids.iter().enumerate() {
             let item_id = Uuid::new_v4();
+            if pos == target_index {
+                effective_item_id = item_id.to_string();
+            }
             sqlx::query(
                 "INSERT INTO queue_items (id, queue_id, track_id, position, added_at) VALUES (?, ?, ?, ?, ?)",
             )
@@ -439,9 +702,12 @@ pub async fn queue_jump_handler(
         })?;
     }
 
+    // R15-06: Single atomic engine command (`set_queue_and_jump`) so a failure during jump/decoder
+    // startup NEVER leaves a partially applied `set_queue` behind.
+    let position_ms = body.position_ms.unwrap_or(0);
     if let Err(engine_err) = state
         .playback_engine
-        .set_queue(validated_tracks, body.index as usize, Some(target_track_id))
+        .set_queue_and_jump(validated_tracks, target_index, position_ms)
         .await
     {
         if let Some(prev) = previous_active_items.as_deref() {
@@ -456,41 +722,37 @@ pub async fn queue_jump_handler(
         }
         return Err(v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "RUNTIME_SYNC_FAILED",
+            engine_err.error_code(),
             &engine_err.to_string(),
         ));
     }
 
-    // Now jump to the requested index in the guaranteed synchronized queue
-    state
-        .playback_engine
-        .jump_to_index(body.index as usize)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                e.error_code(),
-                &e.to_string(),
-            )
-        })?;
-
     let queue_version = state.queue_coordinator.bump_version();
+    let server_boot_id = state.queue_coordinator.server_boot_id();
 
     let _ = state.tx.send(
         serde_json::json!({
             "type": "playback_state_changed",
+            "queue_id": active_queue_id,
+            "queue_item_id": effective_item_id,
             "track_id": target_track_id,
-            "index": body.index,
+            "index": target_index,
+            "position_ms": position_ms,
             "queue_version": queue_version,
+            "server_boot_id": server_boot_id,
         })
         .to_string(),
     );
 
     Ok(Json(serde_json::json!({
         "status": "ok",
-        "index": body.index,
+        "queue_id": active_queue_id,
+        "queue_item_id": effective_item_id,
+        "index": target_index,
         "track_id": target_track_id,
+        "position_ms": position_ms,
         "queue_version": queue_version,
+        "server_boot_id": server_boot_id,
     })))
 }
 
@@ -502,6 +764,9 @@ pub struct QueueTransferBody {
     pub current_index: u32,
     pub position_ms: u64,
     pub source: String,
+    pub queue_id: Option<Uuid>,
+    pub expected_queue_version: Option<u64>,
+    pub server_boot_id: Option<Uuid>,
 }
 
 pub async fn queue_transfer_handler(
@@ -555,6 +820,13 @@ pub async fn queue_transfer_handler(
             &e.to_string(),
         )
     })?;
+    state.queue_coordinator.verify_preconditions(
+        &queue_id,
+        body.queue_id,
+        body.expected_queue_version,
+        body.server_boot_id,
+        false,
+    )?;
     let previous_items = snapshot_queue_items(&state.db, &queue_id).await?;
 
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
@@ -579,8 +851,10 @@ pub async fn queue_transfer_handler(
         })?;
 
     let now = chrono::Utc::now().to_rfc3339();
+    let mut item_ids: Vec<Uuid> = Vec::with_capacity(body.track_ids.len());
     for (pos, track_id) in body.track_ids.iter().enumerate() {
         let item_id = Uuid::new_v4();
+        item_ids.push(item_id);
         sqlx::query(
             "INSERT INTO queue_items (id, queue_id, track_id, position, added_at) VALUES (?, ?, ?, ?, ?)",
         )
@@ -624,13 +898,23 @@ pub async fn queue_transfer_handler(
         )
     })?;
 
-    // Sync full transferred queue to PlaybackEngine with verified compensating rollback
+    // Sync full transferred queue + seek atomically to PlaybackEngine with verified compensating rollback (R15-06)
     let current_tid = body.track_ids.get(body.current_index as usize).copied();
     if let Err(engine_err) = state
         .playback_engine
-        .set_queue(validated_tracks, body.current_index as usize, current_tid)
+        .set_queue_and_seek(
+            validated_tracks,
+            body.current_index as usize,
+            current_tid,
+            body.position_ms,
+        )
         .await
     {
+        // Compensate the just-created playback_sessions snapshot row so failed transfer leaves zero stale session
+        let _ = sqlx::query("DELETE FROM playback_sessions WHERE id = ?")
+            .bind(session_id.to_string())
+            .execute(&state.db)
+            .await;
         return Err(restore_queue_items_or_degrade(
             &state,
             &queue_id,
@@ -641,27 +925,16 @@ pub async fn queue_transfer_handler(
         .await);
     }
 
-    if body.position_ms > 0 {
-        state
-            .playback_engine
-            .seek(body.position_ms)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    e.error_code(),
-                    &e.to_string(),
-                )
-            })?;
-    }
-
     let queue_version = state.queue_coordinator.bump_version();
+    let server_boot_id = state.queue_coordinator.server_boot_id();
 
     let _ = state.tx.send(
         serde_json::json!({
             "type": "queue_transferred",
+            "queue_id": queue_id,
             "session_id": session_id,
             "queue_version": queue_version,
+            "server_boot_id": server_boot_id,
         })
         .to_string(),
     );
@@ -669,6 +942,8 @@ pub async fn queue_transfer_handler(
     Ok(Json(serde_json::json!({
         "queue_id": queue_id,
         "queue_version": queue_version,
+        "server_boot_id": server_boot_id,
+        "item_ids": item_ids,
         "session_id": session_id,
         "accepted": true,
         "current_index": body.current_index,
@@ -677,9 +952,12 @@ pub async fn queue_transfer_handler(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueueReorderBody {
     pub item_ids: Vec<Uuid>,
     pub queue_id: Option<Uuid>,
+    pub expected_queue_version: Option<u64>,
+    pub server_boot_id: Option<Uuid>,
 }
 
 pub async fn queue_reorder_handler(
@@ -703,6 +981,13 @@ pub async fn queue_reorder_handler(
             &e.to_string(),
         )
     })?;
+    state.queue_coordinator.verify_preconditions(
+        &active_queue_id,
+        body.queue_id,
+        body.expected_queue_version,
+        body.server_boot_id,
+        true,
+    )?;
     let queue_id = body.queue_id.unwrap_or(active_queue_id);
     let previous_items = snapshot_queue_items(&state.db, &queue_id).await?;
 
@@ -842,26 +1127,31 @@ pub async fn queue_reorder_handler(
     }
 
     let queue_version = state.queue_coordinator.bump_version();
+    let server_boot_id = state.queue_coordinator.server_boot_id();
 
     let _ = state.tx.send(
         serde_json::json!({
             "type": "queue_reordered",
             "queue_id": queue_id,
             "queue_version": queue_version,
+            "server_boot_id": server_boot_id,
         })
         .to_string(),
     );
 
     Ok(Json(serde_json::json!({
         "status": "ok",
+        "queue_id": queue_id,
         "reordered": body.item_ids.len(),
         "queue_version": queue_version,
+        "server_boot_id": server_boot_id,
     })))
 }
 
 pub async fn clear_queue_handler(
     State(state): State<AppState>,
     Path(queue_id): Path<Uuid>,
+    Query(precond): Query<QueuePreconditionsQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("playback") {
         return Err(v1_error(
@@ -880,6 +1170,13 @@ pub async fn clear_queue_handler(
             &e.to_string(),
         )
     })?;
+    state.queue_coordinator.verify_preconditions(
+        &active_queue_id,
+        precond.queue_id,
+        precond.expected_queue_version,
+        precond.server_boot_id,
+        true,
+    )?;
     let previous_items = snapshot_queue_items(&state.db, &queue_id).await?;
 
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
@@ -936,17 +1233,20 @@ pub async fn clear_queue_handler(
     }
 
     let queue_version = state.queue_coordinator.bump_version();
+    let server_boot_id = state.queue_coordinator.server_boot_id();
 
     Ok(Json(serde_json::json!({
         "status": "cleared",
         "queue_id": queue_id,
         "queue_version": queue_version,
+        "server_boot_id": server_boot_id,
     })))
 }
 
 pub async fn queue_delete_handler(
     State(state): State<AppState>,
     Path(queue_id): Path<Uuid>,
+    Query(precond): Query<QueuePreconditionsQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("playback") {
         return Err(v1_error(
@@ -957,6 +1257,21 @@ pub async fn queue_delete_handler(
     }
     let _mutation_guard = state.queue_coordinator.lock().await;
     state.queue_coordinator.ensure_coherent()?;
+
+    let active_queue_id = get_or_create_active_queue(&state.db).await.map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &e.to_string(),
+        )
+    })?;
+    state.queue_coordinator.verify_preconditions(
+        &active_queue_id,
+        precond.queue_id,
+        precond.expected_queue_version,
+        precond.server_boot_id,
+        true,
+    )?;
 
     let previous_items = snapshot_queue_items(&state.db, &queue_id).await?;
 
@@ -1040,17 +1355,21 @@ pub async fn queue_delete_handler(
     }
 
     let queue_version = state.queue_coordinator.bump_version();
+    let server_boot_id = state.queue_coordinator.server_boot_id();
 
     Ok(Json(serde_json::json!({
         "status": "deleted",
         "queue_id": queue_id,
         "queue_version": queue_version,
+        "server_boot_id": server_boot_id,
     })))
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueueRepeatBody {
-    pub mode: String,
+    pub mode: Option<String>,
+    pub repeat_mode: Option<String>,
 }
 
 pub async fn queue_repeat_handler(
@@ -1064,18 +1383,42 @@ pub async fn queue_repeat_handler(
             "playback module is disabled",
         ));
     }
-    let mode = match body.mode.trim().to_ascii_lowercase().as_str() {
-        "off" | "none" => michi_playback::RepeatMode::Off,
-        "one" | "track" => michi_playback::RepeatMode::One,
-        "all" | "queue" => michi_playback::RepeatMode::All,
-        other => {
+    let parse_mode =
+        |raw: &str| -> Result<michi_playback::RepeatMode, (StatusCode, Json<serde_json::Value>)> {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "off" | "none" => Ok(michi_playback::RepeatMode::Off),
+                "one" | "track" => Ok(michi_playback::RepeatMode::One),
+                "all" | "queue" => Ok(michi_playback::RepeatMode::All),
+                other => Err(v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_REQUEST",
+                    &format!("invalid repeat mode '{other}'; expected off, one, or all"),
+                )),
+            }
+        };
+    let mode = match (body.mode.as_deref(), body.repeat_mode.as_deref()) {
+        (Some(a), Some(b)) => {
+            let ma = parse_mode(a)?;
+            let mb = parse_mode(b)?;
+            if ma != mb {
+                return Err(v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "CONFLICTING_SELECTORS",
+                    "conflicting mode and repeat_mode values",
+                ));
+            }
+            ma
+        }
+        (Some(a), None) | (None, Some(a)) => parse_mode(a)?,
+        (None, None) => {
             return Err(v1_error(
                 StatusCode::BAD_REQUEST,
                 "INVALID_REQUEST",
-                &format!("invalid repeat mode '{other}'; expected off, one, or all"),
+                "mode (or repeat_mode) is required",
             ));
         }
     };
+    let _guard = state.queue_coordinator.lock().await;
     state.playback_engine.set_repeat(mode).await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1085,14 +1428,19 @@ pub async fn queue_repeat_handler(
     })?;
     Ok(Json(serde_json::json!({
         "status": "ok",
+        "repeat_mode": mode.as_str(),
         "mode": mode.as_str(),
         "repeat": mode.as_str(),
+        "queue_version": state.queue_coordinator.version(),
+        "server_boot_id": state.queue_coordinator.server_boot_id(),
     })))
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueueShuffleBody {
-    pub enabled: bool,
+    pub enabled: Option<bool>,
+    pub shuffle_enabled: Option<bool>,
 }
 
 pub async fn queue_shuffle_handler(
@@ -1106,9 +1454,30 @@ pub async fn queue_shuffle_handler(
             "playback module is disabled",
         ));
     }
+    let enabled = match (body.enabled, body.shuffle_enabled) {
+        (Some(a), Some(b)) => {
+            if a != b {
+                return Err(v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "CONFLICTING_SELECTORS",
+                    "conflicting enabled and shuffle_enabled values",
+                ));
+            }
+            a
+        }
+        (Some(v), None) | (None, Some(v)) => v,
+        (None, None) => {
+            return Err(v1_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_REQUEST",
+                "enabled (or shuffle_enabled) is required",
+            ));
+        }
+    };
+    let _guard = state.queue_coordinator.lock().await;
     state
         .playback_engine
-        .set_shuffle(body.enabled)
+        .set_shuffle(enabled)
         .await
         .map_err(|e| {
             v1_error(
@@ -1119,14 +1488,18 @@ pub async fn queue_shuffle_handler(
         })?;
     Ok(Json(serde_json::json!({
         "status": "ok",
-        "enabled": body.enabled,
-        "shuffle": body.enabled,
+        "shuffle_enabled": enabled,
+        "enabled": enabled,
+        "shuffle": enabled,
+        "queue_version": state.queue_coordinator.version(),
+        "server_boot_id": state.queue_coordinator.server_boot_id(),
     })))
 }
 
 pub async fn queue_item_delete_handler(
     State(state): State<AppState>,
     Path(item_id): Path<Uuid>,
+    Query(precond): Query<QueuePreconditionsQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("playback") {
         return Err(v1_error(
@@ -1148,6 +1521,13 @@ pub async fn queue_item_delete_handler(
             &e.to_string(),
         )
     })?;
+    state.queue_coordinator.verify_preconditions(
+        &active_queue_id,
+        precond.queue_id,
+        precond.expected_queue_version,
+        precond.server_boot_id,
+        false,
+    )?;
 
     // 1. Read ordered queue snapshot and current engine state before mutating anything.
     let existing_rows = sqlx::query_as::<_, (String, String, i64, String)>(
@@ -1336,12 +1716,14 @@ pub async fn queue_item_delete_handler(
     }
 
     let queue_version = state.queue_coordinator.bump_version();
+    let server_boot_id = state.queue_coordinator.server_boot_id();
 
     let _ = state.tx.send(
         serde_json::json!({
             "type": "queue_updated",
             "queue_id": active_queue_id,
             "queue_version": queue_version,
+            "server_boot_id": server_boot_id,
             "removed_item_id": removed_row_id,
             "remaining_count": remaining_count,
         })
@@ -1356,6 +1738,7 @@ pub async fn queue_item_delete_handler(
         "matched_by": matched_by,
         "remaining_count": remaining_count,
         "queue_version": queue_version,
+        "server_boot_id": server_boot_id,
     })))
 }
 
@@ -1408,6 +1791,7 @@ pub async fn queue_save_handler(
 /// any fail-closed `QUEUE_DEGRADED` status once synchronization succeeds.
 pub async fn queue_reconcile_handler(
     State(state): State<AppState>,
+    Query(precond): Query<QueuePreconditionsQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("playback") {
         return Err(v1_error(
@@ -1416,11 +1800,24 @@ pub async fn queue_reconcile_handler(
             "playback module is disabled",
         ));
     }
+    if let Some(expected_boot) = precond.server_boot_id {
+        let actual_boot = state.queue_coordinator.server_boot_id();
+        if expected_boot != actual_boot {
+            return Err(v1_error(
+                StatusCode::CONFLICT,
+                "SERVER_BOOT_MISMATCH",
+                "server restarted since client snapshot; refresh queue state before reconciling",
+            ));
+        }
+    }
     let queue_version = reconcile_active_queue(&state).await?;
+    let active_queue_id = get_or_create_active_queue(&state.db).await.ok();
     Ok(Json(serde_json::json!({
         "status": "reconciled",
+        "queue_id": active_queue_id,
         "queue_degraded": false,
         "queue_version": queue_version,
+        "server_boot_id": state.queue_coordinator.server_boot_id(),
     })))
 }
 

@@ -1027,17 +1027,18 @@ impl ReceiverSessionManager {
 
         let reg = self.registry.read().await;
         for entry in reg.receivers.values() {
+            // R15-08: Never substitute administrative `receiver_id` for cryptographic `device_michi_id`.
+            // Legacy receivers without a verified cryptographic Michi ID belong only in `/api/v1/receivers`.
+            let Some(mid) = entry.michi_id.clone().filter(|m| !m.trim().is_empty()) else {
+                continue;
+            };
+
             let roles = entry
                 .server_membership
                 .as_ref()
                 .map(|m| m.roles.iter().map(|r| r.as_str().to_string()).collect())
                 .filter(|r: &Vec<String>| !r.is_empty())
                 .unwrap_or_else(|| vec!["audio_receiver".to_string()]);
-
-            let mid = entry
-                .michi_id
-                .clone()
-                .unwrap_or_else(|| entry.receiver_id.clone());
 
             let mut outbox_status = None;
             let mut last_ack = None;
@@ -1077,7 +1078,8 @@ impl ReceiverSessionManager {
                 roles,
                 membership: entry.server_membership.clone(),
                 membership_status: membership_status.to_string(),
-                authenticated: !entry.revoked && entry.authenticated,
+                // R15-08: An offline receiver MUST NOT retain stale authenticated=true.
+                authenticated: !entry.revoked && is_online && entry.authenticated,
                 revoked: entry.revoked,
                 online: is_online,
                 presence_state: presence_state.to_string(),

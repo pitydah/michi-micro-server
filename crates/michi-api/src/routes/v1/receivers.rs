@@ -2432,6 +2432,14 @@ pub async fn home_roster_handler(
         .filter_map(|s| s.device_michi_id.clone())
         .collect();
 
+    // R15-08: Only genuine Ed25519/BLAKE3 cryptographic identities (43-char base64url)
+    // belong in the Home roster; administrative receiver IDs are strictly segregated.
+    roster.retain(|entry| {
+        michi_identity::decode_base64url_strict(&entry.device_michi_id)
+            .map(|bytes| bytes.len() == 32)
+            .unwrap_or(false)
+    });
+
     // Reconcile receiver-backed roster entries with durable revocations, active sessions, and live ScentStore TTL.
     for entry in &mut roster {
         entry.device_type = canonical_roster_device_type(&entry.device_type);
@@ -2477,8 +2485,11 @@ pub async fn home_roster_handler(
             .map(|rid| active_by_receiver_id.contains(rid))
             .unwrap_or(false)
             || active_by_device_michi_id.contains(&entry.device_michi_id);
+        let has_home_session = state
+            .aircat_security
+            .has_active_home_session(&entry.device_michi_id, now_ms);
 
-        if has_live_session {
+        if has_live_session || has_home_session {
             entry.online = true;
             entry.authenticated = true;
             entry.last_seen = Some(now);
@@ -2486,6 +2497,13 @@ pub async fn home_roster_handler(
             let eff = state.scent_store.effective_presence_now(&scent_rec);
             let scent_online = eff == michi_connect::scent_store::EffectivePresence::VerifiedOnline;
             entry.online = scent_online;
+            // R15-08: Without an active session, offline devices MUST NOT retain stale authenticated=true.
+            entry.authenticated = scent_online && entry.authenticated;
+        } else {
+            // Preserve VerifiedOnline status reported by ReceiverSessionManager (e.g., direct HTTP/Stream
+            // receivers without a Whisker ScentStore entry), while enforcing that offline devices NEVER
+            // retain stale authenticated=true.
+            entry.authenticated = entry.online && entry.authenticated;
         }
         entry.membership_status = "enrolled".to_string();
         entry.presence_state = if entry.online { "online" } else { "offline" }.to_string();

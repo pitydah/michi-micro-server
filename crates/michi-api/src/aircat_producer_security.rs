@@ -310,6 +310,13 @@ impl AirCatProducerSecurityState {
         Ok(entry.nonce)
     }
 
+    /// Records a newly authenticated Home session for `client_michi_id`.
+    ///
+    /// **R15-09 Single-Active-Session Rotation Policy**: A fresh successful
+    /// `POST /api/v1/auth/session` for a given cryptographic `client_michi_id`
+    /// atomically invalidates any older `michi_home_*` bearer tokens issued for
+    /// that same identity. Re-authenticating after reconnect or expiry never
+    /// leaves stale tokens active alongside the new token.
     pub fn record_home_session(
         &self,
         token: String,
@@ -319,6 +326,10 @@ impl AirCatProducerSecurityState {
     ) {
         if let Ok(mut inner) = self.inner.lock() {
             Self::prune(&mut inner, now_ms);
+            // Invalidate any older sessions for the same cryptographic device identity.
+            inner
+                .home_sessions
+                .retain(|_, (existing_id, _)| existing_id != &client_michi_id);
             if inner.home_sessions.len() >= MAX_ACTIVE && !inner.home_sessions.contains_key(&token)
             {
                 if let Some(evict_key) = inner

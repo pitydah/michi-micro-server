@@ -75,12 +75,22 @@ pub async fn playback_state_handler(
         )
     })?;
 
-    // Functional truth: playing is STRICTLY derived from engine lifecycle
+    // Functional truth (R15-11): state and playing are STRICTLY derived from engine lifecycle.
+    // Never collapse stopped/preparing/ended/failed into paused.
     let is_playing = matches!(
         snap.lifecycle,
         PlaybackLifecycle::AudioFlowing | PlaybackLifecycle::Playing
     );
-    let state_str = if is_playing { "playing" } else { "paused" };
+    let state_str = match snap.lifecycle {
+        PlaybackLifecycle::AudioFlowing | PlaybackLifecycle::Playing => "playing",
+        PlaybackLifecycle::Preparing | PlaybackLifecycle::Buffering => "preparing",
+        PlaybackLifecycle::Paused => "paused",
+        PlaybackLifecycle::Idle | PlaybackLifecycle::Stopping | PlaybackLifecycle::Stopped => {
+            "stopped"
+        }
+        PlaybackLifecycle::Ended => "ended",
+        PlaybackLifecycle::Failed => "error",
+    };
 
     let track_id = snap.track_id;
     let position_ms = if snap.lifecycle == PlaybackLifecycle::Stopped
@@ -114,16 +124,51 @@ pub async fn playback_state_handler(
         None
     };
 
+    let active_queue_id = get_or_create_active_queue(&state.db).await.ok();
+    let (current_index, current_item_id) =
+        if let (Some(qid), Some(cur_tid)) = (active_queue_id, track_id) {
+            let items_rows = sqlx::query_as::<_, (String, String)>(
+                "SELECT id, track_id FROM queue_items WHERE queue_id = ? ORDER BY position ASC",
+            )
+            .bind(qid.to_string())
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+            let cur_tid_str = cur_tid.to_string();
+            let resolved_idx = snap
+                .queue_index
+                .filter(|&idx| {
+                    items_rows
+                        .get(idx)
+                        .map(|(_, tid)| tid == &cur_tid_str)
+                        .unwrap_or(false)
+                })
+                .or_else(|| items_rows.iter().position(|(_, tid)| tid == &cur_tid_str));
+            let item_id = resolved_idx
+                .and_then(|idx| items_rows.get(idx))
+                .map(|(id, _)| id.clone());
+            (resolved_idx.map(|i| i as u32), item_id)
+        } else {
+            (None, None)
+        };
+
     Ok(Json(serde_json::json!({
         "state": state_str,
         "lifecycle": snap.lifecycle,
         "generation_id": snap.generation_id,
+        "server_boot_id": state.queue_coordinator.server_boot_id(),
+        "queue_id": active_queue_id,
+        "queue_version": state.queue_coordinator.version(),
+        "current_index": current_index,
+        "current_item_id": current_item_id,
         "playing": is_playing,
         "track_id": track_id,
         "current_track": current_track,
         "position_ms": position_ms,
         "duration_ms": snap.duration_ms.or_else(|| current_track.as_ref().and_then(|t| t.get("duration_ms")).and_then(|v| v.as_u64())),
         "volume": snap.volume,
+        "muted": snap.muted,
+        "previous_volume": snap.previous_volume,
         "shuffle": snap.shuffle,
         "repeat": snap.repeat.as_str(),
         "output": snap.output,
@@ -316,11 +361,14 @@ pub fn parse_requested_volume(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlaybackControlBody {
     pub command: String,
     pub track_id: Option<Uuid>,
     pub position_ms: Option<u64>,
     pub volume: Option<serde_json::Value>,
+    pub enabled: Option<bool>,
+    pub mode: Option<String>,
     pub value: Option<PlaybackControlValue>,
 }
 
@@ -360,8 +408,30 @@ pub async fn playback_control_handler(
         ));
     }
 
+    let has_non_null_volume = body.volume.as_ref().is_some_and(|v| !v.is_null());
+    // Mobile PlaybackControlRequestDto serializes `value: ""` on no-arg commands; tolerate empty string
+    // while strictly rejecting non-empty/typed values on commands that take no value parameter.
+    let has_non_empty_value = match &body.value {
+        None => false,
+        Some(PlaybackControlValue::Text(s)) => !s.is_empty(),
+        Some(_) => true,
+    };
+
     let res = match cmd {
         "resume" => {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+                || has_non_empty_value
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "resume does not accept parameters",
+                ));
+            }
             state
                 .playback_engine
                 .resume()
@@ -373,6 +443,18 @@ pub async fn playback_control_handler(
             })))
         }
         "play" => {
+            if has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+                || has_non_empty_value
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "play only accepts optional track_id and position_ms",
+                ));
+            }
+            let _queue_guard = state.queue_coordinator.lock().await;
             let snap = state.playback_engine.snapshot().await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -476,6 +558,19 @@ pub async fn playback_control_handler(
             })))
         }
         "pause" => {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+                || has_non_empty_value
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "pause does not accept parameters",
+                ));
+            }
             state.playback_engine.pause().await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -490,6 +585,19 @@ pub async fn playback_control_handler(
             })))
         }
         "toggle" => {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+                || has_non_empty_value
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "toggle does not accept parameters",
+                ));
+            }
             let snap = state.playback_engine.snapshot().await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -517,6 +625,20 @@ pub async fn playback_control_handler(
             }
         }
         "stop" => {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+                || has_non_empty_value
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "stop does not accept parameters",
+                ));
+            }
+            let _queue_guard = state.queue_coordinator.lock().await;
             state
                 .playback_engine
                 .stop()
@@ -529,19 +651,48 @@ pub async fn playback_control_handler(
             })))
         }
         "seek" => {
-            let pos_ms = body
-                .position_ms
-                .or(match body.value {
-                    Some(PlaybackControlValue::Integer(ms)) => Some(ms),
-                    _ => None,
-                })
-                .ok_or_else(|| {
-                    v1_error_code(
+            if body.track_id.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "seek only accepts position_ms or legacy integer value",
+                ));
+            }
+            let legacy_ms = match body.value {
+                Some(PlaybackControlValue::Integer(ms)) => Some(ms),
+                Some(_) => {
+                    return Err(v1_error_code(
+                        StatusCode::BAD_REQUEST,
+                        michi_link::MichiLinkErrorCode::InvalidRequest,
+                        "seek value must be a non-negative integer",
+                    ));
+                }
+                None => None,
+            };
+            let pos_ms = match (body.position_ms, legacy_ms) {
+                (Some(a), Some(b)) => {
+                    if a != b {
+                        return Err(v1_error(
+                            StatusCode::BAD_REQUEST,
+                            "CONFLICTING_SELECTORS",
+                            "conflicting position_ms and value in seek request",
+                        ));
+                    }
+                    a
+                }
+                (Some(ms), None) | (None, Some(ms)) => ms,
+                (None, None) => {
+                    return Err(v1_error_code(
                         StatusCode::BAD_REQUEST,
                         michi_link::MichiLinkErrorCode::InvalidRequest,
                         "position_ms or integer value is required for seek",
-                    )
-                })?;
+                    ));
+                }
+            };
 
             state.playback_engine.seek(pos_ms).await.map_err(|e| {
                 v1_error(
@@ -557,6 +708,21 @@ pub async fn playback_control_handler(
             })))
         }
         "next" => {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+                || has_non_empty_value
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "next does not accept parameters",
+                ));
+            }
+            let _queue_guard = state.queue_coordinator.lock().await;
+            state.queue_coordinator.ensure_coherent()?;
             state.playback_engine.next().await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -570,6 +736,21 @@ pub async fn playback_control_handler(
             })))
         }
         "previous" => {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+                || has_non_empty_value
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "previous does not accept parameters",
+                ));
+            }
+            let _queue_guard = state.queue_coordinator.lock().await;
+            state.queue_coordinator.ensure_coherent()?;
             state.playback_engine.previous().await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -583,6 +764,17 @@ pub async fn playback_control_handler(
             })))
         }
         "set_volume" => {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || body.enabled.is_some()
+                || body.mode.is_some()
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "set_volume only accepts volume or legacy value",
+                ));
+            }
             let vol = parse_requested_volume(body.volume.as_ref(), body.value.as_ref())
                 .map_err(|e| v1_error_code(StatusCode::BAD_REQUEST, e.code, &e.message))?;
 
@@ -597,24 +789,54 @@ pub async fn playback_control_handler(
             Ok(Json(serde_json::json!({
                 "status": "accepted",
                 "volume": vol,
+                "muted": vol == 0,
             })))
         }
         "mute" => {
-            state.playback_engine.set_volume(0).await.map_err(|e| {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+                || has_non_empty_value
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "mute does not accept parameters",
+                ));
+            }
+            let vol = state.playback_engine.mute().await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     e.error_code(),
                     &e.to_string(),
                 )
             })?;
+            let snap = state.playback_engine.snapshot().await.ok();
 
             Ok(Json(serde_json::json!({
                 "status": "accepted",
-                "volume": 0,
+                "volume": vol,
+                "muted": true,
+                "previous_volume": snap.and_then(|s| s.previous_volume),
             })))
         }
         "unmute" => {
-            state.playback_engine.set_volume(80).await.map_err(|e| {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+                || body.mode.is_some()
+                || has_non_empty_value
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "unmute does not accept parameters",
+                ));
+            }
+            let restored = state.playback_engine.unmute().await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     e.error_code(),
@@ -624,16 +846,28 @@ pub async fn playback_control_handler(
 
             Ok(Json(serde_json::json!({
                 "status": "accepted",
-                "volume": 80,
+                "volume": restored,
+                "muted": false,
             })))
         }
         "shuffle" => {
-            let shuf = match body.value {
-                Some(PlaybackControlValue::Boolean(b)) => b,
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.mode.is_some()
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "shuffle only accepts enabled or legacy value",
+                ));
+            }
+            let legacy_shuf = match body.value {
+                Some(PlaybackControlValue::Boolean(b)) => Some(b),
                 Some(PlaybackControlValue::Text(ref s)) => {
                     match s.trim().to_ascii_lowercase().as_str() {
-                        "" | "true" | "1" | "on" => true,
-                        "false" | "0" | "off" => false,
+                        "" | "true" | "1" | "on" => Some(true),
+                        "false" | "0" | "off" => Some(false),
                         other => {
                             return Err(v1_error(
                                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -643,9 +877,31 @@ pub async fn playback_control_handler(
                         }
                     }
                 }
-                _ => true,
+                Some(_) => {
+                    return Err(v1_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "INVALID_REQUEST",
+                        "shuffle value must be boolean",
+                    ));
+                }
+                None => None,
+            };
+            let shuf = match (body.enabled, legacy_shuf) {
+                (Some(a), Some(b)) => {
+                    if a != b {
+                        return Err(v1_error(
+                            StatusCode::BAD_REQUEST,
+                            "CONFLICTING_SELECTORS",
+                            "conflicting enabled and value fields in shuffle request",
+                        ));
+                    }
+                    a
+                }
+                (Some(v), None) | (None, Some(v)) => v,
+                (None, None) => true,
             };
 
+            let _queue_guard = state.queue_coordinator.lock().await;
             state.playback_engine.set_shuffle(shuf).await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -656,30 +912,44 @@ pub async fn playback_control_handler(
 
             Ok(Json(serde_json::json!({
                 "status": "accepted",
+                "shuffle_enabled": shuf,
+                "enabled": shuf,
                 "shuffle": shuf,
             })))
         }
         "repeat" => {
-            let rep_mode = match body.value {
-                Some(PlaybackControlValue::Repeat(PlaybackRepeatMode::One)) => RepeatMode::One,
-                Some(PlaybackControlValue::Repeat(PlaybackRepeatMode::All)) => RepeatMode::All,
-                Some(PlaybackControlValue::Repeat(PlaybackRepeatMode::Off)) | None => {
-                    RepeatMode::Off
-                }
-                Some(PlaybackControlValue::Text(ref s)) => {
+            if body.track_id.is_some()
+                || body.position_ms.is_some()
+                || has_non_null_volume
+                || body.enabled.is_some()
+            {
+                return Err(v1_error_code(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "repeat only accepts mode or legacy value",
+                ));
+            }
+            let parse_rep_str =
+                |s: &str| -> Result<RepeatMode, (StatusCode, Json<serde_json::Value>)> {
                     match s.trim().to_ascii_lowercase().as_str() {
-                        "" | "off" | "none" => RepeatMode::Off,
-                        "one" | "track" => RepeatMode::One,
-                        "all" | "queue" => RepeatMode::All,
-                        other => {
-                            return Err(v1_error(
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                "INVALID_REQUEST",
-                                &format!("invalid repeat mode '{other}'"),
-                            ));
-                        }
+                        "" | "off" | "none" => Ok(RepeatMode::Off),
+                        "one" | "track" => Ok(RepeatMode::One),
+                        "all" | "queue" => Ok(RepeatMode::All),
+                        other => Err(v1_error(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "INVALID_REQUEST",
+                            &format!("invalid repeat mode '{other}'"),
+                        )),
                     }
-                }
+                };
+            let canonical_mode = match body.mode.as_deref() {
+                Some(s) => Some(parse_rep_str(s)?),
+                None => None,
+            };
+            let legacy_mode = match body.value {
+                Some(PlaybackControlValue::Repeat(m)) => Some(m.to_engine_repeat()),
+                Some(PlaybackControlValue::Text(ref s)) => Some(parse_rep_str(s)?),
+                None => None,
                 _ => {
                     return Err(v1_error(
                         StatusCode::UNPROCESSABLE_ENTITY,
@@ -688,7 +958,22 @@ pub async fn playback_control_handler(
                     ));
                 }
             };
+            let rep_mode = match (canonical_mode, legacy_mode) {
+                (Some(a), Some(b)) => {
+                    if a != b {
+                        return Err(v1_error(
+                            StatusCode::BAD_REQUEST,
+                            "CONFLICTING_SELECTORS",
+                            "conflicting mode and value fields in repeat request",
+                        ));
+                    }
+                    a
+                }
+                (Some(m), None) | (None, Some(m)) => m,
+                (None, None) => RepeatMode::Off,
+            };
 
+            let _queue_guard = state.queue_coordinator.lock().await;
             state
                 .playback_engine
                 .set_repeat(rep_mode)
@@ -703,6 +988,8 @@ pub async fn playback_control_handler(
 
             Ok(Json(serde_json::json!({
                 "status": "accepted",
+                "repeat_mode": rep_mode.as_str(),
+                "mode": rep_mode.as_str(),
                 "repeat": rep_mode.as_str(),
             })))
         }

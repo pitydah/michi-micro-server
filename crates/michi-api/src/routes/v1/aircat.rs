@@ -301,7 +301,7 @@ fn validate_roles_for_device_type(
                 role,
                 Role::MobilePlayer | Role::RemoteController | Role::SyncClient
             ),
-            "desktop" => matches!(
+            "desktop" | "player" => matches!(
                 role,
                 Role::DesktopPlayer
                     | Role::LibraryMaster
@@ -1775,12 +1775,12 @@ pub async fn home_enrollment_request_handler(
     }
     if !matches!(
         body.device_type.as_str(),
-        "mobile" | "desktop" | "server" | "stream"
+        "mobile" | "desktop" | "player" | "server" | "stream"
     ) {
         return Err(aircat_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "INVALID_FIELDS",
-            "device_type must be one of mobile, desktop, server, stream",
+            "device_type must be one of mobile, desktop, player, server, stream",
         ));
     }
     let validated_roles = validate_roles_for_device_type(&body.device_type, &body.requested_roles)
@@ -2196,12 +2196,12 @@ pub async fn home_members_direct_enroll_handler(
     }
     if !matches!(
         body.device_type.as_str(),
-        "mobile" | "desktop" | "server" | "stream"
+        "mobile" | "desktop" | "player" | "server" | "stream"
     ) {
         return Err(aircat_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "INVALID_FIELDS",
-            "device_type must be one of mobile, desktop, server, stream",
+            "device_type must be one of mobile, desktop, player, server, stream",
         ));
     }
     let validated_roles = validate_roles_for_device_type(&body.device_type, &body.requested_roles)

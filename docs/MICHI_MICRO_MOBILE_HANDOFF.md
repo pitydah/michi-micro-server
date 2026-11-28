@@ -1,23 +1,26 @@
-# MICHI MICRO SERVER ↔ MICHI MUSIC MOBILE — INTEROP HANDOFF SPEC (R1.4)
+# MICHI MICRO SERVER ↔ MICHI MUSIC MOBILE — INTEROP HANDOFF SPEC (R1.5)
 
 > **Entry Point for OpenCode**: Start at [`MICHI_ANDROID_INTEROP_START_HERE.md`](../MICHI_ANDROID_INTEROP_START_HERE.md) and the modular readiness pack in [`interop/mobile-readiness/`](../interop/mobile-readiness/README.md).
 >
-> **Target consumer repository (read-only audit baseline)**: `pitydah/michi-music-mobile` (`feat/aircat-a71-experience` @ `6e529d6e2a86a400c213a0d2cc847aa591eb4523`).
-> **Normative contract source**: `pitydah/michi-link` (`main` @ `8dad0fb51128df98422bd74968e75f0ae8f85ccf`: `docs/MICHI_INTEROP_CONTRACT.md`, `schemas/aircat-tls-status.schema.json`, `schemas/playback-control.schema.json`, `schemas/home-device-roster.schema.json`, & `tests/vectors/interop/micro-mobile-interop-vectors.json`).
+> **Target consumer repository (read-only audit baseline)**: `pitydah/michi-music-mobile` (`master` @ `64db675e9f64dfc0148d0ef9fa5fe6e394d2895e`, MIM `d4082d6f`, CI `46068074299` 9/9 PASS).
+> **Normative contract source**: `pitydah/michi-link` (`main` @ `ea76ee0e3ffabf23c921db71454cd6294b7ae960`, CI `46084279830` PASS: `docs/MICHI_INTEROP_CONTRACT.md`, `schemas/*.schema.json`, `tests/vectors/interop/micro-mobile-interop-vectors.json`, & `tests/vectors/interop/r15-queue-playback-vectors.json`).
 
 > **Scope & Certification Notice**:
-> - `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = NOT_IMPLEMENTED / NOT_AUDITED`
+> - `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = PARTIAL_IN_PROGRESS` (OpenCode is the sole authorized implementer for Mobile)
 > - `ANDROID_REAL_DEVICE_E2E = NOT_RUN`
 > - `ZIMAOS_ANDROID_PHYSICAL_E2E = NOT_RUN`
 >
 > Do **not** invent alternate field names, bypass TLS/X.509/SPKI verification, install trust-all `X509TrustManager` or permissive `HostnameVerifier`, or send Home auth / enrollment / `michi_home_*` tokens over cleartext HTTP.
 >
-> **R1.4 Additions Frozen on Server**:
-> 1. **Unified `ActiveQueueCoordinator`**: all active queue mutators serialize with monotonic `queue_version`, shuffle permutation preservation, verified rollback, and fail-closed `503 QUEUE_DEGRADED` until `POST /api/v1/queue/reconcile`.
-> 2. **Canonical `GET /api/v1/home/roster` (`version: 1`)**: matches `home-device-roster.schema.json` verbatim with typed separation between `receiver_id` and `device_michi_id`.
-> 3. **Server-Bound QR Origin Policy**: `POST /api/v1/pair/qr` strictly authorizes ONLY this server's real NIC IPs, real advertised `.local` mDNS hostnames, loopback, and operator allowlists (rejecting unrelated LAN/mDNS/Tailscale hosts with `400`).
-> 4. **Strict Volume Grammar Parity**: `set_volume` rejects leading-zero strings (`"00"`, `"01"`, `"075"`) in both Rust and JSON Schema (`^(0|[1-9][0-9]?|100)$`).
-> 5. **Pre-Mobile Reference Client Proof**: 19-phase real TCP HTTP + real `tokio-rustls` HTTPS network E2E (`crates/michi-api/tests/pre_mobile_reference_client_e2e.rs`) emits `target/release-evidence/pre-mobile-reference-client-receipt.json`.
+> **R1.5 Server-First Contract Closure (`MS-001..MS-004`, `ML-001..ML-004`)**:
+> 1. **R15-01 (`MS-001`)**: Fixed `AUTH_STATE_MACHINE.md` & handoff docs to byte-exact `michi-link-*` transcripts, direct concatenation, `serial` (no `expires_at`), enforced by CI test `test_r15_01_crypto_docs_match_normative_michi_identity_constants_and_vectors`.
+> 2. **R15-02 (`MS-002`, `ML-003`)**: Atomic `POST /api/v1/queue/jump` by `queue_item_id` (plus legacy `index`, `409 CONFLICTING_SELECTORS`, `404 QUEUE_ITEM_NOT_FOUND`) with `SetQueueAndJump` internal rollback.
+> 3. **R15-03 (`MS-003`, `ML-003`)**: Atomic `POST /api/v1/queue/items` with `position: "next" | "end"` and `after_item_id`, shuffle-aware play-next, duplicate preservation, explicit `added_item_ids` / `added_items`.
+> 4. **R15-04**: Ephemeral per-boot `server_boot_id` (UUID v4) + optimistic preconditions (`queue_id`, `expected_queue_version`, `server_boot_id`) returning `409 SERVER_BOOT_MISMATCH` / `QUEUE_ID_MISMATCH` / `QUEUE_VERSION_CONFLICT`.
+> 5. **R15-05 & R15-06**: Full `ActiveQueueCoordinator` serialization (zero SQLite transactions across audio I/O), delete-current-item order preservation, atomic `SetQueueAndJump`/`SetQueueAndSeek` rollback with sink failure-injection proof.
+> 6. **R15-07 & R15-11 (`MS-004`, `ML-004`)**: Playback Control parity (`resume`, `play`+`track_id`, `shuffle`+`enabled`, `repeat`+`mode`, strict param rejection), canonical `/queue/repeat` & `/queue/shuffle` (`repeat_mode`, `shuffle_enabled` + equal aliases), truthful 6-state lifecycle (`stopped`, `preparing`, `playing`, `paused`, `ended`, `error`), nullable idle fields, deterministic `mute`/`unmute` restoring `previous_volume`.
+> 7. **R15-08 & R15-09 (`ML-001`, `ML-002`)**: Complete `HomeDeviceRosterDto`, strict `receiver_id` vs `device_michi_id` segregation, offline stale `authenticated` cleared, `desktop`+`player` aligned across enrollment/membership/roster, single-active-session rotation per `client_michi_id`, concurrent enrollment approval serialization.
+> 8. **R15-10**: Real UDP loopback discovery + IP change, 8-case strict TLS/SPKI matrix (NO trust-all), 3-boot server restart + persistent revocation + live JSON Schema validation (`interop_r1_5_network_cert_tests.rs`).
 
 ---
 

@@ -21,29 +21,64 @@ fn v1_error(
     )
 }
 
+fn v1_error_with_details(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    details: serde_json::Value,
+) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        status,
+        Json(serde_json::json!({
+            "error": { "code": code, "message": message, "details": details }
+        })),
+    )
+}
+
 /// Single authoritative mutation coordinator for the active playback queue.
 ///
 /// Guarantees:
-/// - All queue-mutating handlers (`create`, `add/append`, `jump`, `transfer`,
+/// - All queue-mutating handlers (`create`, `add/append/next`, `jump`, `transfer`,
 ///   `reorder`, `clear`, `delete queue`, `delete item`, `save`, `restore`)
 ///   serialize via one async mutex without holding SQLite write transactions
 ///   open across audio engine operations.
-/// - Tracks a monotonic `queue_version` so stale snapshots never overwrite newer
-///   mutations.
+/// - Assigns a fresh `server_boot_id` (UUID v4) per server process lifetime so
+///   clients can reliably distinguish a server restart from a monotonic
+///   `queue_version` progression.
+/// - Enforces typed optimistic concurrency preconditions (`server_boot_id`,
+///   `queue_id`, `expected_queue_version`) returning `409 Conflict` with
+///   structured `details` before any state mutation occurs.
 /// - Tracks explicit `degraded` state if an engine sync fails AND compensating
 ///   SQLite rollback also fails; rejects new mutations fail-closed with
 ///   `503 QUEUE_DEGRADED` until `reconcile_active_queue` verifies coherence.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ActiveQueueCoordinator {
     mutation_lock: tokio::sync::Mutex<()>,
+    server_boot_id: Uuid,
     version: AtomicU64,
     degraded: AtomicBool,
     degraded_reason: RwLock<Option<String>>,
 }
 
+impl Default for ActiveQueueCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ActiveQueueCoordinator {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            mutation_lock: tokio::sync::Mutex::new(()),
+            server_boot_id: Uuid::new_v4(),
+            version: AtomicU64::new(0),
+            degraded: AtomicBool::new(false),
+            degraded_reason: RwLock::new(None),
+        }
+    }
+
+    pub fn server_boot_id(&self) -> Uuid {
+        self.server_boot_id
     }
 
     pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -56,6 +91,75 @@ impl ActiveQueueCoordinator {
 
     pub fn bump_version(&self) -> u64 {
         self.version.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Evaluates optional R1.5 optimistic concurrency preconditions inside the
+    /// coordinator lock before any mutation occurs. Legacy callers that omit
+    /// preconditions continue working with full backwards compatibility.
+    pub fn verify_preconditions(
+        &self,
+        active_queue_id: &Uuid,
+        queue_id: Option<Uuid>,
+        expected_queue_version: Option<u64>,
+        server_boot_id: Option<Uuid>,
+        allow_other_queue_id: bool,
+    ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+        let actual_boot_id = self.server_boot_id;
+        let actual_version = self.version();
+
+        if let Some(expected_boot) = server_boot_id {
+            if expected_boot != actual_boot_id {
+                return Err(v1_error_with_details(
+                    StatusCode::CONFLICT,
+                    "SERVER_BOOT_MISMATCH",
+                    "server restarted since client snapshot; refresh queue state before retrying",
+                    serde_json::json!({
+                        "expected_server_boot_id": expected_boot,
+                        "actual_server_boot_id": actual_boot_id,
+                        "queue_id": active_queue_id,
+                        "actual_queue_version": actual_version,
+                    }),
+                ));
+            }
+        }
+
+        if let Some(expected_qid) = queue_id {
+            if !allow_other_queue_id && expected_qid != *active_queue_id {
+                return Err(v1_error_with_details(
+                    StatusCode::CONFLICT,
+                    "QUEUE_ID_MISMATCH",
+                    &format!(
+                        "expected queue_id {expected_qid} does not match active queue_id {active_queue_id}"
+                    ),
+                    serde_json::json!({
+                        "expected_queue_id": expected_qid,
+                        "actual_queue_id": active_queue_id,
+                        "actual_queue_version": actual_version,
+                        "server_boot_id": actual_boot_id,
+                    }),
+                ));
+            }
+        }
+
+        if let Some(expected_ver) = expected_queue_version {
+            if expected_ver != actual_version {
+                return Err(v1_error_with_details(
+                    StatusCode::CONFLICT,
+                    "QUEUE_VERSION_CONFLICT",
+                    &format!(
+                        "expected queue_version {expected_ver} does not match active queue_version {actual_version}"
+                    ),
+                    serde_json::json!({
+                        "expected_queue_version": expected_ver,
+                        "actual_queue_version": actual_version,
+                        "queue_id": active_queue_id,
+                        "server_boot_id": actual_boot_id,
+                    }),
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     pub fn is_degraded(&self) -> bool {

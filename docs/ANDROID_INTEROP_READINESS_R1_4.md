@@ -97,4 +97,23 @@ Once OpenCode finishes the Kotlin integration in `pitydah/michi-music-mobile`, e
 | 6 | Queue Rollback Failure & Explicit Recovery | **FAIL-CLOSED (`503 QUEUE_DEGRADED` → `/queue/reconcile`)** | `interop_r1_4_tests.rs` (`test_r14_01`) |
 | 7 | Home Roster v1 Schema + `receiver_id != device_michi_id` + Revocation | **READY (100% Schema-Validated)** | `interop_r1_4_tests.rs` (`test_r14_02`, `test_r14_03`) |
 | 8 | Michi Music Player / Michi Stream Receiver Interoperability (v1-lite + RTP) | **CERTIFIED** | `true_cross_repo_certification_test.rs` + `ci-stream-contract` |
-| 9 | Real Physical Android Device + Live ZimaOS Container E2E | **NOT_RUN (Awaiting Mobile Implementation)** | Pending OpenCode sprint on `pitydah/michi-music-mobile` |
+| 9 | Real Physical Android Device + Live ZimaOS Container E2E | **NOT_RUN (Awaiting Physical Hardware Run)** | Pending physical LAN/ZimaOS validation after OpenCode wires R1.5 consumer endpoints |
+
+---
+
+## R1.5 Server-First Hardening & Contract Closure Addendum
+
+All divergences discovered during early Android consumer development (`MS-001..MS-004`, `ML-001..ML-004`) were closed at the server and `michi-link` contract origin (`vendor/michi-link` @ `ea76ee0e3ffabf23c921db71454cd6294b7ae960`, CI `46084279830` PASS):
+
+| Scenario | Evidence | Result |
+| --- | --- | --- |
+| R15-01 Crypto Doc & Golden Vector Gate | `interop_r1_5_tests::test_r15_01_crypto_docs_match_normative_michi_identity_constants_and_vectors` | **PASS** |
+| R15-02 Atomic Jump by `queue_item_id` + Preconditions | `interop_r1_5_tests::test_r15_02_atomic_jump_by_queue_item_id_duplicates_and_conflicts` | **PASS** |
+| R15-03 Atomic Add Next & `after_item_id` (Shuffle-Aware) | `interop_r1_5_tests::test_r15_03_atomic_add_next_after_item_shuffle_and_duplicates` | **PASS** |
+| R15-05 & R15-06 Concurrency, Delete-Current Order & Sink-Failure Rollback | `interop_r1_5_tests::test_r15_05_and_06_concurrent_controllers_delete_current_order_and_recovery` | **PASS** |
+| R15-07 & R15-11 Playback Control Parity, Repeat/Shuffle, Truthful Lifecycle & Mute Restore | `interop_r1_5_tests::test_r15_07_and_11_playback_control_parity_repeat_shuffle_and_mute_restore` | **PASS** |
+| R15-08 & R15-09 Roster Segregation, `desktop` Membership, Approval Serialization & Session Rotation | `interop_r1_5_tests::test_r15_08_and_09_roster_segregation_desktop_membership_and_session_rotation` | **PASS** |
+| R15-10 Real UDP Discovery + IP/Port Change Continuity | `interop_r1_5_network_cert_tests::test_r15_10_real_udp_signed_discovery_and_ip_change_continuity` | **PASS** |
+| R15-10 8-Case Strict TLS/SPKI Matrix (NO Trust-All) | `interop_r1_5_network_cert_tests::test_r15_10_real_tls_spki_certification_matrix` | **PASS** |
+| R15-10 3-Boot Server Restart, Reconnect, Persistent Revocation & Live JSON Schema Gate | `interop_r1_5_network_cert_tests::test_r15_10_multiboot_reconnection_revocation_and_live_schema_validation` | **PASS** |
+| Physical Android Device + Physical ZimaOS Container E2E | Physical hardware required | **NOT_RUN** |
