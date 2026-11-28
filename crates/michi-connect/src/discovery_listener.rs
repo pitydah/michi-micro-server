@@ -106,6 +106,8 @@ pub struct WhiskerDiscoveryListener {
     metrics: Arc<WhiskerMetrics>,
     multicast_group: Ipv4Addr,
     multicast_port: u16,
+    probe_trigger: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    probe_sources: Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, Instant>>>,
 }
 
 impl WhiskerDiscoveryListener {
@@ -130,7 +132,17 @@ impl WhiskerDiscoveryListener {
                 .parse()
                 .expect("valid canonical multicast IP"),
             multicast_port: MULTICAST_PORT,
+            probe_trigger: None,
+            probe_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
+    }
+
+    /// Attaches a rate-limited callback that triggers a standard link-local multicast
+    /// Announce when a valid R1.7 bounded `discover` probe arrives (anti-amplification:
+    /// NEVER reflects unicast to the sender IP).
+    pub fn with_probe_trigger(mut self, trigger: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.probe_trigger = Some(trigger);
+        self
     }
 
     pub fn with_custom_network(
@@ -148,6 +160,8 @@ impl WhiskerDiscoveryListener {
             metrics,
             multicast_group: group,
             multicast_port: port,
+            probe_trigger: None,
+            probe_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -266,6 +280,43 @@ impl WhiskerDiscoveryListener {
         self.metrics
             .last_packet_at
             .store(now_epoch_ms, Ordering::Relaxed);
+
+        // R17-01: Optional bounded Whisker fast-discovery probe (<= 256 bytes).
+        // Triggers ONLY a rate-limited link-local multicast Announce (never unicast reflection).
+        if let Some(probe) = michi_identity::WhiskerDiscoveryProbe::parse_and_validate(buf) {
+            let matches_self = probe
+                .service_filter
+                .is_none_or(|f| f == Service::MicroServer);
+            if matches_self {
+                let mut per_source_allowed = true;
+                if let Ok(mut map) = self.probe_sources.lock() {
+                    if map.len() > 1024 {
+                        map.retain(|_, ts| {
+                            now.duration_since(*ts) < michi_identity::DISCOVERY_PROBE_COOLDOWN * 2
+                        });
+                    }
+                    if let Some(prev) = map.get(&source.ip()) {
+                        if now.duration_since(*prev) < michi_identity::DISCOVERY_PROBE_COOLDOWN {
+                            per_source_allowed = false;
+                        }
+                    }
+                    if per_source_allowed {
+                        map.insert(source.ip(), now);
+                    }
+                }
+                if per_source_allowed {
+                    if let Some(ref trigger) = self.probe_trigger {
+                        let triggered = trigger();
+                        debug!(
+                            source = %source.ip(),
+                            triggered,
+                            "Whisker: handled bounded R1.7 discovery probe (multicast-only reply)"
+                        );
+                    }
+                }
+            }
+            return false;
+        }
 
         let announce: Announce = match serde_json::from_slice(buf) {
             Ok(ann) => ann,

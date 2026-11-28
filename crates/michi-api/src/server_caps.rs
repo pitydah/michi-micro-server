@@ -491,6 +491,14 @@ impl ServerCapabilities {
             maturity: FeatureMaturity::Beta,
             evidence: aircat_evidence,
         });
+        features.push(ServerFeature {
+            name: michi_identity::CAP_ENDPOINT_IDENTITY_PROOF_V1,
+            version: "1.0",
+            description: "Public rate-limited Ed25519 endpoint identity proof-of-possession (POST /api/v1/identity/prove)",
+            enabled: true,
+            maturity: FeatureMaturity::Stable,
+            evidence: EvidenceLevel::IntegrationCertified,
+        });
 
         ServerCapabilities {
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -563,6 +571,10 @@ impl ServerCapabilities {
         let mut map = self.canonical.to_discovery_features();
         // Legacy discovery alias derived strictly from canonical streaming flag
         map.insert("stream".to_string(), self.canonical.streaming);
+        map.insert(
+            michi_identity::CAP_ENDPOINT_IDENTITY_PROOF_V1.to_string(),
+            true,
+        );
         map
     }
 }

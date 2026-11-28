@@ -134,6 +134,8 @@ pub struct MichiConnect {
     scent_store: Arc<ScentStore>,
     michi_home_id: Arc<RwLock<Option<String>>>,
     telemetry: Arc<RwLock<DiscoveryPublisherSnapshot>>,
+    announce_trigger: Arc<tokio::sync::Notify>,
+    last_probe_trigger: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
 }
 
 impl std::fmt::Debug for MichiConnect {
@@ -167,7 +169,26 @@ impl MichiConnect {
             scent_store,
             michi_home_id: Arc::new(RwLock::new(None)),
             telemetry: Arc::new(RwLock::new(DiscoveryPublisherSnapshot::default())),
+            announce_trigger: Arc::new(tokio::sync::Notify::new()),
+            last_probe_trigger: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    /// Requests an immediate link-local multicast Announce (triggered by a bounded
+    /// R1.7 Whisker `discover` probe). Enforces the normative global anti-amplification
+    /// cooldown (`DISCOVERY_PROBE_COOLDOWN = 5s`). Returns `true` if accepted, `false` if throttled.
+    pub fn request_prompt_announce(&self) -> bool {
+        let now = std::time::Instant::now();
+        if let Ok(mut guard) = self.last_probe_trigger.lock() {
+            if let Some(prev) = *guard {
+                if now.duration_since(prev) < michi_identity::DISCOVERY_PROBE_COOLDOWN {
+                    return false;
+                }
+            }
+            *guard = Some(now);
+        }
+        self.announce_trigger.notify_one();
+        true
     }
 
     pub fn set_home_id(&self, home_id: String) {
@@ -800,6 +821,9 @@ impl MichiConnect {
                         _ = cancel_token.cancelled() => {
                             info!("connect: Whisker announcer stopping on cancel signal");
                             break;
+                        }
+                        _ = connect.announce_trigger.notified() => {
+                            debug!("connect: Whisker announcer woken early by rate-limited R1.7 discovery probe");
                         }
                         _ = tokio::time::sleep(sleep_dur) => {}
                     }

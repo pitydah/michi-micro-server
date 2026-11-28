@@ -11,6 +11,7 @@ Transport legend:
 | `GET` | `/api/v1/server/info` | HTTP or HTTPS | Public | Canonical identity + R1.6 readiness (`michi_id`, `public_key`, `identity_scheme`, `michi_home_id`, `server_boot_id`, `device_type`, `ready`, `tls_ready`, `tls_port`, `discovery`, `roles`, `features`) |
 | `GET` | `/api/v1/capabilities` | HTTP or HTTPS | Public | Runtime feature array and protocol list |
 | `GET` | `/api/v1/discovery/status` | HTTP or HTTPS | Public | R1.6 publisher diagnostics (`discovery-diagnostics.schema.json`): Whisker/mDNS status, selected/excluded NICs, `advertised_addresses`, `bridge_isolation_detected`, `warnings` (zero secrets) |
+| `POST` | `/api/v1/identity/prove` | HTTP or HTTPS | Public (rate-limited `10/min/IP`, body `<= 512B`) | R1.7 optional Ed25519 endpoint proof-of-possession (`michi-link-endpoint-proof-v1`), capability-gated by `features.endpoint_identity_proof_v1`; proves live private-key possession ONLY, grants ZERO trust/permissions |
 | `POST` | `/api/auth/login` | HTTP or HTTPS (HTTPS strongly recommended) | Admin username/password | Returns admin bearer token (`Content-Type: application/json`) |
 | `GET` | `/api/v1/aircat/status` | HTTP or HTTPS | Public / Admin | TLS profile, `tls_trust_mode`, `certificate_profile`, `chain_cryptographically_verified`, `android_trust_verification_status`, SPKI pin |
 | `GET` | `/api/v1/aircat/enrollment-qr` | **HTTPS ONLY** | Admin Bearer | Returns `AirCatTrustedEnrollmentQr` (`homeId`, `authorityPublicKeyBase64Url`, `sourceMichiId`, `pinnedBaseUrl`, `tlsSpkiSha256`) |

@@ -1,0 +1,46 @@
+# KILLCRITIC R1.7 — Isolated Interop Laboratory Compose (R17-10 & R17-12)
+#
+# Designed for reproducible joint testing with Michi Music Mobile (OpenCode) and
+# Michi Ecosystem clients WITHOUT touching any production container, database,
+# identity keys, or private user music library.
+#
+# Prerequisites:
+#   1. Build immutable SHA image:  bash scripts/build_r17_release_image.sh
+#   2. Prepare isolated lab data:  bash scripts/setup_interop_lab.sh
+#   3. Launch isolated lab server: MICHI_LAB_IMAGE=michi-micro-server:r1.7-lab-<sha> docker compose -f deploy/lab/docker-compose.lab.yml up -d
+#
+# Uses network_mode: host (NO privileged: true) so LAN Whisker UDP multicast
+# (224.0.0.167:53318) and mDNS (_michi-link._tcp.local.) work natively without manual IP entry.
+
+services:
+  michi-micro-server-lab:
+    image: ${MICHI_LAB_IMAGE:?Set MICHI_LAB_IMAGE from scripts/build_r17_release_image.sh}
+    container_name: michi-micro-server-r17-lab
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - MICHI_PORT=${MICHI_LAB_PORT:-19090}
+      - MICHI_TLS_PORT=${MICHI_LAB_TLS_PORT:-19443}
+      - MICHI_AUTH_USERNAME=${MICHI_LAB_ADMIN_USER:-labadmin}
+      - MICHI_AUTH_PASSWORD=${MICHI_LAB_ADMIN_PASS:-MichiLabR17CertPass!}
+      - MICHI_MUSIC_PATH=/music
+      - MICHI_CONFIG_PATH=/config
+      - MICHI_CACHE_PATH=/cache
+      - MICHI_DATABASE=sqlite:///config/michi.db
+      - MICHI_TLS_CERT_PATH=${MICHI_LAB_TLS_CERT_PATH:-/config/tls/fullchain.pem}
+      - MICHI_TLS_KEY_PATH=${MICHI_LAB_TLS_KEY_PATH:-/config/tls/server.key}
+      - MICHI_PUBLIC_HTTPS_URL=${MICHI_LAB_PUBLIC_HTTPS_URL:-}
+      - MICHI_DEPLOYMENT_PLATFORM=docker-lab
+      - RUST_LOG=info
+    volumes:
+      - ./lab-data/config:/config
+      - ./lab-data/cache:/cache
+      - ./lab-data/music:/music:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${MICHI_LAB_PORT:-19090}/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

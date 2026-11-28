@@ -67,6 +67,9 @@ pub async fn playback_state_handler(
             "playback module is disabled",
         ));
     }
+    // R17-08: Shared read barrier ensures playback state snapshot (track/lifecycle/current_item_id/
+    // queue_id/queue_version) is coherent with concurrent queue mutations.
+    let _queue_read_guard = state.queue_coordinator.read_lock().await;
     let snap = state.playback_engine.snapshot().await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,

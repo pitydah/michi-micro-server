@@ -1,8 +1,8 @@
-# Android Implementation Handoff for OpenCode (`pitydah/michi-music-mobile`) — R1.6
+# Android Implementation Handoff for OpenCode (`pitydah/michi-music-mobile`) — R1.7 Final Closure
 
-> **READ-ONLY AUDIT BASELINE**: `pitydah/michi-music-mobile` (`master` @ `31fd1477e54242e2fbe0fd40ce4aadda8774166c`, CI run `46105945553` 9/9 PASS, MIM declared 90%, R1.5/R1.6 consumer adoption pending).
-> **STATUS**: `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = PARTIAL_IN_PROGRESS` (OpenCode is the sole authorized implementer for Mobile).
-> **NORMATIVE PIN**: `pitydah/michi-link` (`main` @ `710cc1753ed2534883469d72981dbaf7f99b766f`).
+> **READ-ONLY AUDIT BASELINE**: `pitydah/michi-music-mobile` (`master` @ `bebba958f1e6bcf979ced3804e31d2a9958af57d`, CI run `46175477719` PASS, LOTE 04 published, LOTE 05 active).
+> **STATUS**: `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = LOTE_04_PUBLISHED_LOTE_05_IN_PROGRESS` (OpenCode is the sole authorized implementer for Mobile).
+> **NORMATIVE PIN**: `pitydah/michi-link` (`main` @ `29694930925a423d87912810759f4275da707e41`, CI `46182646555` 6/6 PASS).
 
 ## 1. Workarounds OpenCode Can Now DELETE in Mobile (Resolved at Server Origin in R1.5)
 

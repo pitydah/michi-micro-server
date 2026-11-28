@@ -40,6 +40,7 @@ struct DiscoveredEndpoint {
     mdns_txt_valid: Option<bool>,
     http_info_ok: bool,
     http_identity_verified: bool,
+    http_identity_pop_verified: Option<bool>,
     http_capabilities_ok: bool,
     http_discovery_status_ok: bool,
     server_boot_id: Option<String>,
@@ -324,6 +325,56 @@ async fn probe_http_endpoint(client: &reqwest::Client, entry: &mut DiscoveredEnd
         Err(_) => {}
     }
 
+    // 4. POST /api/v1/identity/prove (R1.7 optional public Ed25519 endpoint PoP)
+    let pop_nonce = format!(
+        "probe_{}",
+        uuid::Uuid::new_v4().to_string().replace('-', "")
+    );
+    match client
+        .post(format!("{base}/api/v1/identity/prove"))
+        .json(&serde_json::json!({ "client_nonce": pop_nonce }))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(proof) = resp
+                .json::<michi_identity::EndpointIdentityProofResponse>()
+                .await
+            {
+                let pop_ok = michi_identity::verify_endpoint_identity_proof(
+                    &proof,
+                    &pop_nonce,
+                    entry.michi_id.as_deref(),
+                )
+                .unwrap_or(false);
+                entry.http_identity_pop_verified = Some(pop_ok);
+                entry.checks.push(ProbeCheck {
+                    provenance: "CONTRACT",
+                    status: if pop_ok { "PASS" } else { "FAIL" },
+                    detail: format!(
+                        "POST {base}/api/v1/identity/prove Ed25519 PoP verified={pop_ok} (domain={})",
+                        proof.proof_domain
+                    ),
+                });
+            }
+        }
+        Ok(resp) if resp.status().as_u16() == 404 => {
+            entry.http_identity_pop_verified = None;
+        }
+        Ok(resp) => {
+            entry.http_identity_pop_verified = Some(false);
+            entry.checks.push(ProbeCheck {
+                provenance: "HTTP",
+                status: "WARN",
+                detail: format!(
+                    "POST {base}/api/v1/identity/prove returned {}",
+                    resp.status()
+                ),
+            });
+        }
+        Err(_) => {}
+    }
+
     if entry.tls_ready == Some(true) {
         entry.checks.push(ProbeCheck {
             provenance: "HTTPS",
@@ -385,6 +436,7 @@ async fn main() {
                         mdns_txt_valid: None,
                         http_info_ok: false,
                         http_identity_verified: false,
+                        http_identity_pop_verified: None,
                         http_capabilities_ok: false,
                         http_discovery_status_ok: false,
                         server_boot_id: None,
@@ -516,6 +568,7 @@ async fn main() {
                         mdns_txt_valid: Some(txt_valid),
                         http_info_ok: false,
                         http_identity_verified: false,
+                        http_identity_pop_verified: None,
                         http_capabilities_ok: false,
                         http_discovery_status_ok: false,
                         server_boot_id: info
@@ -595,6 +648,7 @@ async fn main() {
                         mdns_txt_valid: None,
                         http_info_ok: false,
                         http_identity_verified: false,
+                        http_identity_pop_verified: None,
                         http_capabilities_ok: false,
                         http_discovery_status_ok: false,
                         server_boot_id: None,

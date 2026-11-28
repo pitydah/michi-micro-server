@@ -68,6 +68,7 @@ pub struct V1Features {
     pub aircat_manifest_v1: bool,
     pub aircat_authorize_v1: bool,
     pub aircat_original_download_v1: bool,
+    pub endpoint_identity_proof_v1: bool,
 }
 
 pub async fn server_info_handler(State(state): State<AppState>) -> Json<V1ServerInfo> {
@@ -138,6 +139,7 @@ pub async fn server_info_handler(State(state): State<AppState>) -> Json<V1Server
             aircat_manifest_v1: caps.canonical.aircat_manifest_v1,
             aircat_authorize_v1: caps.canonical.aircat_authorize_v1,
             aircat_original_download_v1: caps.canonical.aircat_original_download_v1,
+            endpoint_identity_proof_v1: true,
         },
         auth: V1AuthInfo {
             required: true,
@@ -206,6 +208,88 @@ pub async fn build_discovery_diagnostics_json(state: &AppState) -> serde_json::V
 
 pub async fn discovery_status_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(build_discovery_diagnostics_json(&state).await)
+}
+
+/// POST /api/v1/identity/prove (R17-03)
+///
+/// Public, unauthenticated, strictly rate-limited (10 req/min/IP) endpoint identity
+/// proof-of-possession. Allows clients discovering this server via unsigned mDNS or manual IP
+/// to verify live Ed25519 private-key possession without enrollment or TLS.
+/// Grants ZERO Home trust, membership, or permissions.
+pub async fn identity_prove_handler(
+    connect_info: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    headers: axum::http::HeaderMap,
+    State(state): State<AppState>,
+    Json(body): Json<michi_identity::EndpointIdentityProofRequest>,
+) -> Result<
+    Json<michi_identity::EndpointIdentityProofResponse>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    let client_ip = crate::extract_client_ip(connect_info, &headers, &state.config);
+    let now = std::time::Instant::now();
+    {
+        let mut guard = state
+            .identity_proof_attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.len() > 10_000 {
+            guard.retain(|_, (_, ts)| now.duration_since(*ts).as_secs() <= 60);
+        }
+        let entry = guard.entry(client_ip).or_insert((0u32, now));
+        if now.duration_since(entry.1).as_secs() > 60 {
+            *entry = (1, now);
+        } else if entry.0 >= 10 {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error": {
+                        "code": "RATE_LIMITED",
+                        "message": "Too many identity proof requests. Retry after 60 seconds.",
+                        "details": {}
+                    }
+                })),
+            ));
+        } else {
+            entry.0 += 1;
+        }
+    }
+
+    if !michi_identity::is_valid_endpoint_proof_nonce(&body.client_nonce) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": {
+                    "code": "INVALID_REQUEST",
+                    "message": "client_nonce must be 22..=64 URL-safe ASCII characters [A-Za-z0-9_-]",
+                    "details": {}
+                }
+            })),
+        ));
+    }
+
+    let michi_id = state.identity.michi_id().to_base64url();
+    let server_boot_id = state.queue_coordinator.server_boot_id().to_string();
+    let issued_at_ms = chrono::Utc::now().timestamp_millis();
+    let payload = michi_identity::endpoint_identity_proof_payload(
+        &michi_id,
+        &server_boot_id,
+        &body.client_nonce,
+        issued_at_ms,
+    );
+    let (signature, public_key) = state.identity.sign_base64url(&payload);
+
+    Ok(Json(michi_identity::EndpointIdentityProofResponse {
+        identity_scheme: michi_identity::IDENTITY_SCHEME_V1.to_string(),
+        proof_domain: std::str::from_utf8(michi_identity::ENDPOINT_PROOF_DOMAIN_V1)
+            .unwrap_or("michi-link-endpoint-proof-v1")
+            .to_string(),
+        michi_id,
+        public_key,
+        server_boot_id,
+        client_nonce: body.client_nonce,
+        issued_at_ms,
+        signature,
+    }))
 }
 
 pub async fn health_live_handler() -> &'static str {

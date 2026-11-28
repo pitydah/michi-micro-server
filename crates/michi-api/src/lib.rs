@@ -128,6 +128,8 @@ pub struct AppState {
     pub michi_connect: Arc<michi_connect::MichiConnect>,
     /// True once the primary HTTP listener is bound and serving requests (or in test routers).
     pub http_listener_ready: Arc<std::sync::atomic::AtomicBool>,
+    /// Bounded per-IP rate limiter for public R1.7 `POST /api/v1/identity/prove`.
+    pub identity_proof_attempts: Arc<std::sync::Mutex<HashMap<String, (u32, Instant)>>>,
     /// Observable metrics for Whisker UDP multicast discovery.
     pub whisker_metrics: Arc<michi_connect::WhiskerMetrics>,
     /// Per-module transition mutexes to serialize lifecycle changes without holding global locks during I/O.
@@ -1223,11 +1225,15 @@ impl AppState {
         let engine = Arc::new(michi_identity::discovery::DiscoveryEngine::new(
             self.identity.clone(),
         ));
-        let whisker = Arc::new(michi_connect::WhiskerDiscoveryListener::new_with_metrics(
-            engine,
-            self.scent_store.clone(),
-            self.whisker_metrics.clone(),
-        ));
+        let mc_probe = self.michi_connect.clone();
+        let whisker = Arc::new(
+            michi_connect::WhiskerDiscoveryListener::new_with_metrics(
+                engine,
+                self.scent_store.clone(),
+                self.whisker_metrics.clone(),
+            )
+            .with_probe_trigger(Arc::new(move || mc_probe.request_prompt_announce())),
+        );
         match whisker.bind_socket() {
             Ok(socket) => {
                 let whisker_clone = whisker.clone();
@@ -1788,6 +1794,7 @@ impl AppState {
             pending_transfers: Arc::new(michi_sync::playback_transfer::PendingTransferStore::new()),
             michi_connect,
             http_listener_ready: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            identity_proof_attempts: Arc::new(std::sync::Mutex::new(HashMap::new())),
             scent_store,
             whisker_metrics: Arc::new(michi_connect::WhiskerMetrics::default()),
             module_transition_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
@@ -3327,6 +3334,11 @@ fn v1_public_routes() -> Router<AppState> {
         .route(
             "/api/v1/discovery/status",
             get(routes::v1::server::discovery_status_handler),
+        )
+        .route(
+            "/api/v1/identity/prove",
+            post(routes::v1::server::identity_prove_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(512)),
         )
         .route("/api/v1/status", get(routes::v1::server::status_handler))
         .route("/health/live", get(routes::v1::server::health_live_handler))
