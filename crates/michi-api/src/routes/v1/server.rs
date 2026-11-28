@@ -5,11 +5,25 @@ use uuid::Uuid;
 use crate::AppState;
 
 #[derive(Debug, Serialize)]
+pub struct V1ServerDiscoverySummary {
+    pub whisker_enabled: bool,
+    pub mdns_enabled: bool,
+    pub multicast_group: String,
+    pub multicast_port: u16,
+    pub mdns_service_type: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct V1ServerInfo {
     pub service: String,
     pub name: String,
     pub server_id: Uuid,
     pub server_boot_id: Uuid,
+    pub device_type: String,
+    pub ready: bool,
+    pub tls_ready: bool,
+    pub tls_port: Option<u16>,
+    pub discovery: V1ServerDiscoverySummary,
     pub version: String,
     pub deployment_platform: String,
     pub commit: Option<String>,
@@ -58,11 +72,37 @@ pub struct V1Features {
 
 pub async fn server_info_handler(State(state): State<AppState>) -> Json<V1ServerInfo> {
     let caps = crate::server_caps::ServerCapabilities::from_state(&state).await;
+    let db_ok = sqlx::query_scalar::<_, i64>("SELECT 1")
+        .fetch_one(&state.db)
+        .await
+        .is_ok();
+    let http_ready = state
+        .http_listener_ready
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let tls_ready = state.is_aircat_tls_ready().await;
+    let tls_port = if tls_ready {
+        state.aircat_tls.read().await.as_ref().map(|t| t.tls_port)
+    } else {
+        None
+    };
+    let pub_snap = state.michi_connect.publisher_snapshot();
+
     Json(V1ServerInfo {
         service: "michi-micro-server".into(),
         name: "Michi Micro Server".into(),
         server_id: state.server_id(),
         server_boot_id: state.queue_coordinator.server_boot_id(),
+        device_type: "server".into(),
+        ready: db_ok && http_ready,
+        tls_ready,
+        tls_port,
+        discovery: V1ServerDiscoverySummary {
+            whisker_enabled: pub_snap.whisker.enabled,
+            mdns_enabled: pub_snap.mdns.enabled,
+            multicast_group: pub_snap.whisker.multicast_group,
+            multicast_port: pub_snap.whisker.multicast_port,
+            mdns_service_type: pub_snap.mdns.service_type,
+        },
         version: state.config.version().to_string(),
         deployment_platform: state.config.deployment_platform.clone(),
         commit: crate::assets::build_commit(),
@@ -105,6 +145,67 @@ pub async fn server_info_handler(State(state): State<AppState>) -> Json<V1Server
             token_refresh: true,
         },
     })
+}
+
+/// Public operational discovery diagnostics (`GET /api/v1/discovery/status`, R16-06).
+/// Conforms strictly to `vendor/michi-link/schemas/discovery-diagnostics.schema.json`.
+/// Exposes zero secrets, tokens, or private keys so operators and clients can diagnose
+/// LAN visibility (Whisker multicast, mDNS publishing, interfaces, TLS readiness, and
+/// Docker container bridge isolation warnings).
+pub async fn build_discovery_diagnostics_json(state: &AppState) -> serde_json::Value {
+    let db_ok = sqlx::query_scalar::<_, i64>("SELECT 1")
+        .fetch_one(&state.db)
+        .await
+        .is_ok();
+    let http_ready = state
+        .http_listener_ready
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let tls_ready = state.is_aircat_tls_ready().await;
+    let tls_port = if tls_ready {
+        state.aircat_tls.read().await.as_ref().map(|t| t.tls_port)
+    } else {
+        None
+    };
+
+    let mut snap = state.michi_connect.publisher_snapshot();
+    // If publisher hasn't run a cycle yet (e.g. unit test router), still evaluate live host interfaces
+    if snap.interfaces.is_empty() {
+        let eval = michi_connect::evaluate_system_interfaces();
+        snap.interfaces = eval.evaluated;
+        snap.advertised_addresses = eval
+            .selected
+            .into_iter()
+            .map(|(_, ip)| ip.to_string())
+            .collect();
+        snap.bridge_isolation_detected = eval.bridge_isolation_detected;
+        snap.warnings = eval.warnings;
+    }
+
+    let mut warnings = snap.warnings;
+    if !tls_ready {
+        warnings.push(
+            "HTTPS/TLS is not active yet. Public LAN discovery works, but Home enrollment and AirCat transfers require configuring /config/tls.crt + /config/tls.key (or a trusted HTTPS reverse proxy)."
+                .to_string(),
+        );
+    }
+
+    serde_json::json!({
+        "ready": db_ok && http_ready,
+        "http_port": state.config.port(),
+        "tls_port": tls_port,
+        "tls_ready": tls_ready,
+        "deployment_platform": state.config.deployment_platform,
+        "bridge_isolation_detected": snap.bridge_isolation_detected,
+        "whisker": snap.whisker,
+        "mdns": snap.mdns,
+        "interfaces": snap.interfaces,
+        "advertised_addresses": snap.advertised_addresses,
+        "warnings": warnings,
+    })
+}
+
+pub async fn discovery_status_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(build_discovery_diagnostics_json(&state).await)
 }
 
 pub async fn health_live_handler() -> &'static str {

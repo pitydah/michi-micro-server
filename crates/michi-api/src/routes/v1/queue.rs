@@ -42,6 +42,10 @@ pub async fn queue_handler(
             "playback module is disabled",
         ));
     }
+    // R16-08: Acquire shared read barrier so PlaybackEngine snapshot, SQLite queue_items,
+    // queue_version, and degraded status are read from one coherent atomic state without
+    // blocking concurrent readers or audio decoding I/O.
+    let _read_guard = state.queue_coordinator.read_lock().await;
     let snap = state.playback_engine.snapshot().await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1419,6 +1423,7 @@ pub async fn queue_repeat_handler(
         }
     };
     let _guard = state.queue_coordinator.lock().await;
+    state.queue_coordinator.ensure_coherent()?;
     state.playback_engine.set_repeat(mode).await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1475,6 +1480,7 @@ pub async fn queue_shuffle_handler(
         }
     };
     let _guard = state.queue_coordinator.lock().await;
+    state.queue_coordinator.ensure_coherent()?;
     state
         .playback_engine
         .set_shuffle(enabled)
@@ -1486,12 +1492,13 @@ pub async fn queue_shuffle_handler(
                 &e.to_string(),
             )
         })?;
+    let queue_version = state.queue_coordinator.bump_version();
     Ok(Json(serde_json::json!({
         "status": "ok",
         "shuffle_enabled": enabled,
         "enabled": enabled,
         "shuffle": enabled,
-        "queue_version": state.queue_coordinator.version(),
+        "queue_version": queue_version,
         "server_boot_id": state.queue_coordinator.server_boot_id(),
     })))
 }

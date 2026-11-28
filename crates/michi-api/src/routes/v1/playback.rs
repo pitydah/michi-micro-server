@@ -455,6 +455,7 @@ pub async fn playback_control_handler(
                 ));
             }
             let _queue_guard = state.queue_coordinator.lock().await;
+            state.queue_coordinator.ensure_coherent()?;
             let snap = state.playback_engine.snapshot().await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -902,6 +903,7 @@ pub async fn playback_control_handler(
             };
 
             let _queue_guard = state.queue_coordinator.lock().await;
+            state.queue_coordinator.ensure_coherent()?;
             state.playback_engine.set_shuffle(shuf).await.map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -909,12 +911,15 @@ pub async fn playback_control_handler(
                     &e.to_string(),
                 )
             })?;
+            let queue_version = state.queue_coordinator.bump_version();
 
             Ok(Json(serde_json::json!({
                 "status": "accepted",
                 "shuffle_enabled": shuf,
                 "enabled": shuf,
                 "shuffle": shuf,
+                "queue_version": queue_version,
+                "server_boot_id": state.queue_coordinator.server_boot_id(),
             })))
         }
         "repeat" => {
@@ -974,6 +979,7 @@ pub async fn playback_control_handler(
             };
 
             let _queue_guard = state.queue_coordinator.lock().await;
+            state.queue_coordinator.ensure_coherent()?;
             state
                 .playback_engine
                 .set_repeat(rep_mode)

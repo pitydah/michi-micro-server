@@ -1,0 +1,41 @@
+# Michi Micro Server — Bridge / Reverse-Proxy Topology (Non-Multicast)
+#
+# IMPORTANT: Docker bridge NAT blocks Whisker UDP multicast (224.0.0.167:53318)
+# and mDNS (224.0.0.251:5353) from reaching physical LAN devices.
+# - Use `docker-compose.yml` (`network_mode: host`) for zero-configuration LAN discovery.
+# - Use this bridge file only when deploying behind an explicit HTTPS reverse proxy
+#   or on Docker Desktop where host multicast is unavailable, and set
+#   MICHI_ADVERTISE_HOST / MICHI_PUBLIC_HTTPS_URL explicitly.
+
+services:
+  michi:
+    build: .
+    image: ghcr.io/pitydah/michi-micro-server:1.0.0-rc.4
+    container_name: michi
+    ports:
+      - "${MICHI_PORT:-9090}:${MICHI_PORT:-9090}"
+      - "${MICHI_TLS_PORT:-9443}:${MICHI_TLS_PORT:-9443}"
+    volumes:
+      - ./music:/music:ro
+      - ./config:/config
+      - ./cache:/cache
+    environment:
+      - MICHI_DEPLOYMENT_PLATFORM=docker
+      - MICHI_PORT=${MICHI_PORT:-9090}
+      - MICHI_TLS_PORT=${MICHI_TLS_PORT:-9443}
+      - MICHI_PUBLIC_HTTPS_URL=${MICHI_PUBLIC_HTTPS_URL:-}
+      - MICHI_ADVERTISE_HOST=${MICHI_ADVERTISE_HOST:-}
+      - MICHI_MUSIC_PATH=/music
+      - MICHI_CONFIG_PATH=/config
+      - MICHI_CACHE_PATH=/cache
+      - MICHI_DATABASE=sqlite:///config/michi.db
+      - MICHI_SYNC_NAME=${MICHI_SYNC_NAME:-michiserver}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${MICHI_PORT:-9090}/health/ready || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

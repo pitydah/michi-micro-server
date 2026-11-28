@@ -418,12 +418,13 @@ pub struct QrGenerateResponse {
     pub server_url: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct QrUrlPolicy {
     /// Operator-configured canonical public URL (`MICHI_PUBLIC_URL` / `MICHI_PUBLIC_HTTPS_URL`).
     pub configured_public_url: Option<String>,
     /// Explicitly authorized hosts (lowercased hostnames or IP literals from operator config,
-    /// `MICHI_ALLOWED_QR_HOSTS`, `MICHI_ADVERTISE_HOST`, `MICHI_TAILSCALE_HOST`, CORS, or TLS SAN).
+    /// `MICHI_ALLOWED_QR_HOSTS`, `MICHI_ADVERTISE_HOST`, `MICHI_TAILSCALE_HOST`, or TLS SAN).
+    /// NOTE (R16-07): CORS origin is NEVER treated as proof of server origin ownership.
     pub allowed_hosts: Vec<String>,
     /// Actual IP addresses owned by this server's network interfaces (plus loopback).
     pub local_interface_ips: Vec<std::net::IpAddr>,
@@ -431,6 +432,12 @@ pub struct QrUrlPolicy {
     pub local_mdns_hosts: Vec<String>,
     /// Server HTTP listener port for local fallback.
     pub server_port: u16,
+    /// Optional active HTTPS/TLS listener port (R16-07 full origin validation).
+    pub tls_port: Option<u16>,
+    /// Exact `(scheme, normalized_host, effective_port)` origins explicitly authorized (e.g. TLS pinnedBaseUrl).
+    pub allowed_exact_origins: Vec<(String, String, u16)>,
+    /// Whether trusted reverse-proxy standard ports (https:443 / http:80) are permitted.
+    pub trust_proxy: bool,
 }
 
 impl QrUrlPolicy {
@@ -470,20 +477,23 @@ impl QrUrlPolicy {
                 }
             }
         }
-        if let Some(ref cors) = state.config.cors_origin {
-            if let Ok(parsed) = reqwest::Url::parse(cors.trim()) {
-                if let Some(h) = parsed.host_str() {
-                    push_allowed(h);
-                }
-            }
-        }
+        // R16-07: Do NOT use CORS (`state.config.cors_origin`) as proof of server origin ownership.
+        let mut allowed_tls_origins = Vec::new();
         if let Some(ref tls) = *state.aircat_tls.read().await {
             if let Ok(parsed) = reqwest::Url::parse(tls.pinned_base_url.trim()) {
                 if let Some(h) = parsed.host_str() {
                     push_allowed(h);
+                    if let Some(port) = parsed.port_or_known_default() {
+                        allowed_tls_origins.push((
+                            parsed.scheme().to_ascii_lowercase(),
+                            normalize_host_for_allowlist(h),
+                            port,
+                        ));
+                    }
                 }
             }
         }
+        let tls_port = state.aircat_tls.read().await.as_ref().map(|t| t.tls_port);
 
         let local_interface_ips = michi_connect::MichiConnect::local_server_ips();
         let local_mdns_hosts = michi_connect::MichiConnect::local_mdns_hostnames_for_host(None);
@@ -494,6 +504,9 @@ impl QrUrlPolicy {
             local_interface_ips,
             local_mdns_hosts,
             server_port: state.config.port(),
+            tls_port,
+            allowed_exact_origins: allowed_tls_origins,
+            trust_proxy: state.config.trust_proxy,
         }
     }
 }
@@ -614,6 +627,45 @@ pub fn validate_and_canonicalize_qr_url(
     if !is_authorized_qr_host(host_str, policy) {
         return Err("server_url host is not authorized for QR pairing");
     }
+
+    // R16-07: Validate full `(scheme, host, port)` origin — reject arbitrary scheme/port combinations
+    // (for example `http://127.0.0.1:1337` or `https://192.168.1.50:9090`).
+    let norm_host = normalize_host_for_allowlist(host_str);
+    let effective_port = parsed
+        .port_or_known_default()
+        .ok_or("server_url missing valid port")?;
+
+    let matches_configured_public = policy
+        .configured_public_url
+        .as_deref()
+        .and_then(|u| reqwest::Url::parse(u.trim()).ok())
+        .map(|u| {
+            u.scheme() == scheme
+                && u.host_str().map(normalize_host_for_allowlist).as_deref()
+                    == Some(norm_host.as_str())
+                && u.port_or_known_default() == Some(effective_port)
+        })
+        .unwrap_or(false);
+
+    let matches_exact_origin = policy
+        .allowed_exact_origins
+        .iter()
+        .any(|(s, h, p)| s == scheme && h == &norm_host && *p == effective_port);
+
+    let is_explicitly_allowlisted_host = policy.allowed_hosts.iter().any(|h| h == &norm_host);
+    let allowed_scheme_port = matches_configured_public
+        || matches_exact_origin
+        || (scheme == "http" && effective_port == policy.server_port)
+        || (scheme == "https" && policy.tls_port == Some(effective_port))
+        || (scheme == "https"
+            && effective_port == 443
+            && (is_explicitly_allowlisted_host || policy.trust_proxy))
+        || (scheme == "http" && effective_port == 80 && policy.trust_proxy);
+
+    if !allowed_scheme_port {
+        return Err("server_url scheme/port combination is not authorized for this server");
+    }
+
     match parsed.port() {
         Some(port) => Ok(format!("{scheme}://{host_str}:{port}")),
         None => Ok(format!("{scheme}://{host_str}")),

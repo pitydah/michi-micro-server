@@ -1934,6 +1934,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "socket2 0.5.10",
  "sqlx",
  "tar",
  "tempfile",
@@ -1982,6 +1983,7 @@ dependencies = [
 name = "michi-connect"
 version = "1.0.0-rc.4"
 dependencies = [
+ "chrono",
  "hex",
  "if-addrs",
  "mdns-sd",

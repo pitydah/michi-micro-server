@@ -255,6 +255,12 @@
                 <button class="btn btn-primary" onclick="loadAirCatStatus()">Inspect AirCat &amp; TLS Pin</button>
                 <div id="aircat-status-panel" class="panel-result" style="margin-top:10px"><p style="color:var(--text-dim);font-size:.78rem">Click to inspect TLS SPKI status and transfer counters.</p></div>
             </div>
+            <div class="panel" id="discovery-readiness-panel">
+                <div class="panel-header">Zero-Config Discovery &amp; LAN Diagnostics</div>
+                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Whisker UDP multicast (224.0.0.167:53318), mDNS (_michi-link._tcp.local.), selected LAN interfaces, and container isolation diagnostics.</p>
+                <button class="btn btn-primary" onclick="loadDiscoveryDiagnostics()">Inspect Discovery Status</button>
+                <div id="discovery-status-panel" class="panel-result" style="margin-top:10px"><p style="color:var(--text-dim);font-size:.78rem">Click to verify LAN discoverability for Michi Music Mobile.</p></div>
+            </div>
             <div class="panel">
                 <button class="btn btn-primary" onclick="testMichiLink()">Run Michi Link Self-Test</button>
                 <div id="michilink-self-test-results" class="panel-result" style="margin-top:10px"></div>

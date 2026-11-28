@@ -1,8 +1,8 @@
 ARG RUST_VERSION=1.88.0
 ARG DEBIAN_VERSION=bookworm-slim
 
-# Builder stage
-FROM rust:${RUST_VERSION} AS builder
+# Builder stage (pinned to -bookworm to match debian:bookworm-slim runtime GLIBC)
+FROM rust:${RUST_VERSION}-bookworm AS builder
 
 WORKDIR /app
 
@@ -86,7 +86,7 @@ COPY --from=builder /app/target/release/michi-server /usr/local/bin/michi-server
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-EXPOSE 9090 9443
+EXPOSE 9090 9443 53318/udp 5353/udp
 
 VOLUME ["/config", "/cache", "/music"]
 
@@ -99,8 +99,8 @@ ENV MICHI_DATABASE=sqlite:///config/michi.db
 ENV PUID=1000
 ENV PGID=1000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -qO- "http://127.0.0.1:${MICHI_PORT:-9090}/health/live" || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD wget -qO- "http://127.0.0.1:${MICHI_PORT:-9090}/health/ready" || exit 1
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 

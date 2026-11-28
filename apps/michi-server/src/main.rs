@@ -272,9 +272,13 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
         info!("MICHI_MQTT_HOST not set, Home Assistant integration disabled");
     }
 
+    // Bind HTTP listener and mark ready BEFORE starting mDNS/Whisker advertising (R16-01/R16-02).
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let actual_port = listener.local_addr()?.port();
+    state
+        .http_listener_ready
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     info!("listening on http://0.0.0.0:{}", actual_port);
 
     let advertised_host = michi_connect::MichiConnect::resolve_lan_ip();
@@ -355,31 +359,90 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
         );
     }
 
-    let michi_connect = michi_connect::MichiConnect::new_with_scent(
-        identity.clone(),
-        actual_port,
-        Some(advertised_host.clone()),
-        state.scent_store.clone(),
-    );
+    // Use the single shared MichiConnect owned by AppState so /api/v1/discovery/status,
+    // /api/v1/server/info, /api/v1/diagnostics, and WebUI all observe live publisher telemetry.
+    let michi_connect = state.michi_connect.clone();
     michi_connect.set_home_id(state.home_root_authority.home_id());
-    let _ = michi_connect.announce_mdns().await;
+
+    let explicit_advertise_host = std::env::var("MICHI_ADVERTISE_HOST")
+        .ok()
+        .filter(|h| !h.trim().is_empty());
+    let initial_caps = michi_api::server_caps::ServerCapabilities::from_state(&state).await;
+    let initial_features = initial_caps.discovery_features();
+    let initial_tls_ready = state.is_aircat_tls_ready().await;
+    let initial_tls_port = if initial_tls_ready {
+        state.aircat_tls.read().await.as_ref().map(|t| t.tls_port)
+    } else {
+        None
+    };
+    let mut active_cap_names: Vec<String> = initial_features
+        .iter()
+        .filter_map(|(k, v)| if *v { Some(k.clone()) } else { None })
+        .collect();
+    active_cap_names.sort();
+
+    if let Err(e) = michi_connect
+        .announce_mdns_with_config(michi_connect::MdnsPublishConfig {
+            port: actual_port,
+            server_boot_id: Some(state.queue_coordinator.server_boot_id().to_string()),
+            tls_ready: initial_tls_ready,
+            tls_port: initial_tls_port,
+            capabilities: active_cap_names,
+            explicit_host: explicit_advertise_host.clone(),
+        })
+        .await
+    {
+        warn!("initial mDNS publish failed (Whisker UDP multicast will continue): {e}");
+    }
 
     // Start persistent discovery runtime (Whisker multicast listener, mDNS resolver, Scent sweeper, bridge)
     state.start_discovery_services();
 
-    // Spawn UDP multicast discovery announcer with cancellation on shutdown.
-    // Pass None when MICHI_ADVERTISE_HOST is unset so dynamic LAN IP changes refresh cleanly.
+    // Spawn R1.6 production Whisker UDP multicast announcer (fast bootstrap 0s/2s/5s + steady 30s±2s,
+    // per-interface IP_MULTICAST_IF, automatic IP-change + mDNS refresh, dynamic readiness/TLS state).
     let announcer_cancel = tokio_util::sync::CancellationToken::new();
-    let discovery_features = michi_api::server_caps::ServerCapabilities::from_state(&state)
-        .await
-        .discovery_features();
-    let explicit_advertise_host = std::env::var("MICHI_ADVERTISE_HOST")
-        .ok()
-        .filter(|h| !h.trim().is_empty());
-    let announcer_handle = michi_connect.spawn_announcer(
-        actual_port,
+    let provider_state = state.clone();
+    let provider_features = initial_features.clone();
+    let provider_tls_port = initial_tls_port;
+    let runtime_provider: Arc<dyn Fn() -> michi_connect::DiscoveryRuntimeSnapshot + Send + Sync> =
+        Arc::new(move || {
+            let ready = provider_state
+                .http_listener_ready
+                .load(std::sync::atomic::Ordering::SeqCst);
+            let tls_ready = provider_state
+                .aircat_tls_listener_ready
+                .load(std::sync::atomic::Ordering::Acquire)
+                && provider_tls_port.is_some();
+            let mut features = provider_features.clone();
+            // Keep AirCat/TLS capability flags strictly synced with real runtime TLS readiness
+            if !tls_ready {
+                features.insert("aircat_original_v1".into(), false);
+                features.insert("home_tls_spki_pinned".into(), false);
+                features.insert("aircat_manifest_v1".into(), false);
+                features.insert("aircat_authorize_v1".into(), false);
+                features.insert("aircat_original_download_v1".into(), false);
+            }
+            michi_connect::DiscoveryRuntimeSnapshot {
+                ready,
+                port: actual_port,
+                server_boot_id: Some(
+                    provider_state
+                        .queue_coordinator
+                        .server_boot_id()
+                        .to_string(),
+                ),
+                tls_ready,
+                tls_port: if tls_ready { provider_tls_port } else { None },
+                features,
+            }
+        });
+    let announcer_handle = michi_connect.spawn_announcer_with_provider(
         explicit_advertise_host,
-        discovery_features,
+        michi_identity::discovery::MULTICAST_GROUP
+            .parse()
+            .expect("canonical multicast group"),
+        michi_identity::discovery::MULTICAST_PORT,
+        runtime_provider,
         announcer_cancel.clone(),
     );
 

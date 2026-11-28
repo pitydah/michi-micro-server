@@ -30,7 +30,7 @@
       "scheme": "http",
       "index": "/",
       "version": "1.0.0-rc.4",
-      "content_hash": "726f8a9e30226a0b999b36f6316ebdfe888abe75a90a8b28df5f628456bfeb4f",
+      "content_hash": "3505b7a2fa40afa4c57814d990af2c74da66c5a294df79f50ff0668a3e57713d",
       "architectures": [
         "amd64",
         "arm64"

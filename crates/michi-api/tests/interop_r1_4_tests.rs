@@ -1063,6 +1063,7 @@ async fn test_r14_04_qr_origin_strictly_bound_to_server_interfaces_and_mdns() {
         ],
         local_mdns_hosts: vec!["my-michi-server.local".to_string()],
         server_port: 9090,
+        ..Default::default()
     };
 
     // Server's own NIC, loopback, own mDNS, and configured Tailscale host -> ACCEPTED

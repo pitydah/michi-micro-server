@@ -124,6 +124,10 @@ pub struct AppState {
     pub pending_transfers: Arc<michi_sync::playback_transfer::PendingTransferStore>,
     /// Shared in-memory Scent presence store tracking live signed peer announcements.
     pub scent_store: Arc<michi_connect::ScentStore>,
+    /// Shared production Whisker + mDNS discovery publisher owned by the server runtime (R16-01..06).
+    pub michi_connect: Arc<michi_connect::MichiConnect>,
+    /// True once the primary HTTP listener is bound and serving requests (or in test routers).
+    pub http_listener_ready: Arc<std::sync::atomic::AtomicBool>,
     /// Observable metrics for Whisker UDP multicast discovery.
     pub whisker_metrics: Arc<michi_connect::WhiskerMetrics>,
     /// Per-module transition mutexes to serialize lifecycle changes without holding global locks during I/O.
@@ -1740,6 +1744,17 @@ impl AppState {
 
         let aircat_tls = Arc::new(RwLock::new(AirCatTlsInfo::from_env_and_config(&config)));
 
+        let michi_connect = {
+            let mc = michi_connect::MichiConnect::new_with_scent(
+                identity.clone(),
+                config.port(),
+                None,
+                scent_store.clone(),
+            );
+            mc.set_home_id(home_root_authority.home_id());
+            Arc::new(mc)
+        };
+
         let state = Self {
             config,
             db,
@@ -1771,6 +1786,8 @@ impl AppState {
             receiver_credential_store,
             transcode_semaphore,
             pending_transfers: Arc::new(michi_sync::playback_transfer::PendingTransferStore::new()),
+            michi_connect,
+            http_listener_ready: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             scent_store,
             whisker_metrics: Arc::new(michi_connect::WhiskerMetrics::default()),
             module_transition_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
@@ -3306,6 +3323,10 @@ fn v1_public_routes() -> Router<AppState> {
         .route(
             "/api/v1/server/info",
             get(routes::v1::server::server_info_handler),
+        )
+        .route(
+            "/api/v1/discovery/status",
+            get(routes::v1::server::discovery_status_handler),
         )
         .route("/api/v1/status", get(routes::v1::server::status_handler))
         .route("/health/live", get(routes::v1::server::health_live_handler))

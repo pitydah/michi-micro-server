@@ -91,3 +91,5 @@ tokio-rustls.workspace = true
 rustls-pemfile = "2"
 hyper = { version = "1", features = ["server"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
+socket2 = "0.5"
+mdns-sd = "0.13"

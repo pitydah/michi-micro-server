@@ -1,8 +1,8 @@
-# Android Implementation Handoff for OpenCode (`pitydah/michi-music-mobile`) — R1.5
+# Android Implementation Handoff for OpenCode (`pitydah/michi-music-mobile`) — R1.6
 
-> **READ-ONLY AUDIT BASELINE**: `pitydah/michi-music-mobile` (`master` @ `64db675e9f64dfc0148d0ef9fa5fe6e394d2895e`, MIM commit `d4082d6f`, CI run `46068074299` 9/9 PASS).
+> **READ-ONLY AUDIT BASELINE**: `pitydah/michi-music-mobile` (`master` @ `31fd1477e54242e2fbe0fd40ce4aadda8774166c`, CI run `46105945553` 9/9 PASS, MIM declared 90%, R1.5/R1.6 consumer adoption pending).
 > **STATUS**: `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = PARTIAL_IN_PROGRESS` (OpenCode is the sole authorized implementer for Mobile).
-> **NORMATIVE PIN**: `pitydah/michi-link` (`main` @ `ea76ee0e3ffabf23c921db71454cd6294b7ae960`, CI `46084279830` PASS).
+> **NORMATIVE PIN**: `pitydah/michi-link` (`main` @ `7c5eef8725954985005a83ada746e2b4f7780ba9`, CI `46150399392` 6/6 PASS).
 
 ## 1. Workarounds OpenCode Can Now DELETE in Mobile (Resolved at Server Origin in R1.5)
 
@@ -17,17 +17,23 @@
 
 ## 2. Exact Next Implementation Steps for OpenCode
 
-1. **Sync `michi-link` Contract Reference** to `ea76ee0e3ffabf23c921db71454cd6294b7ae960` and add JVM contract tests against `tests/vectors/interop/r15-queue-playback-vectors.json` (keeping `HomeAuthCryptoTest` against `micro-mobile-interop-vectors.json` 100% green).
-2. **Adopt Atomic Queue & Preconditions in `LinkClient` / Remote Control Adapter**:
+1. **Sync `michi-link` Contract Reference** to `7c5eef8725954985005a83ada746e2b4f7780ba9` and add JVM contract tests against `tests/vectors/interop/r15-queue-playback-vectors.json` and `tests/vectors/interop/r16-universal-discovery-vectors.json` (keeping `HomeAuthCryptoTest` against `micro-mobile-interop-vectors.json` 100% green).
+2. **Adopt Zero-Configuration Dual-Transport Discovery (R1.6)**:
+   - **Whisker UDP Multicast (`224.0.0.167:53318`)**: Existing `LinkDiscovery.kt` + `LinkAnnounceSourceBindingPolicy` now matches the server's per-interface `IP_MULTICAST_IF` broadcast (`announce.host == UDP source IP`, fast `0s/2s/5s` bootstrap burst → `< 5s` detection).
+   - **mDNS / Android `NsdManager` (`_michi-link._tcp.`)**: Add `NsdManager` browser alongside Whisker to close the documented Mobile discovery gap; validate `BLAKE3(public_key) == michi_id` from secret-free TXT properties (`mdns-txt-record.schema.json`), deduplicate by `michi_id`, and confirm via `GET /api/v1/server/info` (parsing `device_type`, `ready`, `tls_ready`, `tls_port`, `discovery`).
+   - **Fresh-Server Readiness UX**: When `ready == true && tls_ready == false`, show the discovered server as reachable on LAN with an explicit "HTTPS not configured yet on server — Home/AirCat unavailable until TLS is enabled" badge rather than failing discovery.
+   - **Optional Diagnostics**: Query `GET /api/v1/discovery/status` (unauthenticated, zero secrets) to surface `bridge_isolation_detected` or interface warnings in Mobile diagnostics.
+3. **Adopt Atomic Queue & Preconditions in `LinkClient` / Remote Control Adapter**:
    - Parse `server_boot_id` in `ServerInfoDto`, `QueueDto`, and `PlaybackStateDto`.
    - Switch remote jump to `POST /api/v1/queue/jump { queue_item_id, expected_queue_version, server_boot_id }`.
    - Switch Play Next to `POST /api/v1/queue/items { track_ids, position: "next", expected_queue_version, server_boot_id }`.
-   - Handle `409 SERVER_BOOT_MISMATCH` / `QUEUE_ID_MISMATCH` / `QUEUE_VERSION_CONFLICT` by refreshing queue + server info before retrying.
-3. **Adopt R1.5 Playback Control Parity & Truthful Lifecycle**:
+   - Handle `409 SERVER_BOOT_MISMATCH` / `QUEUE_ID_MISMATCH` / `QUEUE_VERSION_CONFLICT` by refreshing queue + server info before retrying; on `503 QUEUE_DEGRADED`, keep pause/stop/volume/mute/unmute controls available and offer reconcile.
+4. **Adopt R1.5/R1.6 Playback Control Parity & Truthful Lifecycle**:
    - Use direct `resume`, `play`+`track_id`, `shuffle`+`enabled`, `repeat`+`mode`, `mute`/`unmute` on `POST /api/v1/playback/control`.
    - Consume nullable `track_id`, `current_track`, `duration_ms`, `current_index`, `muted`, `previous_volume`, and `state: "stopped"|"preparing"|"playing"|"paused"|"ended"|"error"`.
-4. **Enforce Single-Session Replacement & Multi-Boot Recovery**:
-   - On `401` after server restart or concurrent re-auth, re-authenticate cleanly using persisted `membership` (`POST /api/v1/auth/challenge` → `/api/v1/auth/session`) and atomically overwrite the stored `michi_home_*` bearer token.
+5. **Enforce Single-Session Replacement, Multi-Server Isolation & Multi-Boot Recovery**:
+   - Store `michi_home_*` session tokens strictly keyed by `server_michi_id` (never reuse Server A's bearer token on Server B even within the same Home).
+   - On `401` after server restart, session expiry (including before resuming an AirCat `Range` chunk), or concurrent re-auth, re-authenticate cleanly using persisted `membership` (`POST /api/v1/auth/challenge` → `/api/v1/auth/session`) and atomically overwrite the stored `michi_home_*` bearer token.
    - On `403 MEMBER_REVOKED`, immediately wipe both `michi_home_*` token AND persisted `membership`.
-5. **Physical LAN / ZimaOS E2E Validation**:
-   - Execute the physical test recipe in `docs/ANDROID_INTEROP_READINESS_R1_4.md` against a live ZimaOS / Docker Micro Server and real Android device to promote `ANDROID_REAL_DEVICE_E2E` and `ZIMAOS_ANDROID_PHYSICAL_E2E` from `NOT_RUN` to verified.
+6. **Physical LAN / ZimaOS E2E Validation (Level E)**:
+   - Execute the physical test recipe in `docs/ANDROID_INTEROP_READINESS_R1_6.md` (including `michi-discovery-probe` on CachyOS Fish + live ZimaOS host-network container + real Android device) to promote `ANDROID_REAL_DEVICE_E2E` and `ZIMAOS_ANDROID_PHYSICAL_E2E` from `NOT_RUN` to verified.

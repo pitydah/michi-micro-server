@@ -1,11 +1,12 @@
-# TLS & X.509 Trust Policy (R1.4)
+# TLS & X.509 Trust Policy (R1.6)
 
-## 1. Mandatory HTTPS Enforcement
+## 1. Discovery vs Mandatory HTTPS Security Boundary
 
-All Home Authority, Enrollment, Mutual Auth, AirCat, and `michi_home_*` session calls MUST go over HTTPS (`pinnedBaseUrl`):
-- Cleartext HTTP receives `403 TLS_REQUIRED` (when TLS listener is active) or `503 TLS_NOT_CONFIGURED` (when TLS is not configured).
-- Spoofed `X-Forwarded-Proto: https` or `Forwarded: proto=https` from untrusted peers are unconditionally ignored.
-- Contradictory forwarding headers from a trusted reverse proxy (e.g. `X-Forwarded-Proto: https` + `Forwarded: proto=http`) fail closed with `403 TLS_REQUIRED`.
+- **Public LAN discovery requires ZERO TLS and ZERO authentication**: a fresh Michi Micro Server immediately advertises via Whisker UDP multicast + mDNS `_michi-link._tcp.local.` and serves `GET /api/v1/server/info`, `GET /api/v1/capabilities`, and `GET /api/v1/discovery/status` over HTTP (`ready: true, tls_ready: false`).
+- **All Home Authority, Enrollment, Mutual Auth, AirCat, and `michi_home_*` session calls MUST go over HTTPS (`pinnedBaseUrl`)**:
+  - Cleartext HTTP receives `403 TLS_REQUIRED` (when TLS listener is active) or `503 TLS_NOT_CONFIGURED` (when TLS is not configured).
+  - Spoofed `X-Forwarded-Proto: https` or `Forwarded: proto=https` from untrusted peers are unconditionally ignored.
+  - Contradictory forwarding headers from a trusted reverse proxy (e.g. `X-Forwarded-Proto: https` + `Forwarded: proto=http`) fail closed with `403 TLS_REQUIRED`.
 
 ## 2. Dual-Layer Verification Required in Android (OkHttp)
 

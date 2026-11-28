@@ -3,8 +3,7 @@ services:
   michi-micro-server:
     image: ghcr.io/pitydah/michi-micro-server:1.0.0-rc.4
     container_name: michi-micro-server
-    ports:
-      - "${WEBUI_PORT:-9090}:9090"
+    network_mode: host
     volumes:
       - ${CONFIG_PATH:-/DATA/AppData/michi/config}:/config
       - ${CACHE_PATH:-/DATA/AppData/michi/cache}:/cache
@@ -13,7 +12,10 @@ services:
       - TZ=${TZ:-UTC}
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
-      - MICHI_PORT=9090
+      - MICHI_PORT=${WEBUI_PORT:-9090}
+      - MICHI_TLS_PORT=${TLS_PORT:-9443}
+      - MICHI_PUBLIC_HTTPS_URL=${MICHI_PUBLIC_HTTPS_URL:-}
+      - MICHI_ADVERTISE_HOST=${MICHI_ADVERTISE_HOST:-}
       - MICHI_MUSIC_PATH=/music
       - MICHI_CONFIG_PATH=/config
       - MICHI_CACHE_PATH=/cache
@@ -22,6 +24,12 @@ services:
       - MICHI_AUTH_PASSWORD=${MICHI_AUTH_PASSWORD:?A strong Michi administrator password is required}
       - MICHI_DEPLOYMENT_PLATFORM=casaos
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${WEBUI_PORT:-9090}/health/ready || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     labels:
       icon: https://raw.githubusercontent.com/pitydah/michi-micro-server/main/crates/michi-api/static/assets/michi-micro-server.svg
 

@@ -118,6 +118,8 @@ Verified byte-for-byte in Rust (`michi-identity` + `michi-api`) and Kotlin (`Hom
 | Home auth challenge TTL | `120` seconds, single-use nonce |
 | Home session bearer TTL | `3600` seconds (`michi_home_*`), RAM-only (never persisted to SQLite or legacy `TokenStore`) |
 | Multi-session policy (same `client_michi_id`) | **Single active session**: new `POST /api/v1/auth/session` invalidates older `michi_home_*` tokens for that identity |
+| Multi-server isolation (same Home Root — R16-07) | **Server-scoped sessions**: `michi_home_*` tokens are RAM-only per server instance and audience-bound via `server_michi_id`; a token minted by Server A is unconditionally rejected (`401`) by Server B even within the same Home |
+| AirCat session expiry vs revocation (R16-09) | **Explicit policy**: an already-authorized HTTP response body finishes streaming unless the device is revoked (revocation aborts mid-stream immediately); any new `Range`/`If-Range` chunk or manifest/authorize call after `michi_home_*` expiry returns `401`, requiring clean re-auth via `POST /api/v1/auth/challenge` → `/api/v1/auth/session` before resuming |
 | Revocation enforcement | Checked against durable SQLite + memory cache on every request (`403 MEMBER_REVOKED`) and mid-stream on AirCat chunks |
 | Revocation DB failure | Fail-closed (`503 REVOCATION_STORE_UNAVAILABLE`) |
 | Cleartext HTTP on Home token | Fail-closed (`403 TLS_REQUIRED`) |

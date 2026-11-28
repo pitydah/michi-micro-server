@@ -159,6 +159,8 @@ pub struct DiagnosticsReport {
     pub disk: DiskStatus,
     pub receiver: ReceiverStatus,
     pub whisker: WhiskerStatus,
+    pub discovery_publisher: serde_json::Value,
+    pub ecosystem_peers: Vec<serde_json::Value>,
     pub player_compatibility: PlayerCompatibility,
     pub config: ConfigStatus,
     pub homeassistant: michi_homeassistant::HaRuntimeStatus,
@@ -607,6 +609,55 @@ pub async fn diagnostics_handler(State(state): State<AppState>) -> Json<Diagnost
         }
     };
 
+    let discovery_publisher =
+        crate::routes::v1::server::build_discovery_diagnostics_json(&state).await;
+
+    // R16-10: Project observed ecosystem peers (Mobile, Player, Stream, Server) with orthogonal states
+    let home_id = state.home_root_authority.home_id();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let enrolled_ids: std::collections::HashSet<String> =
+        michi_db::list_home_members(&state.db, &home_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| !m.revoked && m.home_id == home_id)
+            .map(|m| m.device_michi_id)
+            .collect();
+    let ecosystem_peers: Vec<serde_json::Value> = state
+        .scent_store
+        .list_ecosystem_peers()
+        .into_iter()
+        .map(|p| {
+            let is_home_member = enrolled_ids.contains(&p.michi_id);
+            let is_authenticated = state
+                .aircat_security
+                .has_active_home_session(&p.michi_id, now_ms);
+            let receiver_available = p.roles.iter().any(|r| r == "audio_receiver");
+            let controller_available = p
+                .roles
+                .iter()
+                .any(|r| r == "remote_controller" || r == "mobile_player" || r == "desktop_player");
+            serde_json::json!({
+                "michi_id": p.michi_id,
+                "device_id": p.device_id,
+                "name": p.name,
+                "service": p.service,
+                "roles": p.roles,
+                "host": p.host,
+                "port": p.port,
+                "source": p.source,
+                "last_seen_at": p.last_seen_at,
+                "discovered": true,
+                "reachable": true,
+                "verified": p.verified,
+                "home_member": is_home_member,
+                "authenticated": is_authenticated,
+                "receiver_available": receiver_available,
+                "controller_available": controller_available,
+            })
+        })
+        .collect();
+
     Json(DiagnosticsReport {
         healthy,
         degraded,
@@ -660,6 +711,8 @@ pub async fn diagnostics_handler(State(state): State<AppState>) -> Json<Diagnost
             registered_receivers,
         },
         whisker,
+        discovery_publisher,
+        ecosystem_peers,
         player_compatibility: PlayerCompatibility::new(
             total_queues > 0,
             playback_restored,

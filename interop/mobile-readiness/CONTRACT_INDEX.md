@@ -1,10 +1,12 @@
-# Contract Index (R1.5 Frozen)
+# Contract Index (R1.6 Frozen)
 
-All schemas and signed golden vectors below live in the pinned `vendor/michi-link` submodule (`ea76ee0e3ffabf23c921db71454cd6294b7ae960`). **Do not duplicate or re-sign vectors** — consume directly from `vendor/michi-link`.
+All schemas and signed golden vectors below live in the pinned `vendor/michi-link` submodule (`7c5eef8725954985005a83ada746e2b4f7780ba9`, CI run `46150399392` 6/6 PASS). **Do not duplicate or re-sign vectors** — consume directly from `vendor/michi-link`.
 
 ## 1. Normative Contract Document & Rust Reference
 
+- `vendor/michi-link/docs/UNIVERSAL_DISCOVERY_CONTRACT.md` (R1.6 normative universal discovery contract: Whisker UDP multicast `224.0.0.167:53318`, mDNS `_michi-link._tcp.local.`, secret-free TXT schema, interface selection, Docker host vs bridge, diagnostics, and ecosystem roles).
 - `vendor/michi-link/docs/MICHI_INTEROP_CONTRACT.md` (normative v1 interop rules, versioning policy, volume grammar, Home Roster v1, queue coordinator, QR origin policy).
+- `vendor/michi-link/crates/michi-identity/src/discovery.rs` (normative Whisker discovery engine, `MDNS_SERVICE_FQDN`, `ALLOWED_MDNS_TXT_KEYS`, and `MdnsTxtRecord` fail-closed validator).
 - `vendor/michi-link/crates/michi-identity/src/home.rs` (normative byte-exact Home crypto transcript constants & builders).
 - `vendor/michi-link/crates/michi-identity/src/aircat.rs` (normative `MICHI-AIRCAT-GRANT-V1` length-prefixed canonical bytes).
 - `vendor/michi-link/crates/michi-identity/src/types.rs` (canonical `HomeDeviceRosterDto`, `HomeDeviceRosterEntry`, and R1.5 queue/precondition DTOs).
@@ -13,8 +15,10 @@ All schemas and signed golden vectors below live in the pinned `vendor/michi-lin
 
 | Domain | Schema File | Live Server Endpoint |
 | --- | --- | --- |
-| Server Identity & Features | `server-info.schema.json` (incl. `server_boot_id`) | `GET /api/v1/server/info` |
+| Server Identity, Readiness & Discovery Summary | `server-info.schema.json` (R1.6 additive `device_type`, `ready`, `tls_ready`, `tls_port`, `discovery`; `server_boot_id`) | `GET /api/v1/server/info` |
 | Discovery Announce | `discovery-announce.schema.json` | UDP `224.0.0.167:53318` |
+| mDNS / DNS-SD TXT Record (R1.6, zero secrets) | `mdns-txt-record.schema.json` | mDNS `_michi-link._tcp.local.` |
+| Discovery Publisher Diagnostics (R1.6, zero secrets) | `discovery-diagnostics.schema.json` | `GET /api/v1/discovery/status` |
 | Home Identity | `michi-home.schema.json` | `GET /api/v1/home/info` |
 | Home Membership (`desktop` + `player` aligned) | `michi-membership.schema.json` | Enrollment status / Auth / Roster |
 | Home Device Roster (v1 complete, `ML-001`) | `home-device-roster.schema.json` | `GET /api/v1/home/roster` |
@@ -40,6 +44,7 @@ All schemas and signed golden vectors below live in the pinned `vendor/michi-lin
 
 - `tests/vectors/interop/micro-mobile-interop-vectors.json` — Immutable v1 Ed25519 identity, Home Membership, enrollment PoP, mutual device auth, and AirCat grant golden vectors.
 - `tests/vectors/interop/r15-queue-playback-vectors.json` — R1.5 queue (`jump` by `queue_item_id`, `add-next`, `after_item_id`, preconditions), playback control parity (`resume`, `play`+`track_id`, `shuffle`, `repeat`, `mute`/`unmute`), repeat/shuffle canonical responses, desktop membership, and negative rejection vectors.
+- `tests/vectors/interop/r16-universal-discovery-vectors.json` — R1.6 valid/invalid mDNS TXT records (secret-key rejection, BLAKE3 binding), `server/info` with and without TLS, and `discovery/status` diagnostics vectors.
 - `tests/vectors/aircat/aircat-golden-v1.json`, `aircat-golden-v1.manifest.json`, `aircat-golden-v1.receipt.json` — AirCat Strict v1 manifest SHA-256, signed grant, and receipt vectors.
 - `tests/vectors/generated/announce-micro.generated.json` — Canonical signed UDP multicast announce for Michi Micro Server.
 

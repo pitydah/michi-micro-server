@@ -99,9 +99,29 @@ pub enum ScentEvent {
     },
 }
 
+/// Ecosystem peer observed via Whisker UDP or mDNS across all Michi roles
+/// (Player, Mobile, Stream, peer Micro Server) without polluting `ReceiverRegistry`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct EcosystemPeerRecord {
+    pub michi_id: String,
+    pub device_id: String,
+    pub name: String,
+    pub service: String,
+    pub roles: Vec<String>,
+    pub host: String,
+    pub port: u16,
+    pub verified: bool,
+    pub michi_home_id: Option<String>,
+    pub source: String,
+    pub last_seen_at: String,
+    #[serde(skip)]
+    pub last_seen_instant: Option<Instant>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScentStore {
     records: Arc<RwLock<HashMap<String, ScentRecord>>>,
+    ecosystem_peers: Arc<RwLock<HashMap<String, EcosystemPeerRecord>>>,
     event_tx: broadcast::Sender<ScentEvent>,
 }
 
@@ -116,8 +136,64 @@ impl ScentStore {
         let (event_tx, _) = broadcast::channel(SCENT_EVENT_CHANNEL_CAPACITY);
         Self {
             records: Arc::new(RwLock::new(HashMap::new())),
+            ecosystem_peers: Arc::new(RwLock::new(HashMap::new())),
             event_tx,
         }
+    }
+
+    /// Observe any verified Michi ecosystem peer (Player, Mobile, Stream, Server)
+    /// keyed strictly by `michi_id` (deduplicated across IP/device_id changes).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_ecosystem_peer(
+        &self,
+        michi_id: String,
+        device_id: String,
+        name: String,
+        service: String,
+        roles: Vec<String>,
+        host: String,
+        port: u16,
+        verified: bool,
+        michi_home_id: Option<String>,
+        source: &str,
+        now: Instant,
+    ) {
+        if let Ok(mut map) = self.ecosystem_peers.write() {
+            map.insert(
+                michi_id.clone(),
+                EcosystemPeerRecord {
+                    michi_id,
+                    device_id,
+                    name,
+                    service,
+                    roles,
+                    host,
+                    port,
+                    verified,
+                    michi_home_id,
+                    source: source.to_string(),
+                    last_seen_at: chrono::Utc::now().to_rfc3339(),
+                    last_seen_instant: Some(now),
+                },
+            );
+        }
+    }
+
+    /// Returns all currently fresh (within `SCENT_EXPIRY_TIMEOUT`) observed ecosystem peers.
+    pub fn list_ecosystem_peers(&self) -> Vec<EcosystemPeerRecord> {
+        let now = Instant::now();
+        self.ecosystem_peers
+            .read()
+            .map(|m| {
+                m.values()
+                    .filter(|p| {
+                        p.last_seen_instant
+                            .is_some_and(|t| now.duration_since(t) < SCENT_EXPIRY_TIMEOUT)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Subscribe to typed presence events.

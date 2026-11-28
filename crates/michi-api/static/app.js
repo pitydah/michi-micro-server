@@ -2405,6 +2405,39 @@ async function rejectHomeEnrollmentRequest(requestId) {
   }
 }
 
+async function loadDiscoveryDiagnostics() {
+  var out = $('#discovery-status-panel');
+  if (out) out.innerHTML = '<p style="color:var(--text-dim);font-size:.78rem">Inspecting Whisker, mDNS, and LAN interfaces...</p>';
+  try {
+    var resp = await fetch('/api/v1/discovery/status');
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    var d = await resp.json();
+    if (!out) return;
+    var w = d.whisker || {};
+    var m = d.mdns || {};
+    var addrs = Array.isArray(d.advertised_addresses) && d.advertised_addresses.length
+      ? d.advertised_addresses.join(', ')
+      : 'none';
+    var warns = Array.isArray(d.warnings) && d.warnings.length
+      ? '<div style="margin-top:8px;padding:8px;border-radius:6px;background:rgba(245,158,11,.12);color:#f59e0b;font-size:.76rem">' +
+        d.warnings.map(function (msg) { return '<div>⚠ ' + escapeHtml(String(msg)) + '</div>'; }).join('') +
+        '</div>'
+      : '';
+    out.innerHTML =
+      '<div style="font-size:.8rem;line-height:1.55">' +
+      '<div><strong>Readiness:</strong> ' + (d.ready ? 'READY' : 'STARTING') + ' · <strong>HTTP Port:</strong> ' + escapeHtml(String(d.http_port || '')) + ' · <strong>TLS:</strong> ' + (d.tls_ready ? ('ACTIVE (:' + escapeHtml(String(d.tls_port || '')) + ')') : 'NOT CONFIGURED (Discovery still active)') + '</div>' +
+      '<div><strong>Whisker UDP:</strong> ' + (w.announcing ? 'ANNOUNCING' : (w.enabled ? 'ENABLED' : 'IDLE')) + ' (' + escapeHtml(String(w.multicast_group || '224.0.0.167')) + ':' + escapeHtml(String(w.multicast_port || 53318)) + ', sent=' + escapeHtml(String(w.announces_sent || 0)) + ')</div>' +
+      '<div><strong>mDNS Publisher:</strong> ' + (m.publishing ? 'PUBLISHING' : (m.enabled ? 'ERROR/IDLE' : 'IDLE')) + ' (' + escapeHtml(String(m.service_type || '_michi-link._tcp.local.')) + (m.hostname ? (' · ' + escapeHtml(String(m.hostname))) : '') + ')</div>' +
+      '<div><strong>Advertised LAN IPs:</strong> <code>' + escapeHtml(addrs) + '</code></div>' +
+      (w.last_error ? ('<div style="color:#ef4444"><strong>Whisker Error:</strong> ' + escapeHtml(String(w.last_error)) + '</div>') : '') +
+      (m.last_error ? ('<div style="color:#ef4444"><strong>mDNS Error:</strong> ' + escapeHtml(String(m.last_error)) + '</div>') : '') +
+      warns +
+      '</div>';
+  } catch (err) {
+    if (out) out.innerHTML = '<p style="color:#ef4444;font-size:.78rem">Failed to load discovery status: ' + escapeHtml(String(err.message || err)) + '</p>';
+  }
+}
+
 async function loadAirCatStatus() {
   if (!canPerformProtectedAction()) {
     return;

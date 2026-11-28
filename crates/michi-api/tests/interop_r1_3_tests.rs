@@ -1189,6 +1189,7 @@ async fn test_r13_05_qr_canonical_url_security_and_protocol_separation() {
         ],
         local_mdns_hosts: vec!["michi-nas.local".to_string()],
         server_port: 9090,
+        ..Default::default()
     };
 
     // 1. Unit policy matrix covering every §7.5 + R1.4 §3.4 case
@@ -1199,6 +1200,7 @@ async fn test_r13_05_qr_canonical_url_security_and_protocol_separation() {
         local_interface_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
         local_mdns_hosts: vec![],
         server_port: 9090,
+        ..Default::default()
     };
     let mut spoof_hdrs = HeaderMap::new();
     spoof_hdrs.insert("host", HeaderValue::from_static("evil.attacker.org"));

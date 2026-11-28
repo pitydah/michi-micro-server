@@ -53,7 +53,10 @@ fn v1_error_with_details(
 ///   `503 QUEUE_DEGRADED` until `reconcile_active_queue` verifies coherence.
 #[derive(Debug)]
 pub struct ActiveQueueCoordinator {
-    mutation_lock: tokio::sync::Mutex<()>,
+    /// R16-08: RwLock allows concurrent coherent `GET /api/v1/queue` snapshots
+    /// without blocking each other or audio I/O, while serializing all mutators
+    /// exclusively so SQLite, PlaybackEngine, and `queue_version` stay atomic.
+    mutation_lock: tokio::sync::RwLock<()>,
     server_boot_id: Uuid,
     version: AtomicU64,
     degraded: AtomicBool,
@@ -69,7 +72,7 @@ impl Default for ActiveQueueCoordinator {
 impl ActiveQueueCoordinator {
     pub fn new() -> Self {
         Self {
-            mutation_lock: tokio::sync::Mutex::new(()),
+            mutation_lock: tokio::sync::RwLock::new(()),
             server_boot_id: Uuid::new_v4(),
             version: AtomicU64::new(0),
             degraded: AtomicBool::new(false),
@@ -81,8 +84,14 @@ impl ActiveQueueCoordinator {
         self.server_boot_id
     }
 
-    pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.mutation_lock.lock().await
+    /// Exclusive write lock for all queue-mutating handlers.
+    pub async fn lock(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.mutation_lock.write().await
+    }
+
+    /// Shared read lock for coherent `GET /api/v1/queue` snapshots (R16-08).
+    pub async fn read_lock(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.mutation_lock.read().await
     }
 
     pub fn version(&self) -> u64 {

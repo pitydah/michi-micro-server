@@ -2275,6 +2275,29 @@ pub async fn whisker_discovery_handler(State(state): State<AppState>) -> Json<se
             }))
         })
         .collect();
+    let ecosystem_peers: Vec<serde_json::Value> = state
+        .scent_store
+        .list_ecosystem_peers()
+        .into_iter()
+        .map(|p| {
+            serde_json::json!({
+                "michi_id": p.michi_id,
+                "device_id": p.device_id,
+                "name": p.name,
+                "service": p.service,
+                "roles": p.roles,
+                "host": p.host,
+                "port": p.port,
+                "verified": p.verified,
+                "michi_home_id": p.michi_home_id,
+                "source": p.source,
+                "last_seen_at": p.last_seen_at,
+                "receiver_available": p.roles.iter().any(|r| r == "audio_receiver"),
+                "controller_available": p.roles.iter().any(|r| r == "remote_controller" || r == "mobile_player" || r == "desktop_player"),
+            })
+        })
+        .collect();
+    let publisher = state.michi_connect.publisher_snapshot();
     Json(serde_json::json!({
         "status": "ok",
         "multicast_group": metrics.multicast_group.read().unwrap().clone(),
@@ -2295,6 +2318,9 @@ pub async fn whisker_discovery_handler(State(state): State<AppState>) -> Json<se
         "non_stream_filtered": metrics.non_stream_filtered.load(std::sync::atomic::Ordering::Relaxed),
         "active_scent_count": scent_items.len(),
         "active_scent": scent_items,
+        "ecosystem_peers_count": ecosystem_peers.len(),
+        "ecosystem_peers": ecosystem_peers,
+        "publisher": publisher,
     }))
 }
 

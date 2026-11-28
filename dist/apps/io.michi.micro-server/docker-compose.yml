@@ -31,6 +31,12 @@ services:
       - MICHI_ADVERTISE_HOST=${MICHI_ADVERTISE_HOST:-}
       - MICHI_DEPLOYMENT_PLATFORM=zimaos
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${WEBUI_PORT:-9090}/health/ready || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     devices: []
     cap_add: []
     labels:

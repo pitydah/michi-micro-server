@@ -1,44 +1,42 @@
-# MICHI MICRO SERVER ↔ MICHI MUSIC MOBILE — START HERE (R1.5)
+# MICHI MICRO SERVER ↔ MICHI MUSIC MOBILE — START HERE (R1.6)
 
 > **HONESTY BOUNDARY — READ FIRST**
-> - `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = PARTIAL_IN_PROGRESS` (baseline audited read-only at `pitydah/michi-music-mobile` @ `64db675e9f64dfc0148d0ef9fa5fe6e394d2895e`, CI `46068074299` 9/9 PASS; OpenCode is the sole authorized implementer for Mobile).
+> - `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = PARTIAL_IN_PROGRESS` (baseline audited read-only at `pitydah/michi-music-mobile` @ `31fd1477e54242e2fbe0fd40ce4aadda8774166c`, CI `46105945553` 9/9 PASS; OpenCode is the sole authorized implementer for Mobile).
 > - `ANDROID_REAL_DEVICE_E2E = NOT_RUN`
 > - `ZIMAOS_ANDROID_PHYSICAL_E2E = NOT_RUN`
 >
-> **Michi Micro Server** and **Michi Link** are frozen and certified at **KILLCRITIC R1.5 (`Server-First Hardening & Mobile Consumer Contract Closure`)**. Every divergence reported by OpenCode (`MS-001..MS-004`, `ML-001..ML-004`) has been resolved at the server and contract origin so Mobile never needs permanent workarounds.
->
-> All server-side identity, Home crypto transcripts, strict TLS/SPKI, Home Membership, Home Roster v1, Michi Control parity, atomic Queue Coordinator (`queue_item_id` jump, atomic `position: "next"` / `after_item_id`, optimistic preconditions with `server_boot_id` / `queue_id` / `expected_queue_version`), failure recovery, session rotation, and AirCat Strict v1 contracts are implemented, live JSON-Schema-validated, and proven over real UDP loopback + real TCP HTTP + real `tokio-rustls` HTTPS sockets (`crates/michi-api/tests/pre_mobile_reference_client_e2e.rs`, `crates/michi-api/tests/interop_r1_5_tests.rs`, `crates/michi-api/tests/interop_r1_5_network_cert_tests.rs`).
+> **Michi Micro Server** and **Michi Link** are hardened and certified at **KILLCRITIC R1.6 (`Zero-Configuration Discovery, Deployment & Ecosystem Readiness`)** while preserving 100% of R1–R1.5 contracts. A fresh Michi Micro Server installation starts advertising automatically on a supported LAN via **Whisker UDP multicast (`224.0.0.167:53318`)** and **idempotent mDNS/DNS-SD (`_michi-link._tcp.local.`)** with zero manual IP setup and zero authentication required for discovery, while keeping mandatory HTTPS/SPKI + Home Membership + AirCat Strict fail-closed for protected operations.
 
 ---
 
 ## 1. Authoritative Reading Order for OpenCode
 
-1. **[`interop/mobile-readiness/README.md`](interop/mobile-readiness/README.md)** — Package map, non-negotiable security invariants, and R1.5 verification boundary.
-2. **[`interop/mobile-readiness/CONTRACT_INDEX.md`](interop/mobile-readiness/CONTRACT_INDEX.md)** — Exact JSON Schemas and golden vectors pinned in `vendor/michi-link` (`ea76ee0e3ffabf23c921db71454cd6294b7ae960`).
-3. **[`interop/mobile-readiness/ENDPOINT_MATRIX.md`](interop/mobile-readiness/ENDPOINT_MATRIX.md)** — Every HTTP/HTTPS endpoint, transport requirement, auth mode, headers, preconditions, and status codes.
-4. **[`interop/mobile-readiness/AUTH_STATE_MACHINE.md`](interop/mobile-readiness/AUTH_STATE_MACHINE.md)** — **Corrected R1.5** byte-exact Home crypto transcripts (`michi-link-*`, direct concatenation, `serial` without `expires_at`), single-active-session rotation per `client_michi_id`, concurrent approval serialization, revocation, and multi-boot reconnect.
-5. **[`interop/mobile-readiness/TLS_TRUST.md`](interop/mobile-readiness/TLS_TRUST.md)** — Mandatory HTTPS (`pinnedBaseUrl`), OkHttp SPKI pinning (`sha256/<44-char-base64>`), cert renewal vs key rotation, Android Network Security Config, and dual-CA truth semantics.
-6. **[`interop/mobile-readiness/DISCOVERY.md`](interop/mobile-readiness/DISCOVERY.md)** — Whisker UDP multicast (`224.0.0.167:53318`), mDNS (`_michi-link._tcp.local.`), IP/port change continuity, Android `MulticastLock` / NSD, and provisional-until-verified rules.
+1. **[`interop/mobile-readiness/README.md`](interop/mobile-readiness/README.md)** — Package map, non-negotiable security invariants, and verification boundary.
+2. **[`interop/mobile-readiness/CONTRACT_INDEX.md`](interop/mobile-readiness/CONTRACT_INDEX.md)** — Exact JSON Schemas and golden vectors pinned in `vendor/michi-link` (`7c5eef8725954985005a83ada746e2b4f7780ba9`, CI `46150399392` 6/6 PASS).
+3. **[`interop/mobile-readiness/DISCOVERY.md`](interop/mobile-readiness/DISCOVERY.md)** — **R1.6 Zero-Configuration Discovery**: production Whisker announcer (`0s/2s/5s` burst, `IP_MULTICAST_IF`, LAN NIC selection), idempotent mDNS `_michi-link._tcp.local.` secret-free TXT, `/api/v1/discovery/status`, Docker `network_mode: host` vs bridge, and orthogonal ecosystem peer states.
+4. **[`interop/mobile-readiness/ENDPOINT_MATRIX.md`](interop/mobile-readiness/ENDPOINT_MATRIX.md)** — Every HTTP/HTTPS endpoint, transport requirement, auth mode, headers, preconditions, and status codes (incl. R1.6 `GET /api/v1/discovery/status` and extended `/api/v1/server/info`).
+5. **[`interop/mobile-readiness/AUTH_STATE_MACHINE.md`](interop/mobile-readiness/AUTH_STATE_MACHINE.md)** — Byte-exact Home crypto transcripts (`michi-link-*`), single-active-session rotation, R1.6 multi-server same-Home session isolation, AirCat session expiry vs revocation policy, and multi-boot reconnect.
+6. **[`interop/mobile-readiness/TLS_TRUST.md`](interop/mobile-readiness/TLS_TRUST.md)** — Public HTTP discovery vs mandatory HTTPS (`pinnedBaseUrl`), OkHttp SPKI pinning (`sha256/<44-char-base64>`), cert renewal vs key rotation, and dual-CA truth semantics.
 7. **[`interop/mobile-readiness/AIRCAT.md`](interop/mobile-readiness/AIRCAT.md)** — AirCat Strict v1 (`michi.aircat.original.v1`): 5-flag capability gate, manifest, signed grant (`MICHI-AIRCAT-GRANT-V1`), replay defense, original download, and `Range`/`If-Range` resume.
-8. **[`interop/mobile-readiness/MICHI_CONTROL.md`](interop/mobile-readiness/MICHI_CONTROL.md)** — R1.5 Playback Control parity (`resume`, `play`+`track_id`, `shuffle`+`enabled`, `repeat`+`mode`, strict `set_volume`, deterministic `mute`/`unmute` restoring `previous_volume`), truthful lifecycle (`stopped`, `preparing`, `playing`, `paused`, `ended`, `error`), unified `ActiveQueueCoordinator` (atomic `queue_item_id` jump, atomic `position: "next"`/`after_item_id`, `server_boot_id` + `expected_queue_version` preconditions), and Home Roster v1 (`ML-001`, `ML-002`).
-9. **[`interop/mobile-readiness/ERRORS.md`](interop/mobile-readiness/ERRORS.md)** — Complete error envelope and client handling rules (`409 SERVER_BOOT_MISMATCH`, `409 QUEUE_ID_MISMATCH`, `409 QUEUE_VERSION_CONFLICT`, `409 CONFLICTING_SELECTORS`, `404 QUEUE_ITEM_NOT_FOUND`, `403 TLS_REQUIRED`, `403 MEMBER_REVOKED`, `503 REVOCATION_STORE_UNAVAILABLE`, `503 QUEUE_DEGRADED`).
-10. **[`interop/mobile-readiness/ANDROID_IMPLEMENTATION_HANDOFF.md`](interop/mobile-readiness/ANDROID_IMPLEMENTATION_HANDOFF.md)** — Delta checklist for OpenCode to remove temporary workarounds in `pitydah/michi-music-mobile` and wire R1.5 endpoints.
-11. **[`docs/ANDROID_INTEROP_READINESS_R1_4.md`](docs/ANDROID_INTEROP_READINESS_R1_4.md)** — Architecture, ZimaOS/Docker deployment runbook, physical LAN test recipe, and R1.5 closure addendum.
-12. **[`docs/MICHI_MICRO_MOBILE_HANDOFF.md`](docs/MICHI_MICRO_MOBILE_HANDOFF.md)** — Detailed DTO & cryptographic canonical byte reference (updated for R1.5).
+8. **[`interop/mobile-readiness/MICHI_CONTROL.md`](interop/mobile-readiness/MICHI_CONTROL.md)** — Playback Control parity, truthful lifecycle, unified `ActiveQueueCoordinator` (`RwLock` coherent read barrier + degraded control guards), and Home Roster v1.
+9. **[`interop/mobile-readiness/ERRORS.md`](interop/mobile-readiness/ERRORS.md)** — Complete error envelope and client handling rules.
+10. **[`interop/mobile-readiness/ANDROID_IMPLEMENTATION_HANDOFF.md`](interop/mobile-readiness/ANDROID_IMPLEMENTATION_HANDOFF.md)** — Delta checklist for OpenCode (Whisker + Android `NsdManager` mDNS + R1.5/R1.6 consumer adoption).
+11. **[`docs/ANDROID_INTEROP_READINESS_R1_6.md`](docs/ANDROID_INTEROP_READINESS_R1_6.md)** — R1.6 zero-config discovery architecture, ZimaOS/CasaOS/Docker host-network runbook, CachyOS Fish-shell `michi-discovery-probe` CLI guide, and Level E physical acceptance recipe.
 
 ---
 
-## 2. Frozen Baseline Commits & Artifacts (R1.5)
+## 2. Frozen Baseline Commits & Artifacts (R1.6)
 
 | Component | Repository / Path | Status |
 | --- | --- | --- |
-| Normative Contracts & Schemas | `pitydah/michi-link` (`main` @ `ea76ee0e3ffabf23c921db71454cd6294b7ae960`, vendored at `vendor/michi-link`) | Frozen R1.5 (CI run `46084279830` PASS) |
-| Server Implementation | `pitydah/michi-micro-server` (`refactor/killcritic-interop-r1`, PR #26) | Frozen R1.5 Server-Ready |
-| Independent 19-Phase Network Reference Client | `crates/michi-api/tests/pre_mobile_reference_client_e2e.rs` | Emits `target/release-evidence/pre-mobile-reference-client-receipt.json` |
+| Normative Contracts & Schemas | `pitydah/michi-link` (`main` @ `7c5eef8725954985005a83ada746e2b4f7780ba9`, vendored at `vendor/michi-link`) | Frozen R1.6 (CI run `46150399392` 6/6 PASS) |
+| Server Implementation | `pitydah/michi-micro-server` (`refactor/killcritic-interop-r1`, PR #26) | Certified R1.6 Server-Ready |
+| Independent LAN Diagnostic CLI | `crates/michi-connect/src/bin/michi-discovery-probe.rs` | Real Whisker + mDNS + HTTP probe (`json`/`markdown`) |
+| R1.6 Discovery, Multi-Process, Multi-Boot & Consistency Suite | `crates/michi-api/tests/interop_r1_6_discovery_cert_tests.rs` | 5/5 PASS (Levels A, B, D + R16-07..10) |
 | R1.5 Contract Closure, Preconditions, Parity & Recovery Suite | `crates/michi-api/tests/interop_r1_5_tests.rs` | 6/6 PASS |
 | R1.5 Real Network, Strict TLS/SPKI Matrix & Multi-Boot Suite | `crates/michi-api/tests/interop_r1_5_network_cert_tests.rs` | 3/3 PASS (live JSON Schema validated) |
-| R1.4 Adversarial, Schema & Concurrency Suite | `crates/michi-api/tests/interop_r1_4_tests.rs` | Preserved PASS |
-| Consumer Android App | `pitydah/michi-music-mobile` (`64db675e9f64dfc0148d0ef9fa5fe6e394d2895e`, read-only) | Partial consumer (OpenCode continues here) |
+| Independent 19-Phase Network Reference Client | `crates/michi-api/tests/pre_mobile_reference_client_e2e.rs` | Emits `target/release-evidence/pre-mobile-reference-client-receipt.json` |
+| Consumer Android App | `pitydah/michi-music-mobile` (`31fd1477e54242e2fbe0fd40ce4aadda8774166c`, read-only) | Partial consumer (OpenCode continues here) |
 
 ---
 

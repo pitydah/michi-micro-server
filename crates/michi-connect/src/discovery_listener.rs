@@ -280,7 +280,28 @@ impl WhiskerDiscoveryListener {
 
         match self.engine.verify_announce(&announce, Some(source)) {
             Ok(TrustLevel::Verified(michi_id)) => {
-                // Filter strictly for Music Stream services with audio_receiver role
+                // Always record verified Michi ecosystem peers (Mobile, Player, Stream, Server)
+                // keyed by cryptographic michi_id without polluting ReceiverRegistry (R16-10).
+                let all_roles_str: Vec<String> = announce
+                    .roles
+                    .iter()
+                    .map(|r| r.as_str().to_string())
+                    .collect();
+                self.scent.observe_ecosystem_peer(
+                    michi_id.clone(),
+                    announce.device_id.clone(),
+                    announce.name.clone(),
+                    announce.service.as_str().to_string(),
+                    all_roles_str,
+                    announce.host.clone(),
+                    announce.port,
+                    true,
+                    announce.michi_home_id.clone(),
+                    "WHISKER",
+                    now,
+                );
+
+                // Filter strictly for Music Stream services with audio_receiver role for ReceiverRegistry
                 let is_stream = matches!(
                     announce.service,
                     Service::StreamStandard | Service::StreamHiFi
@@ -291,7 +312,7 @@ impl WhiskerDiscoveryListener {
                     debug!(
                         service = ?announce.service,
                         roles = ?announce.roles,
-                        "Whisker: verified peer is not a Michi Music Stream receiver, filtered"
+                        "Whisker: verified peer is not a Michi Music Stream receiver, tracked in ecosystem_peers only"
                     );
                     self.metrics
                         .non_stream_filtered
