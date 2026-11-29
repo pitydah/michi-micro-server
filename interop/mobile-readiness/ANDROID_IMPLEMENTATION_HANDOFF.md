@@ -1,8 +1,8 @@
-# Android Implementation Handoff for OpenCode (`pitydah/michi-music-mobile`) — R1.7 Final Closure
+# Android Implementation Handoff for OpenCode (`pitydah/michi-music-mobile`) — R1.7.2 Final Lockdown
 
-> **READ-ONLY AUDIT BASELINE**: `pitydah/michi-music-mobile` (`master` @ `bebba958f1e6bcf979ced3804e31d2a9958af57d`, CI run `46175477719` PASS, LOTE 04 published, LOTE 05 active).
-> **STATUS**: `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = LOTE_04_PUBLISHED_LOTE_05_IN_PROGRESS` (OpenCode is the sole authorized implementer for Mobile).
-> **NORMATIVE PIN**: `pitydah/michi-link` (`main` @ `29694930925a423d87912810759f4275da707e41`, CI `46182646555` 6/6 PASS).
+> **READ-ONLY AUDIT BASELINE**: `pitydah/michi-music-mobile` (`master` @ `f07e53e8e07d84e25cf63e962f837842ed6cd3c1`, LOTE 05 CI `46203961122` PASS, LOTE 06 `Michi06LabTlsTest` PASS against R1.7.1 canonical container).
+> **STATUS**: `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = LOTE_06_IN_PROGRESS` (OpenCode is the sole authorized implementer for Mobile).
+> **NORMATIVE PIN**: `pitydah/michi-link` (`main` @ `c21692c8a47e6d141df8d3a26fed619a1cc531ff`, CI `46214512743` **6/6 PASS** — `LINK_CONTRACT_LOCKED`).
 
 ## 1. Workarounds OpenCode Can Now DELETE in Mobile (Resolved at Server Origin in R1.5)
 
@@ -17,7 +17,7 @@
 
 ## 2. Exact Next Implementation Steps for OpenCode
 
-1. **Sync `michi-link` Contract Reference** to `710cc1753ed2534883469d72981dbaf7f99b766f` and add JVM contract tests against `tests/vectors/interop/r15-queue-playback-vectors.json` and `tests/vectors/interop/r16-universal-discovery-vectors.json` (keeping `HomeAuthCryptoTest` against `micro-mobile-interop-vectors.json` 100% green).
+1. **Sync `michi-link` Contract Reference** to `c21692c8a47e6d141df8d3a26fed619a1cc531ff` (`LINK_CONTRACT_LOCKED`, zero wire breaking changes to ML-006 or `v1-lite`) and validate Kotlin against the extended `ml006-client-presence-vectors.json` vectors (Unicode/escaped `device_name`, optional `michi_home_id`, signed `endpoint_client`, and temporal ordering rules) plus `r15-queue-playback-vectors.json` and `r16-universal-discovery-vectors.json`.
 2. **Adopt Zero-Configuration Dual-Transport Discovery (R1.6)**:
    - **Whisker UDP Multicast (`224.0.0.167:53318`)**: Existing `LinkDiscovery.kt` + `LinkAnnounceSourceBindingPolicy` now matches the server's per-interface `IP_MULTICAST_IF` broadcast (`announce.host == UDP source IP`, fast `0s/2s/5s` bootstrap burst → `< 5s` detection).
    - **mDNS / Android `NsdManager` (`_michi-link._tcp.`)**: Add `NsdManager` browser alongside Whisker to close the documented Mobile discovery gap; validate `BLAKE3(public_key) == michi_id` from secret-free TXT properties (`mdns-txt-record.schema.json`), deduplicate by `michi_id`, and confirm via `GET /api/v1/server/info` (parsing `device_type`, `ready`, `tls_ready`, `tls_port`, `discovery`).

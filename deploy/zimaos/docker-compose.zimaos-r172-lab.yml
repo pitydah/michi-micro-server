@@ -1,0 +1,62 @@
+# KILLCRITIC R1.7.2 — Independent ZimaOS Test / Lab Compose (Modality A — R172-12 & R172-13)
+#
+# SAFETY & ISOLATION RULES:
+#   - Uses the EXACT immutable R1.7.2 image tag imported from the verified OCI tarball
+#     (NEVER `:latest`, NEVER `1.0.0-rc.3`, NEVER `1.0.0-rc.4`).
+#   - Mounts STRICTLY ISOLATED ZimaOS lab volumes under `/DATA/AppData/michi-r172-lab/...`
+#     (NEVER mounts production `/DATA/AppData/michi` or `/DATA/Media/Music`).
+#   - Differentiated TCP ports (`19090` HTTP / `19443` HTTPS), `network_mode: host` (NO `privileged`).
+#   - Stage A (Discovery without TLS): works out of the box with MICHI_R172_TLS_CERT_PATH /
+#     MICHI_R172_TLS_KEY_PATH left empty (`tls_ready: false`; Home/AirCat fail closed `503`).
+#   - Stage B (Authorized TLS): set MICHI_R172_TLS_CERT_PATH, MICHI_R172_TLS_KEY_PATH, and
+#     MICHI_R172_PUBLIC_HTTPS_URL (or reverse proxy / Tailscale HTTPS) in `.env`.
+#   - Shared host-networking note: UDP 53318 (Whisker, SO_REUSEADDR/SO_REUSEPORT) and UDP 5353
+#     (mDNS) share the host LAN namespace. Run `sh scripts/zimaos_preflight_r172.sh` before starting!
+#   - NEVER execute `docker compose down -v` on any production stack.
+
+name: michi-micro-server-r172-lab
+services:
+  michi-micro-server-r172-lab:
+    image: ${MICHI_R172_IMAGE:?Set MICHI_R172_IMAGE to exact imported tag e.g. michi-micro-server:r1.7.2-<shortsha>}
+    container_name: michi-micro-server-r172-lab
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${MICHI_R172_CONFIG_PATH:-/DATA/AppData/michi-r172-lab/config}
+        target: /config
+      - type: bind
+        source: ${MICHI_R172_CACHE_PATH:-/DATA/AppData/michi-r172-lab/cache}
+        target: /cache
+      - type: bind
+        source: ${MICHI_R172_MUSIC_PATH:-/DATA/AppData/michi-r172-lab/music}
+        target: /music
+        read_only: true
+    environment:
+      - TZ=${TZ:-UTC}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - MICHI_PORT=${MICHI_R172_PORT:-19090}
+      - MICHI_TLS_PORT=${MICHI_R172_TLS_PORT:-19443}
+      - MICHI_PUBLIC_HTTPS_URL=${MICHI_R172_PUBLIC_HTTPS_URL:-}
+      - MICHI_TLS_CERT_PATH=${MICHI_R172_TLS_CERT_PATH:-}
+      - MICHI_TLS_KEY_PATH=${MICHI_R172_TLS_KEY_PATH:-}
+      - MICHI_TRUST_PROXY=${MICHI_R172_TRUST_PROXY:-false}
+      - MICHI_TRUSTED_PROXIES=${MICHI_R172_TRUSTED_PROXIES:-}
+      - MICHI_MUSIC_PATH=/music
+      - MICHI_CONFIG_PATH=/config
+      - MICHI_CACHE_PATH=/cache
+      - MICHI_DATABASE=sqlite:///config/michi.db
+      - MICHI_AUTH_USERNAME=${MICHI_R172_ADMIN_USER:-labadmin}
+      - MICHI_AUTH_PASSWORD=${MICHI_R172_ADMIN_PASS:?Set MICHI_R172_ADMIN_PASS explicitly (no hardcoded default)}
+      - MICHI_ADVERTISE_HOST=${MICHI_ADVERTISE_HOST:-}
+      - MICHI_DEPLOYMENT_PLATFORM=zimaos
+      - RUST_LOG=info
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${MICHI_R172_PORT:-19090}/health/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    devices: []
+    cap_add: []

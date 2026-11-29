@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# KILLCRITIC R1.7.1 — Immutable Clean-Tree Provenance OCI Release Builder (MS-010 / R171-06)
+# KILLCRITIC R1.7.2 — Immutable Clean-Tree Provenance OCI Release Builder (MS-010 / R172-10)
 #
 # Enforces strict provenance BEFORE invoking Docker build:
 #   1. Clean Git checkout (no staged/unstaged modifications)
 #   2. Zero untracked files relevant to the Docker build context
-#   3. All Git submodules initialized
-#   4. All Git submodules clean (no dirty files inside vendor/michi-link, etc.)
-#   5. Submodule gitlink SHA == submodule HEAD SHA (no unrecorded submodule drift)
-#   6. Contract version pinned & verified (vendor/michi-link/schemas/client-presence.schema.json)
-#   7. Exact target Git SHA verification (optional --expected-sha <sha>)
-#   8. Explicit target architecture recorded
+#   3. Cargo.lock present and clean
+#   4. ALL Git submodules recursively initialized (`git submodule status --recursive`)
+#   5. ALL Git submodules recursively clean & gitlink == submodule HEAD
+#   6. Contract version pinned & verified (`vendor/michi-link/schemas/client-presence.schema.json`)
+#   7. Exact target Git SHA verification (`--expected-sha <sha>`)
+#   8. Clean build context materialized via `git archive HEAD` + recursive submodule archives
+#   9. Safe JSON manifest emitted via Python `json.dumps` (no shell interpolation)
+#  10. Companion `.tar.sha256` file emitted when `--export-tar` is passed
 #
-# By default, builds ONLY canonical clean-tree images from a clean Git checkout.
-# Experimental dirty working-tree builds require --allow-dirty-experimental and are
-# tagged explicitly as `non-canonical` with `"canonical": false` in the manifest.
+# Reproducibility Honesty:
+#   Guarantees CANONICAL SOURCE PROVENANCE (code compiled strictly from committed HEAD +
+#   exact submodule commits + Cargo.lock). Does NOT claim bit-for-bit deterministic binary/OCI
+#   layer hashes across rebuilds (`binary_reproducibility: "source_provenance_canonical_only"`).
 #
 # Usage:
-#   bash scripts/build_r17_release_image.sh [--rust-version 1.96.0] [--export-tar] [--expected-sha <sha>] [--allow-dirty-experimental]
+#   bash scripts/build_r17_release_image.sh [--series r1.7.2] [--rust-version 1.96.0] [--export-tar] [--expected-sha <sha>] [--allow-dirty-experimental]
 
 set -euo pipefail
 
@@ -25,10 +28,11 @@ RUST_VERSION="1.96.0"
 EXPORT_TAR=0
 EXPECTED_SHA=""
 ALLOW_DIRTY=0
-RELEASE_SERIES="r1.7.1"
+RELEASE_SERIES="r1.7.2"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --series) RELEASE_SERIES="$2"; shift 2 ;;
     --rust-version) RUST_VERSION="$2"; shift 2 ;;
     --export-tar) EXPORT_TAR=1; shift ;;
     --expected-sha) EXPECTED_SHA="$2"; shift 2 ;;
@@ -37,7 +41,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-echo "=== MS-010 Provenance Preflight (${RELEASE_SERIES}) ==="
+echo "=== MS-010 / R172-10 Provenance Preflight (${RELEASE_SERIES}) ==="
 
 GIT_SHA="$(git -C "${ROOT_DIR}" rev-parse HEAD)"
 SHORT_SHA="$(git -C "${ROOT_DIR}" rev-parse --short=10 HEAD)"
@@ -46,7 +50,12 @@ HOST_ARCH="$(uname -m)"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 if [[ -n "${EXPECTED_SHA}" && "${GIT_SHA}" != "${EXPECTED_SHA}" ]]; then
-  echo "FAIL [MS-010]: HEAD (${GIT_SHA}) does not match --expected-sha (${EXPECTED_SHA})" >&2
+  echo "FAIL [R172-10]: HEAD (${GIT_SHA}) does not match --expected-sha (${EXPECTED_SHA})" >&2
+  exit 1
+fi
+
+if [[ ! -f "${ROOT_DIR}/Cargo.lock" ]]; then
+  echo "FAIL [R172-10]: Cargo.lock is missing." >&2
   exit 1
 fi
 
@@ -57,27 +66,29 @@ if ! git -C "${ROOT_DIR}" diff --quiet || ! git -C "${ROOT_DIR}" diff --cached -
   DIRTY_REASONS+=("tracked_working_tree_modified")
 fi
 
-# 2. Check untracked files relevant to Docker build context (respecting .gitignore / .dockerignore)
+# 2. Check untracked files relevant to Docker build context
 UNTRACKED="$(git -C "${ROOT_DIR}" ls-files --others --exclude-standard)"
 if [[ -n "${UNTRACKED}" ]]; then
   DIRTY_REASONS+=("untracked_files_present_in_build_context")
 fi
 
-# 3, 4, 5. Check all submodules: initialized, clean, and gitlink == submodule HEAD
-SUBMODULE_STATUS="$(git -C "${ROOT_DIR}" submodule status)"
+# 3, 4, 5. Dynamically inspect ALL submodules recursively (zero hardcoded list!)
+SUBMODULE_PATHS=()
+SUBMODULE_STATUS="$(git -C "${ROOT_DIR}" submodule status --recursive)"
 while IFS= read -r line; do
   [[ -z "${line}" ]] && continue
   prefix="${line:0:1}"
   sub_path="$(echo "${line}" | awk '{print $2}')"
+  SUBMODULE_PATHS+=("${sub_path}")
   if [[ "${prefix}" == "-" ]]; then
-    echo "FAIL [MS-010]: Submodule '${sub_path}' is NOT initialized." >&2
+    echo "FAIL [R172-10]: Submodule '${sub_path}' is NOT initialized." >&2
     exit 1
   fi
   if [[ "${prefix}" == "+" ]]; then
     DIRTY_REASONS+=("submodule_gitlink_drift:${sub_path}")
   fi
   if [[ "${prefix}" == "U" ]]; then
-    echo "FAIL [MS-010]: Submodule '${sub_path}' has merge conflicts." >&2
+    echo "FAIL [R172-10]: Submodule '${sub_path}' has merge conflicts." >&2
     exit 1
   fi
   SUB_DIRTY="$(git -C "${ROOT_DIR}/${sub_path}" status --porcelain)"
@@ -93,21 +104,21 @@ if [[ -z "${LINK_GITLINK}" || "${LINK_GITLINK}" != "${LINK_HEAD}" ]]; then
   DIRTY_REASONS+=("michi_link_gitlink_mismatch:${LINK_GITLINK}!=${LINK_HEAD}")
 fi
 if [[ ! -f "${ROOT_DIR}/vendor/michi-link/schemas/client-presence.schema.json" ]]; then
-  echo "FAIL [MS-010]: vendor/michi-link is missing ML-006 schemas/client-presence.schema.json (contract version mismatch)." >&2
+  echo "FAIL [R172-10]: vendor/michi-link missing schemas/client-presence.schema.json." >&2
   exit 1
 fi
-CONTRACT_VERSION="v1+r1.7.1+ml006"
+CONTRACT_VERSION="v1+r1.7.2+ml006-locked"
 
-IS_CANONICAL=true
+IS_CANONICAL="true"
 if [[ "${#DIRTY_REASONS[@]}" -gt 0 ]]; then
-  IS_CANONICAL=false
+  IS_CANONICAL="false"
   if [[ "${ALLOW_DIRTY}" -ne 1 ]]; then
-    echo "FAIL [MS-010]: Refusing to build a canonical OCI image from a dirty/non-reproducible working tree!" >&2
+    echo "FAIL [R172-10]: Refusing to build a canonical OCI image from a dirty/non-reproducible working tree!" >&2
     printf '  - %s\n' "${DIRTY_REASONS[@]}" >&2
-    echo "Commit/clean all changes first, or pass --allow-dirty-experimental to build an explicitly tagged non-canonical image." >&2
+    echo "Commit/clean all changes first, or pass --allow-dirty-experimental for a non-canonical tag." >&2
     exit 1
   fi
-  echo "WARNING [MS-010]: Building EXPERIMENTAL NON-CANONICAL image from dirty working tree:" >&2
+  echo "WARNING [R172-10]: Building EXPERIMENTAL NON-CANONICAL image from dirty working tree:" >&2
   printf '  - %s\n' "${DIRTY_REASONS[@]}" >&2
 fi
 
@@ -120,18 +131,18 @@ else
   RELEASE_STAGE="${RELEASE_SERIES}-non-canonical-experimental"
 fi
 
-# Prevent silently overwriting an existing local tag with a different image
+# Immutability guard: if canonical tag already exists locally, verify ALL provenance labels!
 if docker image inspect "${IMAGE_TAG}" >/dev/null 2>&1; then
   EXISTING_REV="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${IMAGE_TAG}" || true)"
+  EXISTING_PIN="$(docker image inspect --format '{{index .Config.Labels "org.michi.link.contract_pin"}}' "${IMAGE_TAG}" || true)"
   EXISTING_CANON="$(docker image inspect --format '{{index .Config.Labels "org.michi.canonical"}}' "${IMAGE_TAG}" || true)"
-  if [[ "${EXISTING_REV}" != "${GIT_SHA}" || "${EXISTING_CANON}" != "${IS_CANONICAL}" ]]; then
-    echo "FAIL [MS-010]: Tag '${IMAGE_TAG}' already exists locally with different provenance (rev=${EXISTING_REV}, canonical=${EXISTING_CANON}). Refusing silent tag reuse." >&2
+  if [[ "${EXISTING_REV}" != "${GIT_SHA}" || "${EXISTING_PIN}" != "${LINK_HEAD}" || "${EXISTING_CANON}" != "${IS_CANONICAL}" ]]; then
+    echo "FAIL [R172-10]: Tag '${IMAGE_TAG}' already exists locally with different provenance (rev=${EXISTING_REV}, pin=${EXISTING_PIN}, canonical=${EXISTING_CANON}). Refusing silent overwrite." >&2
     exit 1
   fi
 fi
 
-# Build from a clean temporary git archive worktree when canonical so Docker context
-# is provably 100% identical to committed Git HEAD + committed submodule trees!
+# Materialize clean canonical build context from committed Git HEAD + ALL recursive submodules
 BUILD_CONTEXT="${ROOT_DIR}"
 TMP_CONTEXT=""
 cleanup() {
@@ -142,17 +153,18 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "${IS_CANONICAL}" == "true" ]]; then
-  TMP_CONTEXT="$(mktemp -d /tmp/michi-r171-clean-context.XXXXXX)"
-  echo "Materializing clean canonical build context from committed HEAD (${GIT_SHA})..."
+  TMP_CONTEXT="$(mktemp -d /tmp/michi-r172-clean-context.XXXXXX)"
+  echo "Materializing clean canonical build context from committed HEAD (${GIT_SHA}) + ${#SUBMODULE_PATHS[@]} submodule(s)..."
   git -C "${ROOT_DIR}" archive --format=tar HEAD | tar -x -C "${TMP_CONTEXT}"
-  for sub in vendor/michi-link vendor/michi-music-stream; do
-    if [[ -d "${ROOT_DIR}/${sub}/.git" || -f "${ROOT_DIR}/${sub}/.git" ]]; then
-      mkdir -p "${TMP_CONTEXT}/${sub}"
-      git -C "${ROOT_DIR}/${sub}" archive --format=tar HEAD | tar -x -C "${TMP_CONTEXT}/${sub}"
-    fi
+  for sub in "${SUBMODULE_PATHS[@]}"; do
+    mkdir -p "${TMP_CONTEXT}/${sub}"
+    git -C "${ROOT_DIR}/${sub}" archive --format=tar HEAD | tar -x -C "${TMP_CONTEXT}/${sub}"
   done
   BUILD_CONTEXT="${TMP_CONTEXT}"
 fi
+
+BASE_BUILDER="rust:${RUST_VERSION}-bookworm"
+BASE_RUNTIME="debian:bookworm-slim"
 
 echo "Building OCI image: ${IMAGE_TAG}"
 echo "  canonical         : ${IS_CANONICAL}"
@@ -162,7 +174,7 @@ echo "  contract_version  : ${CONTRACT_VERSION}"
 echo "  package_version   : ${PKG_VERSION}"
 echo "  host_arch         : ${HOST_ARCH}"
 echo "  build_date_utc    : ${BUILD_DATE}"
-echo "  rust_builder      : rust:${RUST_VERSION}-bookworm"
+echo "  rust_builder      : ${BASE_BUILDER}"
 
 docker build \
   --build-arg "RUST_VERSION=${RUST_VERSION}" \
@@ -181,13 +193,13 @@ docker build \
 IMAGE_ID="$(docker image inspect --format '{{.Id}}' "${IMAGE_TAG}")"
 IMAGE_ARCH="$(docker image inspect --format '{{.Architecture}}' "${IMAGE_TAG}")"
 IMAGE_SIZE="$(docker image inspect --format '{{.Size}}' "${IMAGE_TAG}")"
-REPO_DIGEST="$(docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "${IMAGE_TAG}")"
 
 EVIDENCE_DIR="${ROOT_DIR}/target/release-evidence"
 mkdir -p "${EVIDENCE_DIR}"
 
 TAR_PATH=""
 TAR_SHA256=""
+TAR_SHA256_FILE=""
 if [[ "${EXPORT_TAR}" -eq 1 ]]; then
   if [[ "${IS_CANONICAL}" == "true" ]]; then
     TAR_PATH="${EVIDENCE_DIR}/michi-micro-server-${RELEASE_SERIES}-${SHORT_SHA}-${IMAGE_ARCH}.tar"
@@ -196,43 +208,73 @@ if [[ "${EXPORT_TAR}" -eq 1 ]]; then
   fi
   docker save -o "${TAR_PATH}" "${IMAGE_TAG}"
   TAR_SHA256="$(sha256sum "${TAR_PATH}" | awk '{print $1}')"
+  TAR_SHA256_FILE="${TAR_PATH}.sha256"
+  (cd "${EVIDENCE_DIR}" && sha256sum "$(basename "${TAR_PATH}")" > "${TAR_SHA256_FILE}")
 fi
 
-REPO_DIGEST_JSON="null"
-if [[ -n "${REPO_DIGEST}" ]]; then
-  REPO_DIGEST_JSON="\"${REPO_DIGEST}\""
-fi
+SERIES_SLUG="${RELEASE_SERIES//./}"
+MANIFEST_PATH="${EVIDENCE_DIR}/${SERIES_SLUG}-image-manifest.json"
 
-DIRTY_JSON="[]"
-if [[ "${#DIRTY_REASONS[@]}" -gt 0 ]]; then
-  DIRTY_JSON="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${DIRTY_REASONS[@]}")"
-fi
+python3 - "${MANIFEST_PATH}" \
+  "${RELEASE_SERIES}" \
+  "${IS_CANONICAL}" \
+  "${IMAGE_TAG}" \
+  "${IMAGE_ID}" \
+  "${IMAGE_ARCH}" \
+  "${IMAGE_SIZE}" \
+  "${GIT_SHA}" \
+  "${LINK_HEAD}" \
+  "${LINK_GITLINK}" \
+  "${CONTRACT_VERSION}" \
+  "${PKG_VERSION}" \
+  "${BASE_BUILDER}" \
+  "${BASE_RUNTIME}" \
+  "${BUILD_DATE}" \
+  "${TAR_PATH}" \
+  "${TAR_SHA256}" \
+  "${TAR_SHA256_FILE}" \
+  "${DIRTY_REASONS[@]}" <<'PY'
+import json, sys
 
-MANIFEST_PATH="${EVIDENCE_DIR}/r171-image-manifest.json"
-cat > "${MANIFEST_PATH}" <<EOF
-{
-  "schema": "michi.release.image_manifest.v2",
-  "release_series": "${RELEASE_SERIES}",
-  "canonical": ${IS_CANONICAL},
-  "dirty_reasons": ${DIRTY_JSON},
-  "image_tag": "${IMAGE_TAG}",
-  "image_id": "${IMAGE_ID}",
-  "repo_digest": ${REPO_DIGEST_JSON},
-  "note_digest_distinction": "image_id is the local Docker config SHA-256; repo_digest is null until published to an OCI registry (GHCR).",
-  "architecture": "${IMAGE_ARCH}",
-  "size_bytes": ${IMAGE_SIZE},
-  "git_revision": "${GIT_SHA}",
-  "michi_link_contract_pin": "${LINK_HEAD}",
-  "michi_link_gitlink": "${LINK_GITLINK}",
-  "contract_version": "${CONTRACT_VERSION}",
-  "package_version": "${PKG_VERSION}",
-  "rust_builder": "rust:${RUST_VERSION}-bookworm",
-  "built_at_utc": "${BUILD_DATE}",
-  "published_to_ghcr": false,
-  "oci_tarball": "${TAR_PATH}",
-  "oci_tarball_sha256": "${TAR_SHA256}"
+(
+    manifest_path, release_series, is_canonical_s, image_tag, image_id,
+    image_arch, image_size_s, git_sha, link_head, link_gitlink,
+    contract_version, pkg_version, base_builder, base_runtime,
+    build_date, tar_path, tar_sha256, tar_sha256_file,
+    *dirty_reasons
+) = sys.argv[1:]
+
+manifest = {
+    "schema": "michi.release.image_manifest.v3",
+    "release_series": release_series,
+    "canonical": is_canonical_s == "true",
+    "binary_reproducibility": "source_provenance_canonical_only",
+    "reproducibility_note": "Code is materialized strictly via git archive HEAD + recursive submodule archives + Cargo.lock. Does not claim bit-for-bit deterministic OCI layer hashes across independent rebuilds.",
+    "dirty_reasons": dirty_reasons,
+    "image_tag": image_tag,
+    "image_id": image_id,
+    "published_repo_digest": None,
+    "published_to_ghcr": False,
+    "note_digest_distinction": "image_id is the local Docker image ID; published_repo_digest stays null until explicitly authorized and pushed to GHCR.",
+    "architecture": image_arch,
+    "size_bytes": int(image_size_s),
+    "base_builder_image": base_builder,
+    "base_runtime_image": base_runtime,
+    "git_revision": git_sha,
+    "michi_link_contract_pin": link_head,
+    "michi_link_gitlink": link_gitlink,
+    "contract_version": contract_version,
+    "package_version": pkg_version,
+    "built_at_utc": build_date,
+    "oci_tarball": tar_path or None,
+    "oci_tarball_sha256": tar_sha256 or None,
+    "oci_tarball_sha256_file": tar_sha256_file or None,
 }
-EOF
+
+with open(manifest_path, "w", encoding="utf-8") as f:
+    json.dump(manifest, f, indent=2)
+    f.write("\n")
+PY
 
 echo ""
 echo "✅ Built ${RELEASE_SERIES} OCI image (canonical=${IS_CANONICAL}):"

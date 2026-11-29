@@ -1,9 +1,9 @@
-# MICHI MICRO SERVER ↔ MICHI MUSIC MOBILE — START HERE (R1.7.1 Final Corrective Closure)
+# MICHI MICRO SERVER ↔ MICHI MUSIC MOBILE — START HERE (R1.7.2 Final Lockdown)
 
 > **HONESTY BOUNDARY — READ FIRST**
-> - `LINK_CONTRACT_COMPLETE = YES` (`pitydah/michi-link` `main` @ `3dcf34a5f5dff6dcdf256a33769e801a04572f19`, CI `46201544017` 6/6 PASS — includes `ML-006` serverless Mobile presence over Whisker).
-> - `SERVER_IMPLEMENTATION_COMPLETE = YES` (`pitydah/michi-micro-server` `refactor/killcritic-interop-r1`, PR #26 — `MS-009` fixed + 30/30 stress verified, `ML-006` consumed, `MS-010` clean-tree provenance enforced, PoP multi-origin memory cap hardened, Lab & ZimaOS Modality A/B deliverables complete).
-> - `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = LOTE_05_PUBLISHED` (audited read-only at `pitydah/michi-music-mobile` @ `1e6ddac0f940392b0f135bc587ef412867111f0f` / LOTE 05 `6231a8c3215fac13f36b3ea65927013359d7ed1c`; OpenCode is sole authorized Mobile developer).
+> - `LINK_IMPLEMENTATION_COMPLETE = YES` | `LINK_CONTRACT_LOCKED = YES` | `LINK_CI_PASS = YES` (`pitydah/michi-link` `main` @ `c21692c8a47e6d141df8d3a26fed619a1cc531ff`, CI `46214512743` **6/6 PASS** — includes `ML-006` serverless Mobile presence, Kotlin–Rust Unicode canonicalization vectors, and deterministic temporal ordering).
+> - `SERVER_IMPLEMENTATION_COMPLETE = YES` (`pitydah/michi-micro-server` `refactor/killcritic-interop-r1`, PR #26 — `MS-009` + RepeatAll/Shuffle EOF/Next/Previous/Jump rollback, `ML-006` temporal ordering + orthogonal `endpoint_advertised`/`reachable`, fail-closed diagnostics on revocation-store failure, SSE/WS revocation termination, PoP 4096-origin cap, recursive clean-tree `MS-010` OCI provenance, hardened Lab & ZimaOS R1.7.2 Modality A/B + preflight + rollback).
+> - `MICHI_MUSIC_MOBILE_INTEROP_IMPLEMENTATION = LOTE_05_CI_GREEN_LOTE_06_IN_PROGRESS` (read-only baseline `pitydah/michi-music-mobile` @ `f07e53e8e07d84e25cf63e962f837842ed6cd3c1`, CI `46203961122` 9/9 PASS; OpenCode is sole authorized Mobile developer).
 > - `ANDROID_REAL_DEVICE_E2E = NOT_RUN`
 > - `ZIMAOS_ANDROID_PHYSICAL_E2E = NOT_RUN`
 >
@@ -28,20 +28,22 @@
 
 ---
 
-## 2. Frozen Baseline Commits & Artifacts (R1.7)
+## 2. Frozen Baseline Commits & Artifacts (R1.7.2 Lockdown)
 
 | Component | Repository / Path | Status |
 | --- | --- | --- |
-| Normative Contracts & Schemas | `pitydah/michi-link` (`main` @ `29694930925a423d87912810759f4275da707e41`, vendored at `vendor/michi-link`) | Frozen R1.7 (CI `46182646555` 6/6 PASS) |
-| Server Implementation | `pitydah/michi-micro-server` (`refactor/killcritic-interop-r1`, PR #26) | Certified R1.7 Server-Ready |
+| Normative Contracts & Schemas | `pitydah/michi-link` (`main` @ `c21692c8a47e6d141df8d3a26fed619a1cc531ff`, vendored at `vendor/michi-link`) | Locked R1.7.2 (CI `46214512743` 6/6 PASS) |
+| Server Implementation | `pitydah/michi-micro-server` (`refactor/killcritic-interop-r1`, PR #26) | Locked R1.7.2 Server-Ready |
 | Independent LAN Diagnostic CLI | `crates/michi-connect/src/bin/michi-discovery-probe.rs` | Real Whisker + mDNS + HTTP + Ed25519 PoP probe (`json`/`markdown`) |
+| R1.7.2 Final Lockdown Suite | `crates/michi-api/tests/interop_r1_7_2_lockdown_tests.rs` | 3/3 PASS (12 ML-006 ordering scenarios, orthogonal reachability & fail-closed diagnostics, SSE revocation termination) |
+| R1.7.1 Closure Suite | `crates/michi-api/tests/interop_r1_7_1_closure_tests.rs` | 2/2 PASS (9 ML-006 presence scenarios + PoP 4096-origin cap + mDNS-disabled fast probe) |
 | R1.7 Closure Certification Suite | `crates/michi-api/tests/interop_r1_7_closure_cert_tests.rs` | 4/4 PASS (Endpoint PoP, Fast Probe Anti-Amp, `queue_version=0`, Concurrent Home/AirCat) |
 | R1.6 Discovery, Multi-Process, Multi-Boot & Consistency Suite | `crates/michi-api/tests/interop_r1_6_discovery_cert_tests.rs` | 5/5 PASS (Levels A, B, D + R16-07..10) |
-| R1.5 Contract Closure, Preconditions, Parity & Recovery Suite | `crates/michi-api/tests/interop_r1_5_tests.rs` | 6/6 PASS |
+| R1.5 Contract Closure, Preconditions, Parity & Recovery Suite | `crates/michi-api/tests/interop_r1_5_tests.rs` | 6/6 PASS (+ 30x MS-009 stress regression) |
 | R1.5 Real Network, Strict TLS/SPKI Matrix & Multi-Boot Suite | `crates/michi-api/tests/interop_r1_5_network_cert_tests.rs` | 3/3 PASS (live JSON Schema validated) |
 | Independent 19-Phase Network Reference Client | `crates/michi-api/tests/pre_mobile_reference_client_e2e.rs` | Emits `target/release-evidence/pre-mobile-reference-client-receipt.json` |
-| Isolated Joint Lab & Immutable OCI Builder | `deploy/lab/docker-compose.lab.yml`, `scripts/setup_interop_lab.sh`, `scripts/build_r17_release_image.sh` | Reproducible SHA-tagged OCI image + synthetic WAV/TLS Lab |
-| Consumer Android App | `pitydah/michi-music-mobile` (`bebba958f1e6bcf979ced3804e31d2a9958af57d`, read-only) | LOTE 04 CI `46175477719` PASS (OpenCode LOTE 05 active) |
+| Isolated Joint Lab, ZimaOS R1.7.2 Compose & OCI Builder | `deploy/lab/docker-compose.lab.yml`, `deploy/zimaos/docker-compose.zimaos-r172-lab.yml`, `scripts/setup_interop_lab.sh`, `scripts/zimaos_preflight_r172.sh`, `scripts/build_r17_release_image.sh`, `docs/ZIMAOS_ROLLBACK.md` | Canonical clean-tree OCI image + tarball + `.sha256` + preflight + rollback |
+| Consumer Android App | `pitydah/michi-music-mobile` (`f07e53e8e07d84e25cf63e962f837842ed6cd3c1`, read-only) | LOTE 05 CI `46203961122` 9/9 PASS (OpenCode LOTE 06 active) |
 
 ---
 

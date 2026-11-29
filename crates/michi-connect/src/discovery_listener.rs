@@ -18,6 +18,7 @@ pub struct WhiskerMetrics {
     pub announces_verified: AtomicU64,
     pub client_presence_verified: AtomicU64,
     pub client_presence_rejected: AtomicU64,
+    pub client_presence_stale_rejected: AtomicU64,
     pub signature_rejected: AtomicU64,
     pub timestamp_rejected: AtomicU64,
     pub replay_rejected: AtomicU64,
@@ -296,13 +297,18 @@ impl WhiskerDiscoveryListener {
             if matches_self {
                 let mut per_source_allowed = true;
                 if let Ok(mut map) = self.probe_sources.lock() {
-                    if map.len() > 1024 {
+                    if map.len() >= 1024 {
                         map.retain(|_, ts| {
-                            now.duration_since(*ts) < michi_identity::DISCOVERY_PROBE_COOLDOWN * 2
+                            now.saturating_duration_since(*ts)
+                                < michi_identity::DISCOVERY_PROBE_COOLDOWN * 2
                         });
                     }
-                    if let Some(prev) = map.get(&source.ip()) {
-                        if now.duration_since(*prev) < michi_identity::DISCOVERY_PROBE_COOLDOWN {
+                    if map.len() >= 1024 && !map.contains_key(&source.ip()) {
+                        per_source_allowed = false;
+                    } else if let Some(prev) = map.get(&source.ip()) {
+                        if now.saturating_duration_since(*prev)
+                            < michi_identity::DISCOVERY_PROBE_COOLDOWN
+                        {
                             per_source_allowed = false;
                         }
                     }
@@ -381,17 +387,36 @@ impl WhiskerDiscoveryListener {
 
                 match self.engine.verify_client_presence(&presence, Some(source)) {
                     Ok(TrustLevel::Verified(_michi_id)) => {
-                        self.metrics
-                            .client_presence_verified
-                            .fetch_add(1, Ordering::Relaxed);
-                        self.metrics
-                            .announces_verified
-                            .fetch_add(1, Ordering::Relaxed);
-                        self.metrics
-                            .last_verified_announce_at
-                            .store(now_epoch_ms, Ordering::Relaxed);
-                        self.scent.observe_client_presence(&presence, source, now);
-                        return true;
+                        match self.scent.observe_client_presence(&presence, source, now) {
+                            crate::scent_store::PresenceObservationOutcome::Accepted => {
+                                self.metrics
+                                    .client_presence_verified
+                                    .fetch_add(1, Ordering::Relaxed);
+                                self.metrics
+                                    .announces_verified
+                                    .fetch_add(1, Ordering::Relaxed);
+                                self.metrics
+                                    .last_verified_announce_at
+                                    .store(now_epoch_ms, Ordering::Relaxed);
+                                return true;
+                            }
+                            crate::scent_store::PresenceObservationOutcome::RejectedStaleGeneration
+                            | crate::scent_store::PresenceObservationOutcome::RejectedStaleTimestamp => {
+                                self.metrics
+                                    .client_presence_stale_rejected
+                                    .fetch_add(1, Ordering::Relaxed);
+                                self.metrics
+                                    .client_presence_rejected
+                                    .fetch_add(1, Ordering::Relaxed);
+                                return false;
+                            }
+                            crate::scent_store::PresenceObservationOutcome::RejectedCapacity => {
+                                self.metrics
+                                    .client_presence_rejected
+                                    .fetch_add(1, Ordering::Relaxed);
+                                return false;
+                            }
+                        }
                     }
                     Err(michi_identity::IdentityError::TimestampOutOfWindow) => {
                         self.metrics

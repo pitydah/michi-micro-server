@@ -479,6 +479,7 @@ impl PlaybackEngine {
             }
             RepeatMode::All => {
                 if !self.queue.is_empty() {
+                    let prev_play_order = self.play_order.clone();
                     let prev_play_order_pos = self.play_order_pos;
                     let prev_queue_index = self.queue_index;
                     if self.play_order_pos + 1 >= self.play_order.len() {
@@ -494,6 +495,7 @@ impl PlaybackEngine {
                     let next_track = self.queue[self.queue_index].clone();
                     info!("repeat all: advancing to track {}", next_track.id);
                     if let Err(e) = self.start_playback_internal(next_track, 0).await {
+                        self.play_order = prev_play_order;
                         self.play_order_pos = prev_play_order_pos;
                         self.queue_index = prev_queue_index;
                         self.fail_playback(e).await;
@@ -751,6 +753,8 @@ impl PlaybackEngine {
                     return true;
                 }
 
+                let prev_queue_index = self.queue_index;
+                let prev_play_order_pos = self.play_order_pos;
                 self.queue_index = index;
                 self.play_order_pos = self
                     .play_order
@@ -765,6 +769,10 @@ impl PlaybackEngine {
                     && !self.sinks.is_empty()
                 {
                     let res = self.start_playback_internal(target_track, 0).await;
+                    if res.is_err() {
+                        self.queue_index = prev_queue_index;
+                        self.play_order_pos = prev_play_order_pos;
+                    }
                     let _ = respond_to.send(res);
                 } else {
                     self.generation_id += 1;
@@ -941,6 +949,8 @@ impl PlaybackEngine {
                 respond_to,
             } => {
                 if !self.queue.is_empty() && self.play_order_pos + 1 < self.play_order.len() {
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     self.play_order_pos += 1;
                     self.queue_index = self.play_order[self.play_order_pos];
                     let next_track = self.queue[self.queue_index].clone();
@@ -958,9 +968,16 @@ impl PlaybackEngine {
                         let _ = respond_to.send(Ok(()));
                     } else {
                         let res = self.start_playback_internal(next_track, 0).await;
+                        if res.is_err() {
+                            self.play_order_pos = prev_play_order_pos;
+                            self.queue_index = prev_queue_index;
+                        }
                         let _ = respond_to.send(res);
                     }
                 } else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
+                    let prev_play_order = self.play_order.clone();
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     if self.shuffle {
                         self.recompute_play_order_new_cycle(self.queue_index);
                     } else {
@@ -982,6 +999,11 @@ impl PlaybackEngine {
                         let _ = respond_to.send(Ok(()));
                     } else {
                         let res = self.start_playback_internal(next_track, 0).await;
+                        if res.is_err() {
+                            self.play_order = prev_play_order;
+                            self.play_order_pos = prev_play_order_pos;
+                            self.queue_index = prev_queue_index;
+                        }
                         let _ = respond_to.send(res);
                     }
                 } else {
@@ -1021,6 +1043,8 @@ impl PlaybackEngine {
                         let _ = respond_to.send(Ok(()));
                     }
                 } else if self.play_order_pos > 0 && !self.queue.is_empty() {
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     self.play_order_pos -= 1;
                     self.queue_index = self.play_order[self.play_order_pos];
                     let prev_track = self.queue[self.queue_index].clone();
@@ -1038,6 +1062,10 @@ impl PlaybackEngine {
                         let _ = respond_to.send(Ok(()));
                     } else {
                         let res = self.start_playback_internal(prev_track, 0).await;
+                        if res.is_err() {
+                            self.play_order_pos = prev_play_order_pos;
+                            self.queue_index = prev_queue_index;
+                        }
                         let _ = respond_to.send(res);
                     }
                 } else if let Some(track) = self.current_track.clone() {
@@ -2647,5 +2675,186 @@ mod tests {
             "MS-009: queue_index must roll back to 0 when EOF auto-advance fails so it never diverges from current_track"
         );
         assert_eq!(engine.play_order_pos, 0);
+    }
+
+    #[tokio::test]
+    async fn test_r172_05_repeat_all_shuffle_eof_and_next_prev_jump_rollbacks_are_coherent() {
+        // Minimal mock sink that ALWAYS fails prepare() so we exercise non-empty sink prepare failures
+        struct AlwaysFailPrepareSink;
+        #[async_trait::async_trait]
+        impl AudioSink for AlwaysFailPrepareSink {
+            fn id(&self) -> &str {
+                "r172-always-fail-sink"
+            }
+            fn kind(&self) -> crate::SinkKind {
+                crate::SinkKind::Receiver
+            }
+            async fn prepare(&mut self, _fmt: PcmFormat) -> Result<(), PlaybackError> {
+                Err(PlaybackError::PlaybackFailed(
+                    "injected prepare failure".into(),
+                ))
+            }
+            async fn write_pcm(&mut self, _data: &[u8]) -> Result<usize, PlaybackError> {
+                Ok(0)
+            }
+            async fn pause(&mut self) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            async fn resume(&mut self) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            async fn set_volume(&mut self, _v: u8) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            async fn health(&self) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            async fn stop(&mut self) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            fn snapshot(&self) -> SinkSnapshot {
+                SinkSnapshot {
+                    sink_id: "r172-always-fail-sink".into(),
+                    kind: crate::SinkKind::Receiver,
+                    state: SinkState::Ready,
+                    bytes_received: 0,
+                    bytes_sent_to_transport: 0,
+                    muted: false,
+                    last_error: None,
+                }
+            }
+        }
+
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+        let c = make_dummy_track("C");
+        let d = make_dummy_track("D");
+
+        // 1. Repeat All + Shuffle at end of cycle: EOF auto-advance failure MUST restore play_order,
+        //    play_order_pos, queue_index, and keep current_track coherent!
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+            engine.shuffle = true;
+            engine.repeat = RepeatMode::All;
+            let original_order = vec![2, 0, 3, 1];
+            engine.play_order = original_order.clone();
+            engine.play_order_pos = 3; // last item of cycle (index 1 = B)
+            engine.queue_index = 1;
+            engine.current_track = Some(b.clone());
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            engine.handle_eof().await;
+            assert_eq!(engine.state, PlaybackLifecycle::Failed);
+            assert_eq!(
+                engine.play_order, original_order,
+                "R172-05: RepeatAll+Shuffle EOF rollback MUST restore prior play_order"
+            );
+            assert_eq!(engine.play_order_pos, 3);
+            assert_eq!(engine.queue_index, 1);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(b.id));
+        }
+
+        // 2. Repeat One EOF failure preserves track & queue_index
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone()];
+            engine.repeat = RepeatMode::One;
+            engine.play_order = vec![0, 1];
+            engine.play_order_pos = 0;
+            engine.queue_index = 0;
+            engine.current_track = Some(a.clone());
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            engine.handle_eof().await;
+            assert_eq!(engine.state, PlaybackLifecycle::Failed);
+            assert_eq!(engine.queue_index, 0);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(a.id));
+        }
+
+        // 3. EngineCommand::Next (RepeatAll + Shuffle cycle wrap) rollback on sink prepare error
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone(), c.clone()];
+            engine.shuffle = true;
+            engine.repeat = RepeatMode::All;
+            let original_order = vec![1, 2, 0];
+            engine.play_order = original_order.clone();
+            engine.play_order_pos = 2;
+            engine.queue_index = 0;
+            engine.current_track = Some(a.clone());
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            let (tx1, rx1) = oneshot::channel();
+            engine
+                .handle_command(EngineCommand::Next {
+                    origin: crate::model::CommandOrigin::Local,
+                    respond_to: tx1,
+                })
+                .await;
+            assert!(rx1.await.unwrap().is_err());
+            assert_eq!(engine.play_order, original_order);
+            assert_eq!(engine.play_order_pos, 2);
+            assert_eq!(engine.queue_index, 0);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(a.id));
+        }
+
+        // 4. EngineCommand::Previous rollback on sink prepare error
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone()];
+            engine.play_order = vec![0, 1];
+            engine.play_order_pos = 1;
+            engine.queue_index = 1;
+            engine.current_track = Some(b.clone());
+            engine.base_position_ms = 500;
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            let (tx1, rx1) = oneshot::channel();
+            engine
+                .handle_command(EngineCommand::Previous {
+                    origin: crate::model::CommandOrigin::Local,
+                    respond_to: tx1,
+                })
+                .await;
+            assert!(rx1.await.unwrap().is_err());
+            assert_eq!(engine.play_order_pos, 1);
+            assert_eq!(engine.queue_index, 1);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(b.id));
+        }
+
+        // 5. EngineCommand::JumpToIndex rollback on sink prepare error
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone(), c.clone()];
+            engine.play_order = vec![0, 1, 2];
+            engine.play_order_pos = 0;
+            engine.queue_index = 0;
+            engine.current_track = Some(a.clone());
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            let (tx1, rx1) = oneshot::channel();
+            engine
+                .handle_command(EngineCommand::JumpToIndex {
+                    index: 2,
+                    origin: crate::model::CommandOrigin::Local,
+                    respond_to: tx1,
+                })
+                .await;
+            assert!(rx1.await.unwrap().is_err());
+            assert_eq!(engine.play_order_pos, 0);
+            assert_eq!(engine.queue_index, 0);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(a.id));
+        }
     }
 }

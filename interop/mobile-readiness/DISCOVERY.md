@@ -49,9 +49,11 @@ A fresh installation of Michi Micro Server is **automatically discoverable on a 
   3. For Home/AirCat operations, connection switches to `pinnedBaseUrl` verified with X.509 + SPKI pin (`tlsSpkiSha256`).
 - A fresh server with `tls_ready: false` IS discoverable and inspectable via `/api/v1/server/info`, `/api/v1/capabilities`, and `/api/v1/discovery/status`, while Home/AirCat routes remain fail-closed (`503 TLS_NOT_CONFIGURED` / `403 TLS_REQUIRED`) until HTTPS is configured.
 
-## 3. Orthogonal Ecosystem Peer States (R16-10)
+## 3. Orthogonal Ecosystem Peer States & ML-006 Client Presence (R1.7.1 / R1.7.2)
 
-Michi Micro Server tracks observed LAN peers across all roles (`michi-mobile`, `michi-music-player`, `michi-stream-*`, peer `michi-micro-server`) in `ecosystem_peers` with orthogonal booleans (`discovered`, `reachable`, `verified`, `home_member`, `authenticated`, `receiver_available`, `controller_available`) without polluting `ReceiverRegistry` (audio receivers remain strictly `audio_receiver` Stream nodes). Mobile is NEVER required to keep a background UDP listener open to be controlled or enrolled.
+Michi Micro Server tracks observed LAN peers across all roles (`michi-mobile`, `michi-music-player`, `michi-stream-*`, peer `michi-micro-server`) in `ecosystem_peers` (bounded to `MAX_ECOSYSTEM_PEERS = 1024`) with strictly orthogonal fields:
+- `discovered`, `endpoint_advertised` (whether the peer advertised an `host:port`), `reachable` (verified HTTP reachability — always `false` for `serverless_client` / unprobed UDP announces), `verified`, `home_member` (nullable when revocation/membership DB is degraded — fail-closed), `authenticated`, `revoked` (nullable when degraded), `receiver_available`, `controller_available`, `presence_generation`, `signed_timestamp_ms`.
+- **ML-006 Serverless Mobile Presence (`client_presence`)**: Mobile advertises foreground-only signed presence without binding an HTTP server (`endpoint_mode: "serverless_client"`, `endpoint_advertised: false`, `reachable: false`, `receiver_available: false`). Temporal ordering per `michi_id` is enforced deterministically via `michi_identity::evaluate_client_presence_order`: strictly higher `presence_generation` advances state; same generation requires strictly greater `timestamp_ms`; lower generation is rejected unless the previous generation expired or a legitimate restart/storage-wipe occurred (`timestamp_ms >= last_signed_ts + 15_000` with `new_gen == 1` or `15s` past last receipt). Nonce replay is rejected, and `ReceiverRegistry` is never polluted.
 
 ## 4. Android, Linux Firewall & Docker Deployment Caveats
 

@@ -1,4 +1,4 @@
-# Michi Micro Server — Installation, TLS, Lab & Upgrade Runbook (R1.7.1)
+# Michi Micro Server — Installation, TLS, Lab & Upgrade Runbook (R1.7.2)
 
 ---
 
@@ -6,31 +6,32 @@
 
 ### Recommended Topology: `network_mode: host` (NO `--privileged`)
 
-1. **ZimaOS Independent Test / Lab (Modality A — Recommended First Step)**: use [`deploy/zimaos/docker-compose.zimaos-r171-lab.yml`](../deploy/zimaos/docker-compose.zimaos-r171-lab.yml) with the exact imported R1.7.1 immutable image tag (`michi-micro-server:r1.7.1-<shortsha>`) and strictly isolated `/DATA/AppData/michi-r171-lab/{config,cache,music}` volumes (ports `19090` / `19443`). **NEVER mount production `/DATA/AppData/michi` or `/DATA/Media/Music` in the lab stack.**
-2. **Docker Compose (Linux)**: use [`docker-compose.yml`](../docker-compose.yml) (`network_mode: host`, persistent `/config`, `/cache`, `/music:ro`, healthcheck `/health/ready`).
-3. **ZimaOS App Store Package**: [`casaos/docker-compose.zimaos.yml`](../casaos/docker-compose.zimaos.yml) / `zimaos-store/Apps/MichiMicroServer/`.
-4. **Bridge Topology (Limited / No Multicast)**: [`docker-compose.bridge.yml`](../docker-compose.bridge.yml) requires explicit manual URL / QR onboarding (`MICHI_ADVERTISE_HOST=<lan_ip>`). `GET /api/v1/discovery/status` surfaces `bridge_isolation_detected: true` automatically.
+1. **ZimaOS Independent Test / Lab (Modality A — Recommended First Step)**: use [`deploy/zimaos/docker-compose.zimaos-r172-lab.yml`](../deploy/zimaos/docker-compose.zimaos-r172-lab.yml) with the exact imported R1.7.2 immutable image tag (`michi-micro-server:r1.7.2-<shortsha>`) and strictly isolated `/DATA/AppData/michi-r172-lab/{config,cache,music}` volumes (ports `19090` / `19443`). Run [`scripts/zimaos_preflight_r172.sh`](../scripts/zimaos_preflight_r172.sh) first. **NEVER mount production `/DATA/AppData/michi` or `/DATA/Media/Music` in the lab stack.**
+2. **Safe Upgrade & Rollback Runbook (Modality B)**: see [`docs/ZIMAOS_ROLLBACK.md`](ZIMAOS_ROLLBACK.md) — always stop the container cleanly before copying `/config`, tag the previous `PREV_IMAGE_ID` locally, and **NEVER run `docker compose down -v`**.
+3. **Docker Compose (Linux)**: use [`docker-compose.yml`](../docker-compose.yml) (`network_mode: host`, persistent `/config`, `/cache`, `/music:ro`, healthcheck `/health/ready`).
+4. **ZimaOS App Store Package**: [`casaos/docker-compose.zimaos.yml`](../casaos/docker-compose.zimaos.yml) / `zimaos-store/Apps/MichiMicroServer/`.
+5. **Bridge Topology (Limited / No Multicast)**: [`docker-compose.bridge.yml`](../docker-compose.bridge.yml) requires explicit manual URL / QR onboarding (`MICHI_ADVERTISE_HOST=<lan_ip>`). `GET /api/v1/discovery/status` surfaces `bridge_isolation_detected: true` automatically.
 
-> **GHCR Image Publication Honesty**: Do NOT assume `ghcr.io/pitydah/michi-micro-server:latest`, `1.0.0-rc.3`, or `1.0.0-rc.4` contain R1.7.1 until PR #26 is merged and a release digest is published with explicit user authorization. Until then, use the immutable clean-tree OCI tarball built from the verified R1.7.1 SHA (`scripts/build_r17_release_image.sh --export-tar`).
+> **GHCR Image Publication Honesty**: Do NOT assume `ghcr.io/pitydah/michi-micro-server:latest`, `1.0.0-rc.3`, or `1.0.0-rc.4` contain R1.7.2 until PR #26 is merged and a release digest is published with explicit user authorization. Until then, use the immutable clean-tree OCI tarball built from the verified R1.7.2 SHA (`scripts/build_r17_release_image.sh --series r1.7.2 --export-tar`).
 
 ---
 
-## 2. Building a Canonical Clean-Tree OCI Image (MS-010 / R171-06)
+## 2. Building a Canonical Clean-Tree OCI Image (R172-10)
 
-`scripts/build_r17_release_image.sh` enforces strict fail-closed provenance BEFORE running Docker build: clean Git checkout, zero untracked build-context files, initialized & clean submodules, exact submodule gitlink == HEAD parity, and `ML-006` contract presence. It materializes the build context via `git archive HEAD` so the compiled binary is provably bit-for-bit derived from the committed SHA.
+`scripts/build_r17_release_image.sh` enforces strict fail-closed provenance BEFORE running Docker build: clean Git checkout, zero untracked build-context files, recursive submodule verification (`git submodule status --recursive`), `Cargo.lock` presence, and `ML-006` contract presence. It materializes the build context via recursive `git archive HEAD` so the source input is provably derived from the committed SHA (`binary_reproducibility: "source_provenance_canonical_only"`), and emits both the `.tar` archive and a companion `.tar.sha256` file.
 
 ```fish
 # CachyOS (Fish shell)
 cd ~/michi-micro-server
-bash scripts/build_r17_release_image.sh --export-tar
-cat target/release-evidence/r171-image-manifest.json
+bash scripts/build_r17_release_image.sh --series r1.7.2 --export-tar
+cat target/release-evidence/r172-image-manifest.json
 ```
 
-> **Image ID vs RepoDigest**: `image_id` in `r171-image-manifest.json` is the local Docker image config SHA-256. `repo_digest` remains `null` until an authorized push to an OCI registry (GHCR). Experimental dirty-tree builds require `--allow-dirty-experimental` and are explicitly tagged `*-non-canonical-*` (`"canonical": false`).
+> **Image ID vs Published RepoDigest**: `image_id` in `r172-image-manifest.json` is the local Docker image config SHA-256. `published_repo_digest` remains `null` (`published_to_ghcr: false`) until an authorized push to an OCI registry (GHCR). Experimental dirty-tree builds require `--allow-dirty-experimental` and are explicitly tagged `*-non-canonical-*` (`"canonical": false`).
 
 ---
 
-## 3. Hardened Isolated Joint Laboratory for OpenCode / Mobile (R171-07)
+## 3. Hardened Isolated Joint Laboratory for OpenCode / Mobile (R172)
 
 Runs on ports `19090` (HTTP) and `19443` (HTTPS) with isolated volumes, synthetic WAV fixtures, a random generated admin password (`lab.env` mode `0600` — **zero hardcoded defaults**), and a Lab Private CA + OkHttp SPKI pin:
 
@@ -41,8 +42,8 @@ cd ~/michi-micro-server
 # 1. Provision isolated synthetic WAV library + Lab CA + CA-chained TLS + random password (0600)
 bash scripts/setup_interop_lab.sh
 
-# 2. Launch isolated lab container using the exact canonical R1.7.1 image
-set -lx MICHI_LAB_IMAGE (python3 -c "import json; print(json.load(open('target/release-evidence/r171-image-manifest.json'))['image_tag'])")
+# 2. Launch isolated lab container using the exact canonical R1.7.2 image
+set -lx MICHI_LAB_IMAGE (python3 -c "import json; print(json.load(open('target/release-evidence/r172-image-manifest.json'))['image_tag'])")
 docker compose --env-file deploy/lab/lab-data/lab.env -f deploy/lab/docker-compose.lab.yml up -d
 
 # 3. Verify automatic LAN discovery + Ed25519 endpoint PoP from OUTSIDE the container (ZERO IP input)
@@ -66,7 +67,7 @@ rm -rf deploy/lab/lab-data
 ## 4. First Installation User Journey (Stages A–E — R171-09)
 
 ### Stage A — Zero-Config Discovery (Before Enrollment & Before TLS)
-1. Import exact R1.7.1 tarball (`docker load -i michi-micro-server-r1.7.1-<sha>-amd64.tar`) and start Micro Server (`network_mode: host`).
+1. Import exact R1.7.2 tarball (`docker load -i michi-micro-server-r1.7.2-<shortsha>-amd64.tar`) and start Micro Server (`network_mode: host`).
 2. Confirm readiness: `curl -fsS http://127.0.0.1:<PORT>/health/ready` and `curl -fsS http://127.0.0.1:<PORT>/api/v1/discovery/status`.
 3. Confirm Whisker (`224.0.0.167:53318`) and mDNS (`_michi-link._tcp.local.`) are active.
 4. Open Michi Music Mobile on the same LAN → server appears automatically without typing an IP address (`ready: true, tls_ready: false`).
@@ -114,10 +115,10 @@ docker compose -f "${COMPOSE_FILE}" stop
 cp -a "${CONFIG_SRC}" "${BACKUP_DIR}"
 ls -la "${BACKUP_DIR}"   # Verify michi.db + identity.json + home root key exist!
 
-# 4. Import exact R1.7.1 tarball and verify loaded tag
-docker load -i /DATA/AppData/michi-r171-artifacts/michi-micro-server-r1.7.1-<shortsha>-amd64.tar
+# 4. Import exact R1.7.2 tarball and verify loaded tag
+docker load -i /DATA/AppData/michi-r172-artifacts/michi-micro-server-r1.7.2-<shortsha>-amd64.tar
 
-# 5. Update `image:` in "${COMPOSE_FILE}" to exact tag `michi-micro-server:r1.7.1-<shortsha>` and start
+# 5. Update `image:` in "${COMPOSE_FILE}" to exact tag `michi-micro-server:r1.7.2-<shortsha>` and start
 docker compose -f "${COMPOSE_FILE}" up -d
 curl -fsS http://127.0.0.1:9090/health/ready
 curl -fsS http://127.0.0.1:9090/api/v1/server/info   # Confirm michi_id & michi_home_id preserved!

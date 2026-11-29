@@ -1,6 +1,6 @@
-# Contract Index (R1.7 Frozen)
+# Contract Index (R1.7.2 Locked)
 
-All schemas and signed golden vectors below live in the pinned `vendor/michi-link` submodule (`29694930925a423d87912810759f4275da707e41`, CI run `46182646555` 6/6 PASS). **Do not duplicate or re-sign vectors** — consume directly from `vendor/michi-link`.
+All schemas and signed golden vectors below live in the pinned `vendor/michi-link` submodule (`c21692c8a47e6d141df8d3a26fed619a1cc531ff`, CI run `46214512743` 6/6 PASS). **Do not duplicate or re-sign vectors** — consume directly from `vendor/michi-link`.
 
 ## 1. Normative Contract Document & Rust Reference
 
@@ -22,6 +22,7 @@ All schemas and signed golden vectors below live in the pinned `vendor/michi-lin
 | Discovery Publisher Diagnostics (R1.6, zero secrets) | `discovery-diagnostics.schema.json` | `GET /api/v1/discovery/status` |
 | Whisker Fast Discovery Probe (R1.7 optional, anti-amp) | `discovery-probe.schema.json` | UDP `224.0.0.167:53318` |
 | Endpoint Identity Proof-of-Possession (R1.7 optional) | `identity-proof-request.schema.json`, `identity-proof-response.schema.json` | `POST /api/v1/identity/prove` |
+| Serverless Mobile / Client Presence (`ML-006`, R1.7.1/R1.7.2) | `client-presence.schema.json` | UDP `224.0.0.167:53318` (`type: "client_presence"`, max 2048 B) |
 | Home Identity | `michi-home.schema.json` | `GET /api/v1/home/info` |
 | Home Membership (`desktop` + `player` aligned) | `michi-membership.schema.json` | Enrollment status / Auth / Roster |
 | Home Device Roster (v1 complete, `ML-001`) | `home-device-roster.schema.json` | `GET /api/v1/home/roster` |
@@ -49,6 +50,7 @@ All schemas and signed golden vectors below live in the pinned `vendor/michi-lin
 - `tests/vectors/interop/r15-queue-playback-vectors.json` — R1.5 queue (`jump` by `queue_item_id`, `add-next`, `after_item_id`, preconditions), playback control parity (`resume`, `play`+`track_id`, `shuffle`, `repeat`, `mute`/`unmute`), repeat/shuffle canonical responses, desktop membership, and negative rejection vectors.
 - `tests/vectors/interop/r16-universal-discovery-vectors.json` — R1.6 valid/invalid mDNS TXT records (secret-key rejection, BLAKE3 binding), `server/info` with and without TLS, and `discovery/status` diagnostics vectors.
 - `tests/vectors/interop/r17-closure-vectors.json` — R1.7 deterministic signed Ed25519 golden vector for `POST /api/v1/identity/prove` (`michi-link-endpoint-proof-v1`) and valid/invalid Whisker fast-discovery probes.
+- `tests/vectors/interop/ml006-client-presence-vectors.json` — R1.7.1/R1.7.2 deterministic signed Ed25519 golden vectors for `ML-006` serverless Mobile presence (incl. Unicode/escapes, `endpoint_client`, canonicalization rules, and temporal ordering test cases).
 - `tests/vectors/aircat/aircat-golden-v1.json`, `aircat-golden-v1.manifest.json`, `aircat-golden-v1.receipt.json` — AirCat Strict v1 manifest SHA-256, signed grant, and receipt vectors.
 - `tests/vectors/generated/announce-micro.generated.json` — Canonical signed UDP multicast announce for Michi Micro Server.
 

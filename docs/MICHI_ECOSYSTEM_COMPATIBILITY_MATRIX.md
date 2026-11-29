@@ -1,12 +1,10 @@
-# Michi Ecosystem — Source-Verified Compatibility Matrix (R1.7)
+# Michi Ecosystem — Source-Verified Compatibility Matrix (R1.7.2)
 
-> Grounded in direct read-only audit of every repository on 2026-11-28:
-> - `pitydah/michi-link`: `main` @ `29694930925a423d87912810759f4275da707e41` (CI `46182646555` 6/6 PASS)
-> - `pitydah/michi-micro-server`: `refactor/killcritic-interop-r1` (PR #26)
-> - `pitydah/michi-music-mobile`: `master` @ `bebba958f1e6bcf979ced3804e31d2a9958af57d` (CI `46175477719` PASS, read-only)
-> - `pitydah/michi-music-player`: `main` @ `bbf08d2a0300e6db75cb9ff5ae708a18c072bc8d` (read-only)
-> - `pitydah/michi-music-stream`: `main` @ `c7b80f588369cb02179ebbc987944ff40eb9248b` (contract `1.0.0-alpha.5`, read-only)
-> - `pitydah/michi-big-server`: `main` @ `54fa3ed53197590109b9239ebcd6ce5084861f31` (`v0.1.0` early scaffold, read-only)
+> Grounded in direct audit on 2026-11-28 (frozen scope: `michi-micro-server`, `michi-link`, and read-only `michi-music-mobile`; Player, Stream, and Big Server are frozen out of R1.7.2 implementation scope):
+> - `pitydah/michi-link`: `main` @ `c21692c8a47e6d141df8d3a26fed619a1cc531ff` (CI `46214512743` **6/6 PASS** — `LINK_CONTRACT_LOCKED`)
+> - `pitydah/michi-micro-server`: `refactor/killcritic-interop-r1` (PR #26, open — R1.7.2 lockdown)
+> - `pitydah/michi-music-mobile`: `master` @ `f07e53e8e07d84e25cf63e962f837842ed6cd3c1` (LOTE 05 CI `46203961122` 9/9 PASS; LOTE 06 in progress by OpenCode, read-only)
+> - `pitydah/michi-music-player`, `pitydah/michi-music-stream`, `pitydah/michi-big-server`: excluded from R1.7.2 implementation scope (preserved read-only reference below).
 
 ---
 
@@ -26,8 +24,8 @@
 
 | Relationship | Supported Functions | Out of Scope | Min Contract | Verification Evidence | Status |
 |---|---|---|---|---|---|
-| **Mobile → Micro** | Zero-config discovery (Whisker + mDNS + `/server/info` + `/discovery/status` + optional `/identity/prove`), HTTPS/SPKI Home enrollment & mutual auth, Michi Control (atomic jump/add-next/preconditions/mute/reconcile), AirCat Strict v1 lossless download & Range resume | Mobile as library server; Home over HTTP; AirCat transcoding | Michi Link `v1` (`2969493`) | Server: `interop_r1_5..7` + 19-phase Reference Client + Docker Level C PASS. Mobile: JVM/Instrumented CI `46175477719` PASS. **Live Android ↔ Micro physical E2E not yet run.** | **`NETWORK_TESTED`** (Producer/RefClient) / **`NOT_RUN`** (`PHYSICAL_TESTED` Android+ZimaOS) |
-| **Micro → Mobile** | Passive observation of signed Mobile announces into `ecosystem_peers` with orthogonal states (`discovered`, `verified`, `home_member`, `authenticated`, `controller_available`), Home roster tracking | Treating Mobile as `audio_receiver`; requiring permanent HTTP listener on Android | Michi Link `v1` (`2969493`) | `interop_r1_6_discovery_cert_tests::test_r16_09_and_10` PASS | **`CONTRACT_TESTED`** |
+| **Mobile → Micro** | Zero-config discovery (Whisker + mDNS + `/server/info` + `/discovery/status` + optional `/identity/prove`), HTTPS/SPKI Home enrollment & mutual auth, Michi Control (atomic jump/add-next/preconditions/mute/reconcile + R1.7.2 full playback rollback), AirCat Strict v1 lossless download & Range resume, SSE/WS live revocation termination | Mobile as library server; Home over HTTP; AirCat transcoding | Michi Link `v1` (`c21692c8`) | Server: `interop_r1_5..7_2` + 19-phase RefClient + canonical R1.7.2 OCI Lab PASS. Mobile: LOTE 06 `LinkClient` TLS+SPKI+PoP against R1.7.1 canonical container PASS (`13_MIM06_LAB_RESULTS.md`). **Physical Android ↔ ZimaOS E2E not yet run.** | **`NETWORK_TESTED`** (Producer/RefClient + Mobile Lab TLS/PoP) / **`NOT_RUN`** (`PHYSICAL_TESTED` Android+ZimaOS) |
+| **Micro → Mobile** | Passive observation of signed ML-006 `client_presence` (`serverless_client`) with deterministic temporal/generation ordering (`evaluate_client_presence_order`), orthogonal `endpoint_advertised` vs `reachable`, fail-closed diagnostics on DB errors, bounded memory (`1024`), Home roster tracking | Treating Mobile as `audio_receiver`; requiring permanent HTTP listener on Android | Michi Link `v1` (`c21692c8`) | `interop_r1_7_1_closure_tests` + `interop_r1_7_2_lockdown_tests` (12 ML-006 ordering scenarios + orthogonality + fail-closed) PASS | **`CONTRACT_TESTED`** |
 | **Player → Micro** | Basic LAN discovery + `/api/v1/server/info`, `/status`, `/diagnostics`, `/receivers`, `/playback/state`, `/playback/control`, receiver pairing (`MicroServerClient`) | — | Michi Link `v1` (`2969493`) | Audited in `michi-music-player/src/michi_ecosystem/infrastructure/micro_server/client.py`. **Missing R1.5/R1.6/R1.7 atomic queue, Home HTTPS/SPKI enrollment, AirCat, and `/discovery/status`.** | **`BLOCKED_CONSUMER`** *(handoff in `15_R17_PLAYER_HANDOFF.md`)* |
 | **Micro → Player** | Observes signed `michi-music-player` announces in `ecosystem_peers` (`controller_available: true, receiver_available: false`); accepts `device_type: "desktop"` & `"player"` in Home enrollment & roster | Treating desktop player as `audio_receiver` | Michi Link `v1` (`2969493`) | `interop_r1_5_tests::test_r15_08_and_09` + `interop_r1_6::test_r16_09_and_10` PASS | **`CONTRACT_TESTED`** |
 | **Micro → Stream** | Whisker `v1-lite` signed discovery + `ScentStore` presence + `ReceiverRegistry` + Home Trust V2 mutual auth + revocation + receiver session create/heartbeat/Snapcast audio routing | Treating Stream as library host or full `v1` server | Receiver `v1-lite` (`1.0.0-alpha.5`) | `true_cross_repo_certification_test` (3/3 PASS against real `receiver_sim.py`) + `test_stream_contract_drift.py` (44/44 PASS) + `ci-snapserver-real` PASS. **Physical ESP32 E2E not run in R1.7.** | **`NETWORK_TESTED`** (Real Simulator) / **`NOT_RUN`** (`PHYSICAL_TESTED` ESP32) |

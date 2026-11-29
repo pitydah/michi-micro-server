@@ -1,9 +1,9 @@
 # Michi Mobile Readiness Package (`interop/mobile-readiness/`)
 
-**Version:** KILLCRITIC R1.5 — Server-First Hardening & Mobile Consumer Contract Closure  
-**Normative Authority:** `pitydah/michi-link` (`ea76ee0e3ffabf23c921db71454cd6294b7ae960`, pinned in `vendor/michi-link`, CI run `46084279830` PASS)  
+**Version:** KILLCRITIC R1.7.2 — Final Lockdown, Implementation Closure & ZimaOS Delivery (preserving R1–R1.7.1)  
+**Normative Authority:** `pitydah/michi-link` (`c21692c8a47e6d141df8d3a26fed619a1cc531ff`, pinned in `vendor/michi-link`, CI run `46214512743` 6/6 PASS)  
 **Server Target:** `pitydah/michi-micro-server` (`1.0.0-rc.4` / branch `refactor/killcritic-interop-r1`, PR #26)  
-**Consumer Target:** `pitydah/michi-music-mobile` (read-only baseline `64db675e9f64dfc0148d0ef9fa5fe6e394d2895e`, OpenCode sole implementer)
+**Consumer Target:** `pitydah/michi-music-mobile` (read-only audited LOTE 05 `f07e53e8e07d84e25cf63e962f837842ed6cd3c1`, CI `46203961122` 9/9 PASS; OpenCode sole implementer)
 
 This directory is the **self-contained technical handoff pack** for OpenCode / Android engineers implementing and closing real Michi Music Mobile interoperability against Michi Micro Server.
 
