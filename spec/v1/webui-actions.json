@@ -410,6 +410,48 @@
       "auth": "protected"
     },
     {
+      "id": "michilink.home_qr_generate",
+      "surface": "michilink",
+      "element": "button[onclick='generateHomeEnrollmentQr()']",
+      "frontend_handler": "generateHomeEnrollmentQr",
+      "authority": "server",
+      "endpoint": {
+        "method": "GET",
+        "path": "/api/v1/aircat/enrollment-qr"
+      },
+      "effect": "Fetches canonical michi.aircat.home.enrollment.v1 payload over HTTPS and renders local SVG QR",
+      "test": "WEBUI-ACT-ML-005",
+      "auth": "protected"
+    },
+    {
+      "id": "michilink.home_pending_refresh",
+      "surface": "michilink",
+      "element": "button[onclick='refreshHomeEnrollmentRequests()']",
+      "frontend_handler": "refreshHomeEnrollmentRequests",
+      "authority": "server",
+      "endpoint": {
+        "method": "GET",
+        "path": "/api/v1/home/enrollment/pending"
+      },
+      "effect": "Refreshes pending Michi Home enrollment requests without regenerating active QR",
+      "test": "WEBUI-ACT-ML-006",
+      "auth": "protected"
+    },
+    {
+      "id": "michilink.pin_sessions_refresh",
+      "surface": "michilink",
+      "element": "button[onclick='loadPairingSessions()']",
+      "frontend_handler": "loadPairingSessions",
+      "authority": "server",
+      "endpoint": {
+        "method": "GET",
+        "path": "/api/v1/pair/sessions"
+      },
+      "effect": "Lists active SERVER_CODE pairing sessions and 6-digit PINs over authenticated HTTPS only",
+      "test": "WEBUI-ACT-ML-007",
+      "auth": "protected"
+    },
+    {
       "id": "receivers.discover",
       "surface": "settings.receivers",
       "element": "button[onclick='discoverDevices()']",

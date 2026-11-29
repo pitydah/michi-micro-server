@@ -108,6 +108,8 @@ pub struct AppState {
     pub pairing_display: Arc<RwLock<Option<String>>>,
     /// Testability observer mapping session_id -> PIN for safe concurrent pairing.
     pub pairing_sessions_display: Arc<RwLock<HashMap<String, String>>>,
+    /// Bounded, lifecycle-aware administrative pairing display store (R1.7.3).
+    pub pairing_session_store: Arc<RwLock<routes::v1::pair::PairingSessionDisplayStore>>,
     /// Real autonomous playback engine handle.
     pub playback_engine: michi_playback::PlaybackEngineHandle,
     /// Playback projection coordinator for authorative single-writer persistence.
@@ -1577,6 +1579,9 @@ impl AppState {
         let pairing_registry = Arc::new(michi_identity::PairingRegistry::new());
         let pairing_display = Arc::new(RwLock::new(None));
         let pairing_sessions_display = Arc::new(RwLock::new(HashMap::new()));
+        let pairing_session_store = Arc::new(RwLock::new(
+            routes::v1::pair::PairingSessionDisplayStore::new(),
+        ));
 
         let cred_key_path = config.config_path.join("receiver_credentials.key");
         let receiver_credential_store = Arc::new(
@@ -1785,6 +1790,7 @@ impl AppState {
             pairing_registry,
             pairing_display,
             pairing_sessions_display,
+            pairing_session_store,
             playback_engine,
             playback_projection: playback_projector,
             playback_projection_health,
@@ -2642,6 +2648,14 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
 fn v1_link_routes() -> Router<AppState> {
     let api_v1 = Router::new()
         .route(
+            "/api/v1/pair/sessions",
+            get(routes::v1::pair::list_pairing_sessions_handler),
+        )
+        .route(
+            "/api/v1/pair/sessions/:session_id/cancel",
+            post(routes::v1::pair::cancel_pairing_session_handler),
+        )
+        .route(
             "/api/v1/pair/qr",
             post(routes::v1::pair::qr_generate_handler),
         )
@@ -2709,6 +2723,11 @@ fn v1_link_routes() -> Router<AppState> {
         .route(
             "/api/v1/aircat/enrollment-qr",
             get(routes::v1::aircat::aircat_enrollment_qr_handler),
+        )
+        .route(
+            "/api/v1/aircat/enrollment-qr/svg",
+            post(routes::v1::aircat::aircat_enrollment_qr_svg_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
         )
         .route(
             "/api/v1/aircat/status",
@@ -3364,6 +3383,11 @@ fn v1_public_routes() -> Router<AppState> {
             get(routes::v1::pair::qr_svg_handler),
         )
         .route(
+            "/api/v1/pair/start",
+            post(routes::v1::pair::link_pair_start)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
             "/api/v1/pair/confirm",
             post(routes::v1::pair::link_pair_confirm),
         )
@@ -3375,10 +3399,6 @@ fn v1_public_routes() -> Router<AppState> {
 
 fn v1_link_routes_with_auth(state: AppState) -> Router<AppState> {
     v1_link_routes()
-        .route(
-            "/api/v1/pair/start",
-            post(routes::v1::pair::link_pair_start),
-        )
         .route("/api/v1/events", get(routes::v1::events::events_handler))
         .route(
             "/api/v1/events/sse",

@@ -28,7 +28,7 @@ RUST_VERSION="1.96.0"
 EXPORT_TAR=0
 EXPECTED_SHA=""
 ALLOW_DIRTY=0
-RELEASE_SERIES="r1.7.2"
+RELEASE_SERIES="r1.7.3"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -234,7 +234,7 @@ python3 - "${MANIFEST_PATH}" \
   "${TAR_SHA256}" \
   "${TAR_SHA256_FILE}" \
   "${DIRTY_REASONS[@]}" <<'PY'
-import json, sys
+import json, os, sys, tarfile
 
 (
     manifest_path, release_series, is_canonical_s, image_tag, image_id,
@@ -244,8 +244,32 @@ import json, sys
     *dirty_reasons
 ) = sys.argv[1:]
 
+oci_manifest_digest = None
+oci_config_digest = None
+tar_size_bytes = None
+if tar_path and os.path.isfile(tar_path):
+    tar_size_bytes = os.path.getsize(tar_path)
+    try:
+        with tarfile.open(tar_path, "r") as tf:
+            names = set(tf.getnames())
+            if "index.json" in names:
+                idx = json.load(tf.extractfile("index.json"))
+                manifests = idx.get("manifests") or []
+                if manifests:
+                    oci_manifest_digest = manifests[0].get("digest")
+            if "manifest.json" in names:
+                dm = json.load(tf.extractfile("manifest.json"))
+                if isinstance(dm, list) and dm:
+                    cfg_name = dm[0].get("Config", "")
+                    if cfg_name.startswith("blobs/sha256/"):
+                        oci_config_digest = "sha256:" + cfg_name.split("/")[-1]
+                    elif cfg_name.endswith(".json") and len(cfg_name) == 69:
+                        oci_config_digest = "sha256:" + cfg_name[:-5]
+    except Exception:
+        pass
+
 manifest = {
-    "schema": "michi.release.image_manifest.v3",
+    "schema": "michi.release.image_manifest.v4",
     "release_series": release_series,
     "canonical": is_canonical_s == "true",
     "binary_reproducibility": "source_provenance_canonical_only",
@@ -253,9 +277,11 @@ manifest = {
     "dirty_reasons": dirty_reasons,
     "image_tag": image_tag,
     "image_id": image_id,
+    "oci_manifest_or_index_digest": oci_manifest_digest or image_id,
+    "oci_config_digest": oci_config_digest,
     "published_repo_digest": None,
     "published_to_ghcr": False,
-    "note_digest_distinction": "image_id is the local Docker image ID; published_repo_digest stays null until explicitly authorized and pushed to GHCR.",
+    "note_digest_distinction": "image_id / oci_manifest_or_index_digest identify the local OCI image index/manifest; oci_config_digest identifies the OCI image config blob; published_repo_digest stays null until explicitly authorized and pushed to GHCR.",
     "architecture": image_arch,
     "size_bytes": int(image_size_s),
     "base_builder_image": base_builder,
@@ -267,6 +293,7 @@ manifest = {
     "package_version": pkg_version,
     "built_at_utc": build_date,
     "oci_tarball": tar_path or None,
+    "oci_tarball_size_bytes": tar_size_bytes,
     "oci_tarball_sha256": tar_sha256 or None,
     "oci_tarball_sha256_file": tar_sha256_file or None,
 }

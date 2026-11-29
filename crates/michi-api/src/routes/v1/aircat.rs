@@ -65,6 +65,13 @@ impl FromRequestParts<AppState> for AirCatTransportInfo {
     }
 }
 
+pub(crate) async fn enforce_admin_https_transport(
+    state: &AppState,
+    transport: &AirCatTransportInfo,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    enforce_aircat_tls_transport(state, transport).await
+}
+
 async fn enforce_aircat_tls_transport(
     state: &AppState,
     transport: &AirCatTransportInfo,
@@ -608,7 +615,7 @@ pub async fn resolve_authenticated_caller(
 }
 
 /// Resolves WebUI (`michi_web_session` cookie) or Bearer callers for WebUI/admin AirCat panels.
-async fn resolve_webui_or_bearer_caller(
+pub(crate) async fn resolve_webui_or_bearer_caller(
     state: &AppState,
     headers: &HeaderMap,
     require_admin_user: bool,
@@ -1440,6 +1447,148 @@ pub async fn aircat_enrollment_qr_handler(
             expires_at_millis: now_ms + 600_000,
         }),
     ))
+}
+
+/// Renders a standards-compliant, high-contrast black-on-white QR code SVG locally
+/// using the workspace `qrcode` crate (zero third-party services or CDNs, 4-module
+/// quiet zone, crisp `<rect>` modules for maximum camera scannability on Android).
+pub fn render_qr_svg_high_contrast(
+    payload: &str,
+    title: &str,
+    ec_level: qrcode::EcLevel,
+) -> Result<String, &'static str> {
+    let code = qrcode::QrCode::with_error_correction_level(payload.as_bytes(), ec_level)
+        .map_err(|_| "QR code generation failed")?;
+    let modules = code.to_colors();
+    let size = code.width();
+    let quiet = 4usize;
+    let total_units = size + quiet * 2;
+    let pixel_size = 440u32;
+
+    let escaped_title = title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+
+    let mut svg = String::with_capacity(size * size * 16 + 512);
+    svg.push_str(&format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" role="img" width="{pixel_size}" height="{pixel_size}" viewBox="0 0 {total_units} {total_units}" shape-rendering="crispEdges"><title>{escaped_title}</title><rect width="{total_units}" height="{total_units}" fill="#ffffff"/>"##,
+    ));
+    svg.push_str(r##"<path fill="#000000" d=""##);
+    for y in 0..size {
+        for x in 0..size {
+            if modules[y * size + x] == qrcode::types::Color::Dark {
+                let gx = x + quiet;
+                let gy = y + quiet;
+                use std::fmt::Write;
+                let _ = write!(svg, "M{gx},{gy}h1v1h-1z");
+            }
+        }
+    }
+    svg.push_str(r#""/></svg>"#);
+    Ok(svg)
+}
+
+/// POST /api/v1/aircat/enrollment-qr/svg (R1.7.3)
+///
+/// Renders a locally generated, high-contrast SVG QR code for a canonical
+/// `AirCatTrustedEnrollmentQr` (`michi.aircat.home.enrollment.v1`) payload obtained from
+/// `GET /api/v1/aircat/enrollment-qr`.
+///
+/// Fails closed unless:
+/// - Transport is verified HTTPS (503 if TLS not configured, 403 over cleartext HTTP)
+/// - Caller is an authenticated administrator
+/// - Every identity, authority, URL, SPKI pin, nonce, and validity field matches THIS
+///   server's live Home/TLS configuration (cannot be abused as an arbitrary QR oracle).
+pub async fn aircat_enrollment_qr_svg_handler(
+    State(state): State<AppState>,
+    transport: AirCatTransportInfo,
+    headers: HeaderMap,
+    Json(qr): Json<AirCatTrustedEnrollmentQr>,
+) -> Result<axum::response::Response, (StatusCode, Json<serde_json::Value>)> {
+    enforce_aircat_tls_transport(&state, &transport).await?;
+    let _authenticated_admin = resolve_webui_or_bearer_caller(&state, &headers, true).await?;
+
+    if !state.is_aircat_tls_ready().await {
+        return Err(aircat_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "TLS_NOT_CONFIGURED",
+            "HTTPS/TLS listener with SPKI pinning is not active for AirCat enrollment",
+        ));
+    }
+
+    let tls_info = state.aircat_tls.read().await.clone().ok_or_else(|| {
+        aircat_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "TLS_NOT_CONFIGURED",
+            "HTTPS/TLS certificate and SPKI pin are not configured for AirCat enrollment",
+        )
+    })?;
+
+    let expected_home_id = state.home_root_authority.home_id();
+    let expected_root_pk = state.home_root_authority.public_key_base64url();
+    let expected_source_id = state.identity.michi_id().to_base64url();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let nonce_ok = decode_base64url_strict(&qr.nonce_base64_url)
+        .map(|b| (16..=64).contains(&b.len()) && URL_SAFE_NO_PAD.encode(&b) == qr.nonce_base64_url)
+        .unwrap_or(false);
+    let window_ok = qr.issued_at_millis > 0
+        && qr.expires_at_millis > qr.issued_at_millis
+        && (qr.expires_at_millis - qr.issued_at_millis) <= 600_000
+        && qr.issued_at_millis <= now_ms + 60_000
+        && now_ms < qr.expires_at_millis;
+
+    if qr.qr_type != "michi.aircat.home.enrollment.v1"
+        || qr.home_id != expected_home_id
+        || qr.authority_michi_id != expected_home_id
+        || qr.authority_public_key_base64_url != expected_root_pk
+        || qr.source_michi_id != expected_source_id
+        || qr.pinned_base_url != tls_info.pinned_base_url
+        || qr.tls_spki_sha256 != tls_info.tls_spki_sha256
+        || !nonce_ok
+        || !window_ok
+    {
+        return Err(aircat_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_ENROLLMENT_QR_PAYLOAD",
+            "Enrollment QR payload does not match this server's active Home authority, TLS pin, or validity window",
+        ));
+    }
+
+    let canonical_json = serde_json::to_string(&qr).map_err(|_| {
+        aircat_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "QR_SERIALIZATION_ERROR",
+            "failed to serialize enrollment QR payload",
+        )
+    })?;
+
+    let svg = render_qr_svg_high_contrast(
+        &canonical_json,
+        "Michi Home Administrative Enrollment QR",
+        qrcode::EcLevel::L,
+    )
+    .map_err(|msg| aircat_error(StatusCode::INTERNAL_SERVER_ERROR, "QR_RENDER_ERROR", msg))?;
+
+    let mut resp_headers = aircat_json_headers();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+    );
+    resp_headers.insert(header::PRAGMA, header::HeaderValue::from_static("no-cache"));
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    resp_headers.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        header::HeaderValue::from_static("same-origin"),
+    );
+
+    use axum::response::IntoResponse;
+    Ok((resp_headers, svg).into_response())
 }
 
 /// POST /api/v1/auth/challenge

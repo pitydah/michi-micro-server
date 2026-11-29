@@ -213,12 +213,104 @@
 
         <!-- Michi Link -->
         <section class="section-page hidden" id="page-michilink">
-            <div class="hero"><h2>Michi Link <span class="badge beta">v1</span></h2><p>Native integration contract</p></div>
+            <div class="hero"><h2>Michi Link <span class="badge beta">v1</span></h2><p>Vinculación segura Michi Home, sesiones PIN (SERVER_CODE) y diagnóstico LAN</p></div>
+
+            <!-- Primary Panel: Michi Home — Vincular dispositivo (R1.7.3 S3 / S5 / S6) -->
+            <div class="panel" id="home-pairing-panel">
+                <div class="panel-header">Michi Home — Vincular dispositivo <span class="badge stable">Recomendado</span></div>
+                <p style="color:var(--text-3);font-size:.8rem;margin-bottom:12px">
+                    Autoriza dispositivos Michi Music Mobile mediante <strong>QR administrativo Home</strong> (<code>michi.aircat.home.enrollment.v1</code>) sobre HTTPS con huella criptográfica TLS SPKI. El descubrimiento LAN por sí solo nunca autoriza acceso.
+                </p>
+                <div id="home-pairing-diagnostic" class="pairing-banner hidden" role="status" aria-live="polite"></div>
+
+                <div class="pairing-actions">
+                    <button type="button" class="btn btn-primary" id="btn-home-qr-generate" onclick="generateHomeEnrollmentQr()">Generar QR Home</button>
+                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-regenerate">Regenerar QR Home</button>
+                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-close">Cerrar QR</button>
+                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-copy">Copiar JSON Home</button>
+                    <span id="home-qr-copy-status" class="copy-status-bubble" role="status" aria-live="polite"></span>
+                </div>
+
+                <div id="home-qr-container" class="home-qr-layout hidden">
+                    <div class="home-qr-frame">
+                        <div class="home-qr-canvas" id="home-qr-svg-wrap">
+                            <img id="home-qr-img" src="" alt="Código QR administrativo Michi Home">
+                        </div>
+                        <div class="qr-countdown" id="home-qr-countdown" role="status" aria-live="off">--</div>
+                    </div>
+                    <div class="home-qr-meta">
+                        <div class="panel-row">
+                            <span class="panel-label">Protocolo QR</span>
+                            <span class="panel-mono" id="home-qr-type">michi.aircat.home.enrollment.v1</span>
+                        </div>
+                        <div class="panel-row">
+                            <span class="panel-label">Identidad Home (homeId)</span>
+                            <span class="panel-mono" id="home-qr-home-id">--</span>
+                        </div>
+                        <div class="panel-row">
+                            <span class="panel-label">Identidad del Servidor</span>
+                            <span class="panel-mono" id="home-qr-source-id">--</span>
+                        </div>
+                        <div class="panel-row">
+                            <span class="panel-label">Endpoint HTTPS fijado</span>
+                            <span class="panel-mono" id="home-qr-pinned-url">--</span>
+                        </div>
+                        <div class="panel-row">
+                            <span class="panel-label">Huella TLS SPKI (NO es PIN numérico)</span>
+                            <span class="panel-mono" id="home-qr-spki">--</span>
+                        </div>
+                        <p style="color:var(--text-3);font-size:.75rem;margin-top:4px">
+                            Escanea este QR en <strong>Michi Music Mobile → Dispositivos → Vincular Home</strong>. Después aprueba la solicitud abajo para emitir la membresía criptográfica.
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Step 2: Pending Home Enrollment Requests (Explicit Approval) -->
+                <div class="pairing-subpanel" id="home-pending-enrollments-section">
+                    <div class="pairing-subpanel-header">
+                        <h3>Solicitudes Home pendientes (Aprobación explícita)</h3>
+                        <button type="button" class="btn btn-sm btn-ghost" id="btn-home-pending-refresh" onclick="refreshHomeEnrollmentRequests()">Actualizar solicitudes</button>
+                    </div>
+                    <div id="home-enrollment-feedback" class="pairing-banner hidden" role="status" aria-live="polite"></div>
+                    <div id="home-pending-enrollments-list">
+                        <p style="color:var(--text-dim);font-size:.78rem">Pulsa «Actualizar solicitudes» para revisar solicitudes pendientes sobre HTTPS.</p>
+                    </div>
+                </div>
+
+                <!-- Step 3: Home Roster (Authorized / Authenticated / Revoked) -->
+                <div class="pairing-subpanel" id="michilink-home-roster-section">
+                    <div class="pairing-subpanel-header">
+                        <h3>Dispositivos Michi Home (Autorizados, Autenticados y Revocados)</h3>
+                        <button type="button" class="btn btn-sm btn-ghost" id="btn-michilink-roster-refresh" onclick="refreshHomeRoster()">Actualizar dispositivos Home</button>
+                    </div>
+                    <p style="color:var(--text-3);font-size:.75rem;margin-bottom:8px">
+                        Estados separados: <strong>Descubierto</strong> (provisional en LAN, sin acceso) · <strong>Pendiente</strong> (esperando aprobación) · <strong>Autorizado</strong> (miembro Home) · <strong>Autenticado</strong> (sesión mutua activa) · <strong>Revocado</strong> (bloqueado).
+                    </p>
+                    <div id="michilink-home-roster-list">
+                        <p style="color:var(--text-dim);font-size:.78rem">Inicia sesión como administrador para ver miembros Home.</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Secondary Panel: SERVER_CODE Numeric PIN Administration (HTTPS Admin Only — R1.7.3 S2) -->
+            <div class="panel" id="pin-pairing-panel">
+                <div class="panel-header">Pairing por PIN Numérico (SERVER_CODE) <span class="badge beta">Solo HTTPS Admin</span></div>
+                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">
+                    El <strong>PIN numérico de 6 dígitos</strong> se genera cuando un cliente inicia <code>POST /api/v1/pair/start</code> y nunca viaja en la respuesta al cliente ni en logs. Es un código temporal de un solo uso distinto de la huella criptográfica TLS SPKI.
+                </p>
+                <div class="pairing-actions">
+                    <button type="button" class="btn btn-primary" id="btn-pin-sessions-refresh" onclick="loadPairingSessions()">Actualizar sesiones PIN</button>
+                </div>
+                <div id="pin-sessions-list" role="status" aria-live="polite">
+                    <p style="color:var(--text-dim);font-size:.78rem">Pulsa «Actualizar sesiones PIN» desde una sesión administrativa HTTPS para ver solicitudes activas.</p>
+                </div>
+            </div>
+
             <div class="panel">
                 <div class="panel-header">Connection</div>
                 <div class="panel-row">
                     <span class="panel-label">Server URL</span>
-                    <div class="copy-field" style="flex:1;max-width:360px"><input id="server-url-input" value="" placeholder="Deriving server URL..." readonly><button class="btn btn-sm btn-ghost" onclick="copyServerUrl()">Copy</button></div>
+                    <div class="copy-field" style="flex:1;max-width:360px"><input id="server-url-input" value="" placeholder="Deriving server URL..." readonly><button type="button" class="btn btn-sm btn-ghost" onclick="copyServerUrl()">Copy</button></div>
                 </div>
                 <div class="panel-row">
                     <span class="panel-label">Server ID</span>
@@ -233,41 +325,49 @@
                 <div class="panel-header">Features</div>
                 <div class="feature-grid" id="features-grid"></div>
             </div>
+
+            <!-- Legacy QR Pairing (Explicitly Demarcated — R1.7.3 S4) -->
             <div class="panel" id="qr-pairing-panel">
-                <div class="panel-header">QR Pairing</div>
-                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Scan this code with the Michi Mobile App to connect instantly.</p>
+                <div class="panel-header legacy-panel-header">
+                    <span>QR Legacy (Compatibilidad antigua)</span>
+                    <span class="badge disabled">LEGACY · NO HOME / NO AIRCAT</span>
+                </div>
+                <div class="pairing-banner pairing-banner--warn" style="margin-bottom:12px">
+                    Este QR utiliza el formato antiguo <code>/api/v1/pair/qr</code> (<code>{"michi":"v1","url":...,"code":...}</code>). <strong>No es compatible con el escáner Home de Michi Music Mobile</strong> ni concede membresía Michi Home ni acceso AirCat. Para vincular Mobile utiliza el panel superior <strong>Michi Home — Vincular dispositivo</strong>.
+                </div>
                 <div id="qr-code-container" class="qr-container hidden">
                     <div class="qr-svg" id="qr-svg"></div>
                     <div class="qr-countdown" id="qr-countdown"></div>
                     <div class="qr-connected hidden" id="qr-connected">
                         <span style="font-size:1.5rem">✓</span>
-                        <span>Connected</span>
+                        <span>Connected (Legacy)</span>
                     </div>
                 </div>
                 <div id="qr-empty" class="qr-empty">
                     <div class="station-cat" aria-hidden="true"></div>
-                    <button class="btn btn-primary" onclick="generateQR()">Generate QR Code</button>
+                    <button type="button" class="btn btn-ghost" onclick="generateQR()">Generate Legacy QR Code</button>
                 </div>
             </div>
+
             <div class="panel" id="aircat-producer-panel">
-                <div class="panel-header">AirCat Original Transfer &amp; TLS</div>
-                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Original bit-perfect transfer readiness, TLS SPKI pin, and session observability.</p>
-                <button class="btn btn-primary" onclick="loadAirCatStatus()">Inspect AirCat &amp; TLS Pin</button>
+                <div class="panel-header">AirCat Original Transfer &amp; TLS Diagnostics</div>
+                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Original bit-perfect transfer readiness, TLS SPKI cryptographic fingerprint, X.509 profile, and transfer counters.</p>
+                <button type="button" class="btn btn-primary" onclick="loadAirCatStatus()">Inspect AirCat &amp; TLS Pin</button>
                 <div id="aircat-status-panel" class="panel-result" style="margin-top:10px"><p style="color:var(--text-dim);font-size:.78rem">Click to inspect TLS SPKI status and transfer counters.</p></div>
             </div>
             <div class="panel" id="discovery-readiness-panel">
                 <div class="panel-header">Zero-Config Discovery &amp; LAN Diagnostics</div>
                 <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Whisker UDP multicast (224.0.0.167:53318), mDNS (_michi-link._tcp.local.), selected LAN interfaces, and container isolation diagnostics.</p>
-                <button class="btn btn-primary" onclick="loadDiscoveryDiagnostics()">Inspect Discovery Status</button>
+                <button type="button" class="btn btn-primary" onclick="loadDiscoveryDiagnostics()">Inspect Discovery Status</button>
                 <div id="discovery-status-panel" class="panel-result" style="margin-top:10px"><p style="color:var(--text-dim);font-size:.78rem">Click to verify LAN discoverability for Michi Music Mobile.</p></div>
             </div>
             <div class="panel">
-                <button class="btn btn-primary" onclick="testMichiLink()">Run Michi Link Self-Test</button>
+                <button type="button" class="btn btn-primary" onclick="testMichiLink()">Run Michi Link Self-Test</button>
                 <div id="michilink-self-test-results" class="panel-result" style="margin-top:10px"></div>
             </div>
             <div class="panel">
-                <div class="panel-header">Ecosystem</div>
-                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Connected devices in your Michi ecosystem.</p>
+                <div class="panel-header">Legacy Paired Devices (SERVER_CODE)</div>
+                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Devices paired through legacy SERVER_CODE or claim tokens (separate from Michi Home roster above).</p>
                 <div id="ecosystem-devices"><p style="color:var(--text-dim);font-size:.78rem">Loading...</p></div>
             </div>
         </section>
