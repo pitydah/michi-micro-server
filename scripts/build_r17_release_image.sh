@@ -28,7 +28,7 @@ RUST_VERSION="1.96.0"
 EXPORT_TAR=0
 EXPECTED_SHA=""
 ALLOW_DIRTY=0
-RELEASE_SERIES="r1.7.3"
+RELEASE_SERIES="r1.7.3.1"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

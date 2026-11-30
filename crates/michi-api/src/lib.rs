@@ -145,6 +145,9 @@ pub struct AppState {
     pub server_membership: michi_identity::DeviceMembershipDto,
     /// On-demand, bounded original-file snapshot and anti-replay state.
     pub aircat_security: Arc<aircat_producer_security::AirCatProducerSecurityState>,
+    /// Bounded server-issued Home enrollment QR nonces (`nonce_base64_url -> expires_at_millis`)
+    /// so `POST /api/v1/aircat/enrollment-qr/svg` enforces nonce provenance, not only syntax (S731-07).
+    pub issued_enrollment_qr_nonces: Arc<std::sync::Mutex<HashMap<String, i64>>>,
     /// Real HTTPS/TLS configuration and RFC 7469 SPKI SHA-256 pin when TLS is active.
     pub aircat_tls: Arc<RwLock<Option<AirCatTlsInfo>>>,
     /// True ONLY once the real tokio-rustls HTTPS listener is bound and serving.
@@ -1808,6 +1811,7 @@ impl AppState {
             home_root_authority,
             server_membership,
             aircat_security: Arc::new(aircat_producer_security::AirCatProducerSecurityState::new()),
+            issued_enrollment_qr_nonces: Arc::new(std::sync::Mutex::new(HashMap::new())),
             aircat_tls,
             aircat_tls_listener_ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             queue_coordinator: Arc::new(playback_queue::ActiveQueueCoordinator::new()),
@@ -3389,7 +3393,8 @@ fn v1_public_routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/pair/confirm",
-            post(routes::v1::pair::link_pair_confirm),
+            post(routes::v1::pair::link_pair_confirm)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
         )
         .route(
             "/api/v1/token/refresh",

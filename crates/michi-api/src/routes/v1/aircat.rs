@@ -44,6 +44,9 @@ const AIRCAT_CHUNK_BYTES: usize = 64 * 1024;
 const DB_REVOCATION_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_PENDING_HOME_ENROLLMENTS: i64 = 128;
 const ENROLLMENT_CLAIM_TTL_MS: i64 = 600_000;
+/// Maximum number of active (unexpired) Home enrollment QR nonces tracked in RAM for
+/// `POST /api/v1/aircat/enrollment-qr/svg` provenance validation (S731-07).
+pub const MAX_ISSUED_ENROLLMENT_QR_NONCES: usize = 128;
 static AIRCAT_HASH_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 #[derive(Debug, Clone, Copy)]
@@ -454,7 +457,10 @@ async fn resolve_caller_with_token(
         } else {
             format!("user:{user_id}")
         }
-    } else if let Some(device_uuid) = device_uuid_opt {
+    } else if device_uuid_opt.is_some() {
+        // S731-04 / S731-T15 / S731-T16: Legacy `SERVER_CODE` / legacy QR `TokenType::Device`
+        // credentials MUST NEVER grant access to AirCat or Home endpoints without completing
+        // cryptographic Michi Home enrollment.
         if require_admin_user {
             return Err(aircat_error(
                 StatusCode::UNAUTHORIZED,
@@ -462,47 +468,11 @@ async fn resolve_caller_with_token(
                 "administrator session required",
             ));
         }
-        let dev = michi_db::get_link_device(&state.db, &device_uuid)
-            .await
-            .map_err(|e| {
-                tracing::warn!("aircat auth device lookup failed: {e}");
-                aircat_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DB_ERROR",
-                    "database error resolving authenticated device",
-                )
-            })?
-            .ok_or_else(|| {
-                aircat_error(
-                    StatusCode::FORBIDDEN,
-                    "UNTRUSTED_MEMBER",
-                    "authenticated device token has no registered link device",
-                )
-            })?;
-        if dev.revoked {
-            return Err(aircat_error(
-                StatusCode::FORBIDDEN,
-                "DEVICE_REVOKED",
-                "device is revoked",
-            ));
-        }
-        if let Some(claimed) = claimed_destination {
-            if dev.device_id.to_string() == claimed
-                || (!dev.alias.is_empty() && dev.alias == claimed)
-            {
-                claimed.to_string()
-            } else {
-                return Err(aircat_error(
-                    StatusCode::FORBIDDEN,
-                    "WRONG_AUDIENCE",
-                    "destinationMichiId does not match authenticated device identity",
-                ));
-            }
-        } else if !dev.alias.is_empty() {
-            dev.alias
-        } else {
-            dev.device_id.to_string()
-        }
+        return Err(aircat_error(
+            StatusCode::FORBIDDEN,
+            "HOME_SESSION_REQUIRED",
+            "legacy SERVER_CODE or legacy QR device tokens cannot access AirCat or Home endpoints; complete Michi Home enrollment",
+        ));
     } else {
         return Err(aircat_error(
             StatusCode::UNAUTHORIZED,
@@ -1431,6 +1401,25 @@ pub async fn aircat_enrollment_qr_handler(
     use rand::RngCore;
     rand::rngs::OsRng.fill_bytes(&mut random_nonce);
     let nonce_base64_url = URL_SAFE_NO_PAD.encode(random_nonce);
+    let expires_at_millis = now_ms + 600_000;
+
+    // Record server-issued nonce provenance in bounded RAM store so `/enrollment-qr/svg`
+    // only renders payloads genuinely issued by THIS server within their validity window (S731-07).
+    {
+        let mut issued = state
+            .issued_enrollment_qr_nonces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        issued.retain(|_, exp| *exp > now_ms);
+        if issued.len() >= MAX_ISSUED_ENROLLMENT_QR_NONCES {
+            return Err(aircat_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                "Too many active Home enrollment QR payloads; wait for previous QR codes to expire",
+            ));
+        }
+        issued.insert(nonce_base64_url.clone(), expires_at_millis);
+    }
 
     Ok((
         aircat_json_headers(),
@@ -1444,7 +1433,7 @@ pub async fn aircat_enrollment_qr_handler(
             tls_spki_sha256: tls_info.tls_spki_sha256,
             nonce_base64_url,
             issued_at_millis: now_ms,
-            expires_at_millis: now_ms + 600_000,
+            expires_at_millis,
         }),
     ))
 }
@@ -1534,6 +1523,17 @@ pub async fn aircat_enrollment_qr_svg_handler(
     let nonce_ok = decode_base64url_strict(&qr.nonce_base64_url)
         .map(|b| (16..=64).contains(&b.len()) && URL_SAFE_NO_PAD.encode(&b) == qr.nonce_base64_url)
         .unwrap_or(false);
+    let nonce_provenance_ok = {
+        let mut issued = state
+            .issued_enrollment_qr_nonces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        issued.retain(|_, exp| *exp > now_ms);
+        issued
+            .get(&qr.nonce_base64_url)
+            .map(|recorded_exp| *recorded_exp == qr.expires_at_millis && now_ms < *recorded_exp)
+            .unwrap_or(false)
+    };
     let window_ok = qr.issued_at_millis > 0
         && qr.expires_at_millis > qr.issued_at_millis
         && (qr.expires_at_millis - qr.issued_at_millis) <= 600_000
@@ -1548,12 +1548,13 @@ pub async fn aircat_enrollment_qr_svg_handler(
         || qr.pinned_base_url != tls_info.pinned_base_url
         || qr.tls_spki_sha256 != tls_info.tls_spki_sha256
         || !nonce_ok
+        || !nonce_provenance_ok
         || !window_ok
     {
         return Err(aircat_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "INVALID_ENROLLMENT_QR_PAYLOAD",
-            "Enrollment QR payload does not match this server's active Home authority, TLS pin, or validity window",
+            "Enrollment QR payload does not match this server's active Home authority, TLS pin, server-issued nonce, or validity window",
         ));
     }
 

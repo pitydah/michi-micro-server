@@ -1,0 +1,60 @@
+{
+  "service": "michi-micro-server",
+  "name": "Michi Micro Server",
+  "server_id": "713657d8-a776-483a-a077-d00badf09267",
+  "server_boot_id": "b3951873-84f2-4116-a74f-a74eb7cb5053",
+  "device_type": "server",
+  "ready": true,
+  "tls_ready": true,
+  "tls_port": 42915,
+  "discovery": {
+    "whisker_enabled": true,
+    "mdns_enabled": true,
+    "multicast_group": "224.0.0.167",
+    "multicast_port": 53318,
+    "mdns_service_type": "_michi-link._tcp.local."
+  },
+  "version": "1.0.0-rc.4",
+  "deployment_platform": "zimaos",
+  "commit": "9c6232c5e7fea4584e6590476c38aa5311b84e16",
+  "api_version": "v1",
+  "identity_scheme": "ed25519-blake3-v1",
+  "michi_id": "_kNYgAkBYajP1JHnVqpsw4lHwKzQdbJA3Dz6wea66U8",
+  "public_key": "c1e2Dw290M0bTxsB6r-w2blNIFtl8Wjq_frU7j_kg6k",
+  "michi_home_id": "sYNn4_McHLVpk3GYOmxFesvkfx3wJCbiY_2TMpww1do",
+  "roles": [
+    "music_server",
+    "library_host",
+    "playback_host"
+  ],
+  "features": {
+    "library": true,
+    "search": true,
+    "streaming": true,
+    "download": true,
+    "artwork": true,
+    "playlists": true,
+    "sync": true,
+    "sync_manifest": true,
+    "import": true,
+    "playback": true,
+    "queue": true,
+    "receivers": true,
+    "rooms": true,
+    "multiroom": true,
+    "events": true,
+    "transcoding": true,
+    "token_refresh": true,
+    "aircat_original_v1": true,
+    "home_tls_spki_pinned": true,
+    "aircat_manifest_v1": true,
+    "aircat_authorize_v1": true,
+    "aircat_original_download_v1": true,
+    "endpoint_identity_proof_v1": true
+  },
+  "auth": {
+    "required": true,
+    "strategy": "SERVER_CODE",
+    "token_refresh": true
+  }
+}
