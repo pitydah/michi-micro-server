@@ -1672,7 +1672,9 @@ pub async fn qr_claim_handler(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let qr_str = qr_code.to_string();
 
-    let mut tx = state.db.begin().await.map_err(|e| {
+    // Use BEGIN IMMEDIATE so SQLite honors busy_timeout cleanly instead of failing
+    // with SQLITE_BUSY when upgrading a DEFERRED read transaction to a write lock.
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DB_ERROR",
