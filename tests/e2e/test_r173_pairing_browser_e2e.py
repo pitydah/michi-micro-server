@@ -592,8 +592,12 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
             },
         )
         assert st_ps2 == 200
-        page.locator("#btn-pin-sessions-refresh").click()
-        dom_pin2 = page.locator("#pin-sessions-list .pin-code-display").first.inner_text().strip()
+        # Fase B + C: Do NOT click manual refresh! Real wss://.../api/v1/events with HttpOnly cookie
+        # pre-auth MUST push `pairing_sessions_updated` and auto-render the new 6-digit PIN in DOM!
+        pin2_el = page.locator("#pin-sessions-list .pin-code-display").first
+        expect(pin2_el).to_be_visible(timeout=10000)
+        dom_pin2 = pin2_el.inner_text().strip()
+        assert re.match(r"^[0-9]{6}$", dom_pin2), f"Invalid live WSS DOM PIN: {dom_pin2!r}"
         page.locator(f'[data-pin-cancel-session="{ps2["session_id"]}"]').click()
         page.wait_for_timeout(500)
 
@@ -626,6 +630,64 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
         # Close Home QR cleanly
         page.locator("#btn-home-qr-close").click()
         expect(page.locator("#home-qr-container")).to_be_hidden()
+
+        # 8. Fase G — Visual Identity Protection (favicon, canonical cat logo, hero cat, collapsed sidebar & mobile)
+        favicons = page.evaluate(
+            """() => Array.from(document.querySelectorAll('head link[rel*="icon"]')).map(el => el.getAttribute('href'))"""
+        )
+        assert "/static/assets/michi-micro-server.svg" in favicons
+        assert "/static/assets/michi-micro-server-192.png" in favicons
+        assert "/static/assets/michi-micro-server-180.png" in favicons
+
+        # Navigate back to dashboard and check expanded desktop (1440x900)
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.locator('button.nav-item[data-section="dashboard"]').click()
+        sidebar_logo = page.locator(".sidebar-logo-img")
+        expect(sidebar_logo).to_be_visible()
+        logo_metrics = page.evaluate(
+            """() => {
+                const img = document.querySelector('.sidebar-logo-img');
+                const r = img.getBoundingClientRect();
+                return { complete: img.complete, nw: img.naturalWidth, w: r.width, h: r.height };
+            }"""
+        )
+        assert logo_metrics["complete"] and logo_metrics["nw"] > 0 and logo_metrics["w"] >= 36 and logo_metrics["h"] >= 36
+
+        hero_cat = page.locator(".hero-cat-media img")
+        expect(hero_cat).to_be_visible()
+        hero_metrics = page.evaluate(
+            """() => {
+                const img = document.querySelector('.hero-cat-media img');
+                const r = img.getBoundingClientRect();
+                return { complete: img.complete, nw: img.naturalWidth, w: r.width, h: r.height };
+            }"""
+        )
+        assert hero_metrics["complete"] and hero_metrics["nw"] > 0 and hero_metrics["w"] > 100 and hero_metrics["h"] > 100
+
+        # Collapsed sidebar MUST keep canonical cat logo visible (never accidentally hidden!)
+        page.evaluate("""() => document.documentElement.setAttribute('data-sidebar-collapsed', 'true')""")
+        collapsed_logo = page.evaluate(
+            """() => {
+                const img = document.querySelector('.sidebar-logo-img');
+                const r = img.getBoundingClientRect();
+                const cs = getComputedStyle(img);
+                return { display: cs.display, w: r.width, h: r.height };
+            }"""
+        )
+        assert collapsed_logo["display"] != "none" and collapsed_logo["w"] >= 32 and collapsed_logo["h"] >= 32
+        page.evaluate("""() => document.documentElement.removeAttribute('data-sidebar-collapsed')""")
+
+        # Mobile viewport (390x844) keeps hero cat visible and properly loaded
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(hero_cat).to_be_visible()
+        mobile_hero = page.evaluate(
+            """() => {
+                const img = document.querySelector('.hero-cat-media img');
+                const r = img.getBoundingClientRect();
+                return { w: r.width, h: r.height };
+            }"""
+        )
+        assert mobile_hero["w"] > 200 and mobile_hero["h"] > 150
 
         context.close()
         browser.close()

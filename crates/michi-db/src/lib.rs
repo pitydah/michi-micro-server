@@ -1718,6 +1718,70 @@ pub async fn list_home_members(
         .collect())
 }
 
+pub async fn get_home_member_by_id(
+    pool: &SqlitePool,
+    home_id: &str,
+    device_michi_id: &str,
+) -> Result<Option<PersistedHomeMember>, DbError> {
+    #[allow(clippy::type_complexity)]
+    let row = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            String,
+            i64,
+            String,
+            String,
+        ),
+    >(
+        "SELECT device_michi_id, home_id, device_public_key, device_name, device_type,
+                roles_json, membership_json, serial, issued_at, revoked, last_seen_at, created_at
+         FROM home_members
+         WHERE home_id = ? AND device_michi_id = ?",
+    )
+    .bind(home_id)
+    .bind(device_michi_id)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(
+        |(
+            device_michi_id,
+            home_id,
+            device_public_key,
+            device_name,
+            device_type,
+            roles_json,
+            membership_json,
+            serial,
+            issued_at,
+            revoked,
+            last_seen_at,
+            created_at,
+        )| PersistedHomeMember {
+            device_michi_id,
+            home_id,
+            device_public_key,
+            device_name,
+            device_type,
+            roles_json,
+            membership_json,
+            serial,
+            issued_at,
+            revoked: revoked != 0,
+            last_seen_at,
+            created_at,
+        },
+    ))
+}
+
 pub async fn mark_home_member_revoked(
     pool: &SqlitePool,
     home_id: &str,

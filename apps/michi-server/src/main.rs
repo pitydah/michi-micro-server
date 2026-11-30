@@ -297,9 +297,12 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
         let key = rustls_pemfile::private_key(&mut key_bytes.as_slice())?.ok_or_else(|| {
             anyhow::anyhow!("no private key found in {}", tls_info.key_path.display())
         })?;
-        let tls_cfg = rustls::ServerConfig::builder()
+        let mut tls_cfg = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(certs, key)?;
+        // Explicitly negotiate HTTP/1.1 over TLS so RFC 6455 WebSocket upgrades (`wss://`)
+        // succeed reliably across Chromium, Android OkHttp, and rustls/tungstenite clients.
+        tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));
         let tls_addr = SocketAddr::from(([0, 0, 0, 0], tls_info.tls_port));
         let tls_listener = tokio::net::TcpListener::bind(tls_addr).await?;
@@ -346,7 +349,7 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
                             let _ = hyper_util::server::conn::auto::Builder::new(
                                 hyper_util::rt::TokioExecutor::new(),
                             )
-                            .serve_connection(io, svc)
+                            .serve_connection_with_upgrades(io, svc)
                             .await;
                         });
                     }

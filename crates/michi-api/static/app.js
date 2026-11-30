@@ -1330,12 +1330,35 @@ async function init() {
 document.addEventListener('DOMContentLoaded', init);
 
 // ── Live Events (WebSocket / SSE) ────────────────────────────────
+var _livePairingRefreshTimer = null;
+function scheduleLivePairingRefresh(kind) {
+  if (_livePairingRefreshTimer) clearTimeout(_livePairingRefreshTimer);
+  _livePairingRefreshTimer = setTimeout(function () {
+    _livePairingRefreshTimer = null;
+    if (!canPerformProtectedAction()) return;
+    if (kind === 'pairing' || kind === 'all') {
+      if (typeof loadPairingSessions === 'function') loadPairingSessions();
+      if (typeof loadPairedDevices === 'function') loadPairedDevices();
+    }
+    if (kind === 'home_enrollment' || kind === 'all') {
+      if (typeof loadHomeEnrollmentPending === 'function') loadHomeEnrollmentPending();
+      if (typeof loadHomeMembers === 'function') loadHomeMembers();
+    }
+  }, 150);
+}
+
 function setupLiveEvents() {
   if (State.eventWs) return;
   try {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = protocol + '//' + window.location.host + '/api/v1/events';
     State.eventWs = new WebSocket(wsUrl);
+
+    State.eventWs.onopen = function () {
+      if (State.eventWsEverDisconnected && canPerformProtectedAction()) {
+        scheduleLivePairingRefresh('all');
+      }
+    };
 
     State.eventWs.onmessage = function (ev) {
       try {
@@ -1349,17 +1372,28 @@ function setupLiveEvents() {
         } else if (data.type === 'scan_completed' || data.event === 'library') {
           loadDashboard();
           loadTracks();
+        } else if (data.type === 'pairing_sessions_updated' || data.event === 'pairing' || data.type === 'device_paired') {
+          scheduleLivePairingRefresh('pairing');
+        } else if (data.type === 'home_enrollments_updated' || data.event === 'home_enrollment') {
+          scheduleLivePairingRefresh('home_enrollment');
+        } else if (data.type === 'events_lagged') {
+          scheduleLivePairingRefresh('all');
         }
-      } catch (e) {}
+      } catch (e) {
+        console.warn('live event parse failed:', e && e.message ? e.message : e);
+      }
     };
 
     State.eventWs.onclose = function () {
       State.eventWs = null;
+      State.eventWsEverDisconnected = true;
       if (AuthSession.state !== 'anonymous') {
-        setTimeout(setupLiveEvents, 10000);
+        setTimeout(setupLiveEvents, 5000);
       }
     };
-  } catch (e) {}
+  } catch (e) {
+    console.warn('live event websocket setup failed:', e && e.message ? e.message : e);
+  }
 }
 
 // ── Status & Connection State Machine ────────────────────────────

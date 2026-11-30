@@ -2504,7 +2504,15 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
                     let peer_dm = dm.clone();
 
                     tokio::spawn(async move {
-                        let url = format!("ws://{peer}/api/sync");
+                        let url = if peer.starts_with("wss://") || peer.starts_with("ws://") {
+                            format!("{}/api/sync", peer.trim_end_matches('/'))
+                        } else if let Some(rest) = peer.strip_prefix("https://") {
+                            format!("wss://{}/api/sync", rest.trim_end_matches('/'))
+                        } else if let Some(rest) = peer.strip_prefix("http://") {
+                            format!("ws://{}/api/sync", rest.trim_end_matches('/'))
+                        } else {
+                            format!("ws://{peer}/api/sync")
+                        };
                         let mut attempt = 0u64;
 
                         loop {

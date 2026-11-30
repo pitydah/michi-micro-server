@@ -1509,3 +1509,538 @@ async fn s731_t21_t24_t25_persistence_ml006_and_discovery_regression() {
     let ml006_json: Value = serde_json::from_str(&ml006_raw).unwrap();
     assert!(ml006_json.is_object());
 }
+
+/// Fase B (P0): Real TLS + WSS (`wss://127.0.0.1:<port>/api/v1/events`) end-to-end verification
+/// using `tokio-rustls` server (`alpn = http/1.1` + `serve_connection_with_upgrades`),
+/// `tokio-tungstenite` with `rustls-tls-webpki-roots` trusting ONLY our test CA (never disabled),
+/// cookie pre-authentication on handshake, live zero-PIN pairing broadcast, and fail-closed
+/// untrusted CA rejection.
+#[tokio::test]
+async fn s731_fase_b_real_https_and_wss_upgrade_with_rustls_client() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, state, admin_token, _, _) = build_test_app(tmp.path(), true).await;
+
+    // Generate real ECDSA CA + leaf cert with SAN IP:127.0.0.1
+    let pki_dir = tmp.path().join("pki");
+    std::fs::create_dir_all(&pki_dir).unwrap();
+    let run_ossl = |args: &[&str]| {
+        let out = std::process::Command::new("openssl")
+            .current_dir(&pki_dir)
+            .args(args)
+            .output()
+            .expect("openssl required for TLS/WSS test");
+        assert!(
+            out.status.success(),
+            "openssl {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::fs::write(
+        pki_dir.join("leaf.ext"),
+        "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n",
+    )
+    .unwrap();
+    run_ossl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.crt",
+        "-days",
+        "2",
+        "-nodes",
+        "-subj",
+        "/CN=Michi WSS Test CA",
+    ]);
+    run_ossl(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-keyout",
+        "leaf.key",
+        "-out",
+        "leaf.csr",
+        "-nodes",
+        "-subj",
+        "/CN=127.0.0.1",
+    ]);
+    run_ossl(&[
+        "x509",
+        "-req",
+        "-in",
+        "leaf.csr",
+        "-CA",
+        "ca.crt",
+        "-CAkey",
+        "ca.key",
+        "-CAcreateserial",
+        "-out",
+        "leaf.crt",
+        "-days",
+        "2",
+        "-extfile",
+        "leaf.ext",
+    ]);
+
+    let ca_pem = std::fs::read(pki_dir.join("ca.crt")).unwrap();
+    let mut fullchain = std::fs::read(pki_dir.join("leaf.crt")).unwrap();
+    fullchain.extend_from_slice(&ca_pem);
+    let key_pem = std::fs::read(pki_dir.join("leaf.key")).unwrap();
+
+    let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut fullchain.as_slice())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+    let key = rustls_pemfile::private_key(&mut key_pem.as_slice())
+        .unwrap()
+        .unwrap();
+    let mut server_tls = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    server_tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tls_port = listener.local_addr().unwrap().port();
+    let tls_app = app.clone();
+    let server_handle = tokio::spawn(async move {
+        loop {
+            let Ok((tcp, peer)) = listener.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            let svc_app = tls_app.clone();
+            tokio::spawn(async move {
+                let Ok(tls_stream) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let io = hyper_util::rt::TokioIo::new(tls_stream);
+                let svc = hyper::service::service_fn(
+                    move |req: hyper::Request<hyper::body::Incoming>| {
+                        let mut axum_req = req.map(axum::body::Body::new);
+                        axum_req.extensions_mut().insert(ConnectInfo(peer));
+                        axum_req
+                            .extensions_mut()
+                            .insert(AirCatTlsVerifiedConnection);
+                        let inner = svc_app.clone();
+                        async move { tower::ServiceExt::oneshot(inner, axum_req).await }
+                    },
+                );
+                let _ = hyper_util::server::conn::auto::Builder::new(
+                    hyper_util::rt::TokioExecutor::new(),
+                )
+                .serve_connection_with_upgrades(io, svc)
+                .await;
+            });
+        }
+    });
+
+    // Build rustls client trusting ONLY our test CA
+    let mut root_store = rustls::RootCertStore::empty();
+    for ca_der in rustls_pemfile::certs(&mut ca_pem.as_slice()) {
+        root_store.add(ca_der.unwrap()).unwrap();
+    }
+    let client_tls = Arc::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth(),
+    );
+
+    // 1. Real WSS connection with WebUI cookie pre-auth MUST succeed and receive ServerStatus immediately
+    let ws_url = format!("wss://127.0.0.1:{tls_port}/api/v1/events");
+    let mut req = ws_url.clone().into_client_request().unwrap();
+    req.headers_mut().insert(
+        header::COOKIE,
+        header::HeaderValue::from_str(&format!("michi_web_session={admin_token}")).unwrap(),
+    );
+    let (mut ws_stream, resp) = tokio_tungstenite::connect_async_tls_with_config(
+        req,
+        None,
+        false,
+        Some(tokio_tungstenite::Connector::Rustls(client_tls.clone())),
+    )
+    .await
+    .expect("real WSS handshake over TLS with serve_connection_with_upgrades MUST succeed");
+    assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+
+    let first_frame = tokio::time::timeout(std::time::Duration::from_secs(3), ws_stream.next())
+        .await
+        .expect("timed out waiting for immediate ServerStatus over pre-authenticated WSS")
+        .unwrap()
+        .unwrap();
+    let first_txt = first_frame.into_text().unwrap();
+    assert!(
+        first_txt.contains("michi-micro-server"),
+        "expected ServerStatus init event, got: {first_txt}"
+    );
+
+    // 2. Real HTTPS POST /api/v1/pair/start triggers a live ZERO-PIN WSS pairing_sessions_updated broadcast!
+    let (sk, pk, mid) = gen_client();
+    let https_client = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(&ca_pem).unwrap())
+        .build()
+        .unwrap();
+    let start_resp = https_client
+        .post(format!("https://127.0.0.1:{tls_port}/api/v1/pair/start"))
+        .json(&pair_start_body(&sk, &pk, &mid, "WssLiveClient"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_resp.status(), StatusCode::OK);
+    let start_json: Value = start_resp.json().await.unwrap();
+    let sid = start_json["session_id"].as_str().unwrap().to_string();
+    let secret_pin = state
+        .pairing_sessions_display
+        .read()
+        .await
+        .get(&sid)
+        .unwrap()
+        .clone();
+
+    // Skip RFC 6455 control frames (e.g. initial keepalive Ping) until the JSON Text event arrives
+    let live_event = loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(3), ws_stream.next())
+            .await
+            .expect("timed out waiting for live pairing_sessions_updated over WSS")
+            .unwrap()
+            .unwrap();
+        if let tokio_tungstenite::tungstenite::Message::Text(txt) = frame {
+            break txt;
+        }
+    };
+    let live_val: Value = serde_json::from_str(&live_event).unwrap();
+    assert_eq!(live_val["type"], "pairing_sessions_updated");
+    assert_eq!(live_val["action"], "started");
+    assert_eq!(live_val["session_id"], sid);
+    assert!(
+        !live_event.contains(&secret_pin),
+        "CRITICAL: live WSS broadcast MUST NEVER leak the 6-digit PIN!"
+    );
+
+    // 3. Fail-closed TLS verification: connecting with empty/default roots (untrusted CA) MUST fail!
+    let untrusted_tls = Arc::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth(),
+    );
+    let mut bad_req = ws_url.into_client_request().unwrap();
+    bad_req.headers_mut().insert(
+        header::COOKIE,
+        header::HeaderValue::from_str(&format!("michi_web_session={admin_token}")).unwrap(),
+    );
+    let untrusted_res = tokio_tungstenite::connect_async_tls_with_config(
+        bad_req,
+        None,
+        false,
+        Some(tokio_tungstenite::Connector::Rustls(untrusted_tls)),
+    )
+    .await;
+    assert!(
+        untrusted_res.is_err(),
+        "WSS client MUST reject untrusted CA fail-closed"
+    );
+
+    server_handle.abort();
+}
+
+/// Fase C: 429 RATE_LIMITED on `/api/v1/pair/start` includes `Retry-After` header
+/// (aligned with Mobile LOTE 07.1 `LinkClient.kt` typed `LinkException.RateLimited`).
+#[tokio::test]
+async fn s731_fase_c_retry_after_header_on_429_rate_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, _, _, _, _) = build_test_app(tmp.path(), true).await;
+
+    let (sk, pk, mid) = gen_client();
+    let mut got_429 = false;
+    for i in 0..6u8 {
+        let ip = Ipv4Addr::new(10, 91, 0, i + 1);
+        let r = app
+            .clone()
+            .oneshot(https_req(
+                "POST",
+                "/api/v1/pair/start",
+                None,
+                Some(pair_start_body(&sk, &pk, &mid, "RateLimitPhone")),
+                ip,
+            ))
+            .await
+            .unwrap();
+        if r.status() == StatusCode::TOO_MANY_REQUESTS {
+            let retry_after = r
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+            assert_eq!(
+                retry_after,
+                Some(60),
+                "429 RATE_LIMITED MUST include numeric Retry-After header"
+            );
+            got_429 = true;
+            break;
+        }
+    }
+    assert!(got_429, "expected 429 after exceeding per-identity limit");
+}
+
+/// Fase E: Home membership anti-rollback (`MEMBERSHIP_STALE`), automatic invalidation of prior
+/// Home sessions upon serial update, and permanent revocation across re-authentication attempts.
+#[tokio::test]
+async fn s731_fase_e_home_membership_anti_rollback_and_session_invalidation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, state, admin_token, _, _) = build_test_app(tmp.path(), true).await;
+    let home_id = state.home_root_authority.home_id();
+    let server_michi_id = state.identity.michi_id().to_base64url();
+    let (sk, pk, mid) = gen_client();
+
+    // Helper: direct-enroll member with given roles -> returns signed DeviceMembershipDto
+    let enroll_with_roles = |roles: Vec<&'static str>| {
+        let app = app.clone();
+        let admin_token = admin_token.clone();
+        let home_id = home_id.clone();
+        let server_michi_id = server_michi_id.clone();
+        let sk = sk.clone();
+        let pk = pk.clone();
+        let mid = mid.clone();
+        async move {
+            let ch = json_body(
+                app.clone()
+                    .oneshot(https_req(
+                        "POST",
+                        "/api/v1/home/enrollment/challenge",
+                        None,
+                        Some(json!({
+                            "purpose": "home_enrollment",
+                            "home_id": home_id,
+                            "client_michi_id": mid,
+                            "client_public_key": pk,
+                        })),
+                        Ipv4Addr::LOCALHOST,
+                    ))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            let cid = ch["challenge_id"].as_str().unwrap();
+            let cnonce = ch["challenge_nonce"].as_str().unwrap();
+            let pop_payload = michi_identity::home_enrollment_pop_payload(
+                &home_id,
+                &server_michi_id,
+                &mid,
+                &pk,
+                cid,
+                cnonce,
+            );
+            let sig = michi_identity::encode_base64url(&sk.sign(&pop_payload).to_bytes());
+            let r = app
+                .oneshot(https_req(
+                    "POST",
+                    "/api/v1/home/members/enroll",
+                    Some(&admin_token),
+                    Some(json!({
+                        "home_id": home_id,
+                        "challenge_id": cid,
+                        "client_michi_id": mid,
+                        "client_public_key": pk,
+                        "device_name": "RollbackTestPhone",
+                        "device_type": "mobile",
+                        "requested_roles": roles,
+                        "client_signature": sig,
+                    })),
+                    Ipv4Addr::LOCALHOST,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            json_body(r).await["membership"].clone()
+        }
+    };
+
+    // Helper: authenticate with a given membership -> returns (StatusCode, Value)
+    let auth_with_membership = |membership: Value| {
+        let app = app.clone();
+        let home_id = home_id.clone();
+        let server_michi_id = server_michi_id.clone();
+        let sk = sk.clone();
+        let pk = pk.clone();
+        let mid = mid.clone();
+        async move {
+            let ch = json_body(
+                app.clone()
+                    .oneshot(https_req(
+                        "POST",
+                        "/api/v1/auth/challenge",
+                        None,
+                        Some(json!({
+                            "home_id": home_id,
+                            "client_michi_id": mid,
+                            "client_public_key": pk,
+                        })),
+                        Ipv4Addr::LOCALHOST,
+                    ))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            let cid = ch["challenge_id"].as_str().unwrap();
+            let cnonce = ch["challenge_nonce"].as_str().unwrap();
+            let payload = michi_identity::home::device_auth_challenge_payload(
+                &home_id,
+                &server_michi_id,
+                &mid,
+                cid,
+                cnonce,
+            );
+            let sig = michi_identity::encode_base64url(&sk.sign(&payload).to_bytes());
+            let r = app
+                .oneshot(https_req(
+                    "POST",
+                    "/api/v1/auth/session",
+                    None,
+                    Some(json!({
+                        "challenge_id": cid,
+                        "client_michi_id": mid,
+                        "membership": membership,
+                        "client_signature": sig,
+                    })),
+                    Ipv4Addr::LOCALHOST,
+                ))
+                .await
+                .unwrap();
+            let st = r.status();
+            let body = json_body(r).await;
+            (st, body)
+        }
+    };
+
+    // 1. Enroll v1 (serial N) and authenticate -> session_v1 works
+    let m_v1 = enroll_with_roles(vec!["mobile_player", "remote_controller"]).await;
+    let serial_v1 = m_v1["serial"].as_u64().unwrap();
+    let (st1, auth1) = auth_with_membership(m_v1.clone()).await;
+    assert_eq!(st1, StatusCode::OK);
+    let sess_v1 = auth1["session_token"].as_str().unwrap().to_string();
+
+    let ok_before = app
+        .clone()
+        .oneshot(https_req(
+            "GET",
+            "/api/v1/aircat/status",
+            Some(&sess_v1),
+            None,
+            Ipv4Addr::LOCALHOST,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ok_before.status(), StatusCode::OK);
+
+    // 2. Re-enroll v2 (serial N+1, narrowed roles) -> session_v1 MUST immediately be invalidated!
+    let m_v2 = enroll_with_roles(vec!["mobile_player"]).await;
+    let serial_v2 = m_v2["serial"].as_u64().unwrap();
+    assert!(serial_v2 > serial_v1);
+
+    let expired_v1 = app
+        .clone()
+        .oneshot(https_req(
+            "GET",
+            "/api/v1/aircat/status",
+            Some(&sess_v1),
+            None,
+            Ipv4Addr::LOCALHOST,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        expired_v1.status(),
+        StatusCode::UNAUTHORIZED,
+        "Prior Home session MUST be invalidated when membership serial advances"
+    );
+
+    // 3. Anti-rollback: presenting older signed m_v1 (serial_v1 < serial_v2) MUST be rejected with 403 MEMBERSHIP_STALE!
+    let (st_stale, body_stale) = auth_with_membership(m_v1).await;
+    assert_eq!(st_stale, StatusCode::FORBIDDEN);
+    assert_eq!(body_stale["error"]["code"], "MEMBERSHIP_STALE");
+
+    // 4. Presenting latest m_v2 MUST succeed
+    let (st2, auth2) = auth_with_membership(m_v2.clone()).await;
+    assert_eq!(st2, StatusCode::OK);
+    let sess_v2 = auth2["session_token"].as_str().unwrap().to_string();
+    assert_eq!(
+        app.clone()
+            .oneshot(https_req(
+                "GET",
+                "/api/v1/aircat/status",
+                Some(&sess_v2),
+                None,
+                Ipv4Addr::LOCALHOST,
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // 5. Revoking member permanently blocks both existing session and fresh authentication with m_v2
+    let rev = app
+        .clone()
+        .oneshot(https_req(
+            "POST",
+            "/api/v1/home/revoke",
+            Some(&admin_token),
+            Some(json!({
+                "device_michi_id": mid,
+                "reason": "lost_device",
+            })),
+            Ipv4Addr::LOCALHOST,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(rev.status(), StatusCode::OK);
+
+    let blocked_after_rev = app
+        .clone()
+        .oneshot(https_req(
+            "GET",
+            "/api/v1/aircat/status",
+            Some(&sess_v2),
+            None,
+            Ipv4Addr::LOCALHOST,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        blocked_after_rev.status() == StatusCode::FORBIDDEN
+            || blocked_after_rev.status() == StatusCode::UNAUTHORIZED
+    );
+
+    // Fresh auth challenge after revocation MUST fail closed immediately with 403 MEMBER_REVOKED
+    let ch_rev = app
+        .clone()
+        .oneshot(https_req(
+            "POST",
+            "/api/v1/auth/challenge",
+            None,
+            Some(json!({
+                "home_id": home_id,
+                "client_michi_id": mid,
+                "client_public_key": pk,
+            })),
+            Ipv4Addr::LOCALHOST,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ch_rev.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json_body(ch_rev).await["error"]["code"], "MEMBER_REVOKED");
+}

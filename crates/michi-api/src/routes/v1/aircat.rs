@@ -1749,6 +1749,38 @@ pub async fn home_auth_session_handler(
             }
         })?;
 
+    // Fase E Anti-Rollback Guard: when a durable Home member record exists in SQLite,
+    // reject persisted revocation and reject stale/rolled-back membership serials so
+    // superseded certificates (e.g. older roles) can never bypass a newer enrollment.
+    let persisted_member =
+        michi_db::get_home_member_by_id(&state.db, &home_id, &body.client_michi_id)
+            .await
+            .map_err(|e| {
+                tracing::error!("home_auth_session failed to query home_members: {e}");
+                aircat_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "MEMBERSHIP_STORE_UNAVAILABLE",
+                    "unable to verify durable Home membership state; refusing session fail-closed",
+                )
+            })?;
+    if let Some(member_rec) = persisted_member {
+        if member_rec.revoked {
+            state.aircat_security.revoke_member(&body.client_michi_id);
+            return Err(aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "member identity is revoked in durable Home membership store",
+            ));
+        }
+        if (body.membership.serial as i64) < member_rec.serial {
+            return Err(aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBERSHIP_STALE",
+                "membership certificate serial is superseded by a newer enrollment",
+            ));
+        }
+    }
+
     let server_michi_id = state.identity.michi_id().to_base64url();
     let challenge_id_str = body.challenge_id.to_string();
     let sig_ok = michi_identity::home::verify_device_auth_challenge(
@@ -2043,6 +2075,17 @@ pub async fn home_enrollment_request_handler(
         }
     })?;
 
+    // Notify connected WebUI admins via safe metadata-only event (zero secrets/claim tokens).
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "home_enrollments_updated",
+            "event": "home_enrollment",
+            "action": "requested",
+            "request_id": request_id,
+        })
+        .to_string(),
+    );
+
     Ok((
         StatusCode::ACCEPTED,
         Json(michi_identity::HomeEnrollmentRequestResponse {
@@ -2183,6 +2226,21 @@ pub async fn home_enrollment_approve_handler(
         }
     })?;
 
+    // Invalidate any prior in-RAM Home sessions for this device upon membership issuance/serial bump
+    // so updated roles take effect immediately, and notify WebUI admins.
+    state
+        .aircat_security
+        .expire_home_sessions_for_member(&membership.device_michi_id);
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "home_enrollments_updated",
+            "event": "home_enrollment",
+            "action": "approved",
+            "request_id": request_id,
+        })
+        .to_string(),
+    );
+
     Ok(Json(michi_identity::HomeEnrollmentApproveResponse {
         request_id,
         status: michi_identity::HomeEnrollmentStatus::Approved,
@@ -2223,6 +2281,15 @@ pub async fn home_enrollment_reject_handler(
             )
         }
     })?;
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "home_enrollments_updated",
+            "event": "home_enrollment",
+            "action": "rejected",
+            "request_id": request_id,
+        })
+        .to_string(),
+    );
     Ok(Json(serde_json::json!({
         "request_id": request_id,
         "status": "rejected",
@@ -2437,6 +2504,19 @@ pub async fn home_members_direct_enroll_handler(
             )
         }
     })?;
+
+    state
+        .aircat_security
+        .expire_home_sessions_for_member(&membership.device_michi_id);
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "home_enrollments_updated",
+            "event": "home_enrollment",
+            "action": "direct_enrolled",
+            "device_michi_id": membership.device_michi_id,
+        })
+        .to_string(),
+    );
 
     Ok(Json(michi_identity::HomeEnrollmentStatusResponse {
         request_id: Uuid::new_v4(),

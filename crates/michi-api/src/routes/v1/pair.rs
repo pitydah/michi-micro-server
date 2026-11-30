@@ -444,6 +444,39 @@ fn v1_error_code(
     )
 }
 
+fn v1_error_code_resp(
+    status: StatusCode,
+    code: michi_link::MichiLinkErrorCode,
+    message: &str,
+) -> axum::response::Response {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return (
+            status,
+            headers,
+            Json(serde_json::json!({
+                "error": { "code": code.as_str(), "message": message, "details": {} }
+            })),
+        )
+            .into_response();
+    }
+    v1_error_code(status, code, message).into_response()
+}
+
+fn emit_pairing_session_event(state: &AppState, action: &str, session_id: Uuid) {
+    // Strictly metadata-only broadcast: NEVER include PINs, secrets, or tokens.
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "pairing_sessions_updated",
+            "event": "pairing",
+            "action": action,
+            "session_id": session_id,
+        })
+        .to_string(),
+    );
+}
+
 fn v1_error(
     status: StatusCode,
     code: &str,
@@ -516,7 +549,7 @@ pub async fn link_pair_start(
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     Json(body): Json<PairStartRequest>,
-) -> Result<Json<PairStartResponse>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<PairStartResponse>, axum::response::Response> {
     // Rate limit por IP: 10 intentos/minuto en pair/start (gate local).
     let client_ip = crate::extract_client_ip(connect_info, &headers, &state.config);
 
@@ -534,7 +567,7 @@ pub async fn link_pair_start(
             *entry = (1, now);
         } else if *count >= 10 {
             tracing::warn!("Pairing start rate limit exceeded for IP: {}", client_ip);
-            return Err(v1_error_code(
+            return Err(v1_error_code_resp(
                 StatusCode::TOO_MANY_REQUESTS,
                 michi_link::MichiLinkErrorCode::RateLimited,
                 "Too many pairing attempts. Please wait 60 seconds.",
@@ -577,21 +610,21 @@ pub async fn link_pair_start(
         match store.check_start_admission(&body.challenge_nonce, now) {
             Ok(()) => {}
             Err(StartAdmissionError::NonceReplayed) => {
-                return Err(v1_error_code(
+                return Err(v1_error_code_resp(
                     StatusCode::BAD_REQUEST,
                     michi_link::MichiLinkErrorCode::InvalidRequest,
                     "challenge_nonce has already been used (replay rejected)",
                 ));
             }
             Err(StartAdmissionError::NonceStoreSaturated) => {
-                return Err(v1_error_code(
+                return Err(v1_error_code_resp(
                     StatusCode::TOO_MANY_REQUESTS,
                     michi_link::MichiLinkErrorCode::RateLimited,
                     "Too many pairing challenges in window. Please wait.",
                 ));
             }
             Err(StartAdmissionError::ActiveCapacityFull) => {
-                return Err(v1_error_code(
+                return Err(v1_error_code_resp(
                     StatusCode::TOO_MANY_REQUESTS,
                     michi_link::MichiLinkErrorCode::RateLimited,
                     "Maximum active pairing sessions reached. Wait for existing sessions to resolve or expire.",
@@ -602,7 +635,16 @@ pub async fn link_pair_start(
         let (response, pin) = state
             .pairing_registry
             .start_server(&state.identity, &body, &client_ip)
-            .map_err(|e| pairing_error(&e))?;
+            .map_err(|e| {
+                let (st, j) = pairing_error(&e);
+                if st == StatusCode::TOO_MANY_REQUESTS {
+                    let mut h = HeaderMap::new();
+                    h.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+                    (st, h, j).into_response()
+                } else {
+                    (st, j).into_response()
+                }
+            })?;
 
         let expires_at = chrono::DateTime::parse_from_rfc3339(&response.expires_at)
             .map(|dt| dt.with_timezone(&chrono::Utc))
@@ -648,6 +690,7 @@ pub async fn link_pair_start(
         legacy.retain(|k, _| active_ids_snapshot.contains(k));
         legacy.insert(response.session_id.to_string(), pin);
     }
+    emit_pairing_session_event(&state, "started", response.session_id);
     tracing::debug!(
         device = %body.device_name,
         session = %response.session_id,
@@ -661,7 +704,7 @@ pub async fn link_pair_confirm(
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     Json(body): Json<PairConfirmRequest>,
-) -> Result<Json<PairConfirmResponse>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<PairConfirmResponse>, axum::response::Response> {
     // Rate limit por IP: 5 intentos/minuto (gate local).
     let client_ip = crate::extract_client_ip(connect_info, &headers, &state.config);
 
@@ -679,7 +722,7 @@ pub async fn link_pair_confirm(
             *entry = (1, now);
         } else if *count >= 5 {
             tracing::warn!("Pairing rate limit exceeded for IP: {}", client_ip);
-            return Err(v1_error_code(
+            return Err(v1_error_code_resp(
                 StatusCode::TOO_MANY_REQUESTS,
                 michi_link::MichiLinkErrorCode::RateLimited,
                 "Too many pairing attempts. Please wait 60 seconds.",
@@ -708,27 +751,27 @@ pub async fn link_pair_confirm(
         if !store.is_active(&body.session_id) {
             return Err(match store.resolved_status(&body.session_id) {
                 Some(PairingSessionDisplayStatus::Confirming)
-                | Some(PairingSessionDisplayStatus::Confirmed) => v1_error_code(
+                | Some(PairingSessionDisplayStatus::Confirmed) => v1_error_code_resp(
                     StatusCode::CONFLICT,
                     michi_link::MichiLinkErrorCode::PairingAlreadyConsumed,
                     "pairing already confirmed",
                 ),
-                Some(PairingSessionDisplayStatus::Expired) => v1_error_code(
+                Some(PairingSessionDisplayStatus::Expired) => v1_error_code_resp(
                     StatusCode::GONE,
                     michi_link::MichiLinkErrorCode::PairingExpired,
                     "pairing session expired",
                 ),
-                Some(PairingSessionDisplayStatus::Exhausted) => v1_error_code(
+                Some(PairingSessionDisplayStatus::Exhausted) => v1_error_code_resp(
                     StatusCode::TOO_MANY_REQUESTS,
                     michi_link::MichiLinkErrorCode::PairingAttemptsExceeded,
                     "maximum pairing PIN attempts exceeded",
                 ),
-                Some(PairingSessionDisplayStatus::Cancelled) => v1_error_code(
+                Some(PairingSessionDisplayStatus::Cancelled) => v1_error_code_resp(
                     StatusCode::NOT_FOUND,
                     michi_link::MichiLinkErrorCode::PairingNotFound,
                     "pairing session was cancelled by administrator",
                 ),
-                Some(PairingSessionDisplayStatus::Failed) | Some(_) | None => v1_error_code(
+                Some(PairingSessionDisplayStatus::Failed) | Some(_) | None => v1_error_code_resp(
                     StatusCode::NOT_FOUND,
                     michi_link::MichiLinkErrorCode::PairingNotFound,
                     "pairing session not found or expired",
@@ -757,8 +800,16 @@ pub async fn link_pair_confirm(
                 if let Some(old_pin) = maybe_wiped_pin {
                     clear_legacy_observers_for_session(&state, body.session_id, Some(&old_pin))
                         .await;
+                    emit_pairing_session_event(&state, "resolved", body.session_id);
                 }
-                return Err(pairing_error(&e));
+                let (st, j) = pairing_error(&e);
+                return Err(if st == StatusCode::TOO_MANY_REQUESTS {
+                    let mut h = HeaderMap::new();
+                    h.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+                    (st, h, j).into_response()
+                } else {
+                    (st, j).into_response()
+                });
             }
         }
     };
@@ -810,7 +861,8 @@ pub async fn link_pair_confirm(
             .write()
             .await
             .finalize_confirm(&body.session_id, false);
-        return Err(v1_internal_error(&e.to_string()));
+        emit_pairing_session_event(&state, "failed", body.session_id);
+        return Err(v1_internal_error(&e.to_string()).into_response());
     }
 
     state
@@ -827,6 +879,7 @@ pub async fn link_pair_confirm(
         .write()
         .await
         .finalize_confirm(&body.session_id, true);
+    emit_pairing_session_event(&state, "confirmed", body.session_id);
 
     Ok(Json(PairConfirmResponse {
         token: device_token,
@@ -942,6 +995,7 @@ pub async fn cancel_pairing_session_handler(
     match cancel_result {
         Ok((wiped_pin, _, _, _)) => {
             clear_legacy_observers_for_session(&state, session_id, Some(&wiped_pin)).await;
+            emit_pairing_session_event(&state, "cancelled", session_id);
             Ok((
                 no_store_admin_headers(),
                 Json(serde_json::json!({

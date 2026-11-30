@@ -42,19 +42,30 @@ async fn is_event_token_still_valid(state: &AppState, token: &str) -> bool {
 
 // ── WebSocket endpoint ─────────────────────────────────────────
 pub async fn events_handler(
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_events_socket(socket, state))
+    // Support handshake-level WebUI cookie (`michi_web_session`) or `Authorization: Bearer`
+    // pre-authentication so browser `wss://` clients with HttpOnly cookies stream events
+    // immediately without deadlocking on a first-frame JSON token message, while preserving
+    // full backward compatibility with first-message `{"token":"..."}` Link clients.
+    let preauth_token = match crate::auth::extract_token_from_headers(&headers) {
+        Some(tok) if is_event_token_still_valid(&state, &tok).await => Some(tok),
+        _ => None,
+    };
+    ws.on_upgrade(move |socket| handle_events_socket(socket, state, preauth_token))
 }
 
-async fn handle_events_socket(socket: WebSocket, state: AppState) {
+async fn handle_events_socket(socket: WebSocket, state: AppState, preauth_token: Option<String>) {
     info!("events websocket connected");
     let (mut sender, mut receiver) = socket.split();
     let mut rx = state.tx.subscribe();
 
-    let mut bound_token: Option<String> = None;
-    let auth_ok = if let Some(Ok(msg)) = receiver.next().await {
+    let mut bound_token: Option<String> = preauth_token;
+    let auth_ok = if bound_token.is_some() {
+        true
+    } else if let Some(Ok(msg)) = receiver.next().await {
         match msg {
             Message::Text(text) => {
                 let parsed: Result<serde_json::Value, _> = serde_json::from_str(&text);
