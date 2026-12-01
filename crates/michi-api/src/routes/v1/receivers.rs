@@ -2709,18 +2709,36 @@ pub async fn home_revoke_handler(
         .await
     {
         Ok(revocation) => {
+            // Immediately block in-RAM session publication/usage and bump auth generation
+            // before awaiting secondary SQLite bookkeeping to eliminate TOCTOU windows.
+            state.aircat_security.revoke_member(&body.device_michi_id);
             let home_id = state.home_root_authority.home_id();
             let now_rfc = chrono::Utc::now().to_rfc3339();
-            let _ = michi_db::mark_home_member_revoked(&state.db, &home_id, &body.device_michi_id)
-                .await;
-            let _ = michi_db::reject_enrollments_for_device_db(
+            if let Err(e) =
+                michi_db::mark_home_member_revoked(&state.db, &home_id, &body.device_michi_id).await
+            {
+                tracing::error!(
+                    home_id = %home_id,
+                    device_michi_id = %body.device_michi_id,
+                    error = %e,
+                    "home_revoke_handler failed to mark home_members.revoked=1 (home_revocations already persisted)"
+                );
+            }
+            if let Err(e) = michi_db::reject_enrollments_for_device_db(
                 &state.db,
                 &home_id,
                 &body.device_michi_id,
                 &now_rfc,
             )
-            .await;
-            state.aircat_security.revoke_member(&body.device_michi_id);
+            .await
+            {
+                tracing::error!(
+                    home_id = %home_id,
+                    device_michi_id = %body.device_michi_id,
+                    error = %e,
+                    "home_revoke_handler failed to reject pending enrollments for revoked device"
+                );
+            }
             let synthetic_uuid =
                 Uuid::new_v5(&Uuid::NAMESPACE_OID, body.device_michi_id.as_bytes());
             state.token_store.revoke_all_by_device(synthetic_uuid).await;

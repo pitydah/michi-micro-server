@@ -62,6 +62,7 @@ libc = "0.2"
 rustls.workspace = true
 rustls-pemfile = "2"
 rustls-webpki = { version = "0.103", features = ["ring", "std"] }
+webpki-roots = "0.26"
 ring = "0.17"
 
 [features]

@@ -2471,6 +2471,60 @@ pub async fn init_admin_user(config: &Config, db: &SqlitePool) -> Result<Option<
     Err(err_msg)
 }
 
+/// Builds a strict `rustls` WebSocket TLS connector for outbound `wss://` peer connections.
+///
+/// Always includes Mozilla WebPKI root certificates (`webpki_roots`) and, when an operator
+/// explicitly configures a private lab/Home CA PEM file (`extra_ca_pem_path` or
+/// `MICHI_SYNC_CA_CERT_PATH` / `MICHI_TLS_CA_CERT_PATH`), loads those CA certificates into
+/// the trust store. Never disables certificate verification or hostname validation.
+pub fn build_outbound_ws_tls_connector(
+    extra_ca_pem_path: Option<&std::path::Path>,
+) -> Result<tokio_tungstenite::Connector, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    let env_ca = std::env::var("MICHI_SYNC_CA_CERT_PATH")
+        .ok()
+        .or_else(|| std::env::var("MICHI_TLS_CA_CERT_PATH").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let effective_ca = extra_ca_pem_path.or(env_ca.as_deref());
+
+    if let Some(ca_path) = effective_ca {
+        let pem_bytes = std::fs::read(ca_path).map_err(|e| {
+            format!(
+                "failed to read outbound TLS CA '{}': {e}",
+                ca_path.display()
+            )
+        })?;
+        let mut reader = std::io::Cursor::new(pem_bytes);
+        let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+            rustls_pemfile::certs(&mut reader)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("failed to parse outbound TLS CA PEM: {e}"))?;
+        if certs.is_empty() {
+            return Err(format!(
+                "outbound TLS CA '{}' contained no valid PEM certificates",
+                ca_path.display()
+            ));
+        }
+        let (added, _ignored) = root_store.add_parsable_certificates(certs);
+        if added == 0 {
+            return Err(format!(
+                "outbound TLS CA '{}' contained zero usable trust anchors",
+                ca_path.display()
+            ));
+        }
+    }
+
+    let client_cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    Ok(tokio_tungstenite::Connector::Rustls(Arc::new(client_cfg)))
+}
+
 pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
     let peers = state.config.sync_peers.clone();
     let sync_name = state.config.sync_name.clone();
@@ -2527,7 +2581,28 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
                                         return;
                                     }
                                     info!("connecting to sync peer: {} (attempt {})", url, attempt + 1);
-                                    match tokio_tungstenite::connect_async(&url).await {
+                                    let ws_connect_res = if url.starts_with("wss://") {
+                                        match build_outbound_ws_tls_connector(None) {
+                                            Ok(connector) => {
+                                                tokio_tungstenite::connect_async_tls_with_config(
+                                                    &url,
+                                                    None,
+                                                    false,
+                                                    Some(connector),
+                                                )
+                                                .await
+                                            }
+                                            Err(e) => {
+                                                tracing::error!("outbound sync TLS config failed for {url}: {e}");
+                                                Err(tokio_tungstenite::tungstenite::Error::Io(
+                                                    std::io::Error::new(std::io::ErrorKind::InvalidInput, e),
+                                                ))
+                                            }
+                                        }
+                                    } else {
+                                        tokio_tungstenite::connect_async(&url).await
+                                    };
+                                    match ws_connect_res {
                                         Ok((ws_stream, _)) => {
                                             info!("connected to sync peer: {}", peer);
                                             attempt = 0;

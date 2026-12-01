@@ -71,6 +71,22 @@ pub struct AirCatStatsSnapshot {
     pub tls_rejections: u64,
 }
 
+#[derive(Clone, Debug)]
+struct HomeSessionRecord {
+    client_michi_id: String,
+    expires_at_ms: i64,
+    membership_serial: u64,
+    auth_generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeSessionPublishError {
+    Revoked,
+    StaleGeneration,
+    StaleSerial,
+    LockPoisoned,
+}
+
 #[derive(Default, Debug)]
 struct Inner {
     /// key: (destination Michi ID, canonical base64url nonce)
@@ -81,8 +97,13 @@ struct Inner {
     home_challenges: HashMap<uuid::Uuid, HomeAuthChallengeEntry>,
     /// key: challenge UUID for authorized Home membership enrollment PoP
     enrollment_challenges: HashMap<uuid::Uuid, HomeEnrollmentChallengeEntry>,
-    /// key: opaque bearer token -> (verified client_michi_id, expires_at_ms)
-    home_sessions: HashMap<String, (String, i64)>,
+    /// key: opaque bearer token -> HomeSessionRecord (bound to serial + auth generation)
+    home_sessions: HashMap<String, HomeSessionRecord>,
+    /// Per-member monotonic authorization generation bumped atomically on every revocation,
+    /// re-enrollment, role update, or session invalidation to close TOCTOU windows.
+    member_auth_generation: HashMap<String, u64>,
+    /// Per-member monotonic minimum accepted Home membership serial observed in this process.
+    member_min_serial: HashMap<String, u64>,
     /// RAM-only map of client_michi_id -> last verified authenticated activity timestamp (epoch ms).
     /// Cleared on revocation and naturally empty after server restart so stale SQLite rows
     /// NEVER invent live presence.
@@ -310,13 +331,142 @@ impl AirCatProducerSecurityState {
         Ok(entry.nonce)
     }
 
-    /// Records a newly authenticated Home session for `client_michi_id`.
+    /// Returns the current monotonic authorization generation for `client_michi_id`.
+    /// Callers authenticating a Home session capture this BEFORE reading SQLite and pass it
+    /// to `try_record_home_session_checked` so any concurrent revocation or re-enrollment
+    /// aborts publication atomically (zero TOCTOU window, zero locks held across async I/O).
+    pub fn member_auth_generation(&self, client_michi_id: &str) -> u64 {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.member_auth_generation.get(client_michi_id).copied())
+            .unwrap_or(0)
+    }
+
+    /// Returns the monotonic minimum accepted membership serial observed in RAM for `client_michi_id`.
+    pub fn member_min_serial(&self, client_michi_id: &str) -> u64 {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.member_min_serial.get(client_michi_id).copied())
+            .unwrap_or(0)
+    }
+
+    /// Atomically raises the monotonic serial floor for `client_michi_id`, bumps its
+    /// authorization generation, and invalidates all active Home sessions and activity markers.
+    /// Must be called after committing an enrollment approval or direct re-enrollment.
+    pub fn advance_member_serial_and_expire(&self, client_michi_id: &str, new_serial: u64) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let entry = inner
+                .member_min_serial
+                .entry(client_michi_id.to_string())
+                .or_insert(0);
+            if new_serial > *entry {
+                *entry = new_serial;
+            }
+            let gen = inner
+                .member_auth_generation
+                .entry(client_michi_id.to_string())
+                .or_insert(0);
+            *gen = gen.saturating_add(1);
+            inner
+                .home_sessions
+                .retain(|_, rec| rec.client_michi_id != client_michi_id);
+            inner.member_last_activity_ms.remove(client_michi_id);
+        }
+    }
+
+    /// Atomically validates revocation state, authorization generation, and monotonic serial
+    /// floor under the in-memory lock before publishing a new Home session (R1.7.3.2 Fase C).
     ///
-    /// **R15-09 Single-Active-Session Rotation Policy**: A fresh successful
-    /// `POST /api/v1/auth/session` for a given cryptographic `client_michi_id`
-    /// atomically invalidates any older `michi_home_*` bearer tokens issued for
-    /// that same identity. Re-authenticating after reconnect or expiry never
-    /// leaves stale tokens active alongside the new token.
+    /// Preserves R15-09 single-active-session rotation without holding any lock across async I/O.
+    pub fn try_record_home_session_checked(
+        &self,
+        token: String,
+        client_michi_id: String,
+        membership_serial: u64,
+        expected_generation: u64,
+        now_ms: i64,
+        ttl_ms: i64,
+    ) -> Result<(), HomeSessionPublishError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| HomeSessionPublishError::LockPoisoned)?;
+        Self::prune(&mut inner, now_ms);
+
+        if inner.revoked_members.contains(&client_michi_id) {
+            return Err(HomeSessionPublishError::Revoked);
+        }
+        let current_gen = inner
+            .member_auth_generation
+            .get(&client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        if current_gen != expected_generation {
+            return Err(HomeSessionPublishError::StaleGeneration);
+        }
+        let min_serial = inner
+            .member_min_serial
+            .get(&client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        if membership_serial < min_serial {
+            return Err(HomeSessionPublishError::StaleSerial);
+        }
+
+        // Raise in-RAM monotonic serial floor to prevent rollback even if external DB is restored.
+        let floor = inner
+            .member_min_serial
+            .entry(client_michi_id.clone())
+            .or_insert(0);
+        if membership_serial > *floor {
+            *floor = membership_serial;
+        }
+
+        // R15-09: Invalidate any older sessions for the same cryptographic device identity.
+        inner
+            .home_sessions
+            .retain(|_, rec| rec.client_michi_id != client_michi_id);
+        if inner.home_sessions.len() >= MAX_ACTIVE && !inner.home_sessions.contains_key(&token) {
+            if let Some(evict_key) = inner
+                .home_sessions
+                .iter()
+                .min_by_key(|(_, rec)| rec.expires_at_ms)
+                .map(|(k, _)| k.clone())
+            {
+                inner.home_sessions.remove(&evict_key);
+            }
+        }
+        inner.home_sessions.insert(
+            token,
+            HomeSessionRecord {
+                client_michi_id: client_michi_id.clone(),
+                expires_at_ms: now_ms.saturating_add(ttl_ms),
+                membership_serial,
+                auth_generation: current_gen,
+            },
+        );
+        if inner.member_last_activity_ms.len() >= MAX_ACTIVE
+            && !inner.member_last_activity_ms.contains_key(&client_michi_id)
+        {
+            if let Some(oldest_key) = inner
+                .member_last_activity_ms
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+            {
+                inner.member_last_activity_ms.remove(&oldest_key);
+            }
+        }
+        inner
+            .member_last_activity_ms
+            .insert(client_michi_id, now_ms);
+        Ok(())
+    }
+
+    /// Records a newly authenticated Home session for `client_michi_id` (legacy/test helper).
+    /// Refuses silently if `client_michi_id` is already marked revoked in memory.
     pub fn record_home_session(
         &self,
         token: String,
@@ -324,57 +474,48 @@ impl AirCatProducerSecurityState {
         now_ms: i64,
         ttl_ms: i64,
     ) {
-        if let Ok(mut inner) = self.inner.lock() {
-            Self::prune(&mut inner, now_ms);
-            // Invalidate any older sessions for the same cryptographic device identity.
-            inner
-                .home_sessions
-                .retain(|_, (existing_id, _)| existing_id != &client_michi_id);
-            if inner.home_sessions.len() >= MAX_ACTIVE && !inner.home_sessions.contains_key(&token)
-            {
-                if let Some(evict_key) = inner
-                    .home_sessions
-                    .iter()
-                    .min_by_key(|(_, (_, exp))| *exp)
-                    .map(|(k, _)| k.clone())
-                {
-                    inner.home_sessions.remove(&evict_key);
-                }
-            }
-            inner.home_sessions.insert(
-                token,
-                (client_michi_id.clone(), now_ms.saturating_add(ttl_ms)),
-            );
-            if inner.member_last_activity_ms.len() >= MAX_ACTIVE
-                && !inner.member_last_activity_ms.contains_key(&client_michi_id)
-            {
-                if let Some(oldest_key) = inner
-                    .member_last_activity_ms
-                    .iter()
-                    .min_by_key(|(_, ts)| **ts)
-                    .map(|(k, _)| k.clone())
-                {
-                    inner.member_last_activity_ms.remove(&oldest_key);
-                }
-            }
-            inner
-                .member_last_activity_ms
-                .insert(client_michi_id, now_ms);
-        }
+        let current_gen = self.member_auth_generation(&client_michi_id);
+        let floor = self.member_min_serial(&client_michi_id);
+        let _ = self.try_record_home_session_checked(
+            token,
+            client_michi_id,
+            floor,
+            current_gen,
+            now_ms,
+            ttl_ms,
+        );
     }
 
     pub fn lookup_home_session(&self, token: &str, now_ms: i64) -> Option<String> {
         let mut inner = self.inner.lock().ok()?;
         Self::prune(&mut inner, now_ms);
-        let member_id = inner
+        let rec = inner
             .home_sessions
             .get(token)
-            .filter(|(_, exp)| *exp > now_ms)
-            .map(|(id, _)| id.clone())?;
+            .filter(|rec| rec.expires_at_ms > now_ms)?
+            .clone();
+        if inner.revoked_members.contains(&rec.client_michi_id) {
+            inner.home_sessions.remove(token);
+            return None;
+        }
+        let current_gen = inner
+            .member_auth_generation
+            .get(&rec.client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        let min_serial = inner
+            .member_min_serial
+            .get(&rec.client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        if rec.auth_generation != current_gen || rec.membership_serial < min_serial {
+            inner.home_sessions.remove(token);
+            return None;
+        }
         inner
             .member_last_activity_ms
-            .insert(member_id.clone(), now_ms);
-        Some(member_id)
+            .insert(rec.client_michi_id.clone(), now_ms);
+        Some(rec.client_michi_id)
     }
 
     /// Returns true ONLY if `client_michi_id` holds at least one currently active,
@@ -387,10 +528,22 @@ impl AirCatProducerSecurityState {
         if inner.revoked_members.contains(client_michi_id) {
             return false;
         }
-        inner
-            .home_sessions
-            .values()
-            .any(|(id, exp)| id == client_michi_id && *exp > now_ms)
+        let current_gen = inner
+            .member_auth_generation
+            .get(client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        let min_serial = inner
+            .member_min_serial
+            .get(client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        inner.home_sessions.values().any(|rec| {
+            rec.client_michi_id == client_michi_id
+                && rec.expires_at_ms > now_ms
+                && rec.auth_generation == current_gen
+                && rec.membership_serial >= min_serial
+        })
     }
 
     /// Returns the RAM-only timestamp (epoch ms) of the last verified authenticated activity
@@ -409,12 +562,17 @@ impl AirCatProducerSecurityState {
     }
 
     /// Removes all active Home sessions and live activity markers for `client_michi_id`
-    /// without revoking membership (e.g. clean disconnect / expiration testing).
+    /// and bumps its authorization generation without revoking membership.
     pub fn expire_home_sessions_for_member(&self, client_michi_id: &str) {
         if let Ok(mut inner) = self.inner.lock() {
+            let gen = inner
+                .member_auth_generation
+                .entry(client_michi_id.to_string())
+                .or_insert(0);
+            *gen = gen.saturating_add(1);
             inner
                 .home_sessions
-                .retain(|_, (id, _)| id != client_michi_id);
+                .retain(|_, rec| rec.client_michi_id != client_michi_id);
             inner.member_last_activity_ms.remove(client_michi_id);
         }
     }
@@ -521,11 +679,18 @@ impl AirCatProducerSecurityState {
             if inner.revoked_members.len() < MAX_DIGEST_CACHE {
                 inner.revoked_members.insert(member.to_string());
             }
+            let gen = inner
+                .member_auth_generation
+                .entry(member.to_string())
+                .or_insert(0);
+            *gen = gen.saturating_add(1);
             inner.nonces.retain(|(id, _), _| id != member);
             inner
                 .snapshots
                 .retain(|_, s| s.authenticated_destination_michi_id != member);
-            inner.home_sessions.retain(|_, (id, _)| id != member);
+            inner
+                .home_sessions
+                .retain(|_, rec| rec.client_michi_id != member);
             inner.member_last_activity_ms.remove(member);
             inner
                 .enrollment_challenges
@@ -594,7 +759,9 @@ impl AirCatProducerSecurityState {
         inner
             .enrollment_challenges
             .retain(|_, c| c.expires_at_ms > now_ms);
-        inner.home_sessions.retain(|_, (_, exp)| *exp > now_ms);
+        inner
+            .home_sessions
+            .retain(|_, rec| rec.expires_at_ms > now_ms);
     }
 }
 

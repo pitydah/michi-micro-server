@@ -115,6 +115,9 @@ printf 'OK: tarball sha256=%s\n' "${ACTUAL_TAR_SHA}"
 printf '=== [2/18] Validating release manifest JSON ===\n'
 MANIFEST_CANONICAL="$(json_bool "${MANIFEST_PATH}" "canonical")"
 MANIFEST_ARCH="$(json_str "${MANIFEST_PATH}" "architecture")"
+MANIFEST_SERIES="$(json_str "${MANIFEST_PATH}" "release_series")"
+[ -n "${MANIFEST_SERIES}" ] || MANIFEST_SERIES="r1.7.3.x"
+SERIES_TAG_SLUG="$(printf '%s' "${MANIFEST_SERIES}" | tr -cd 'a-zA-Z0-9')"
 TARGET_IMAGE_TAG="$(json_str "${MANIFEST_PATH}" "image_tag")"
 EXPECTED_COMMIT="$(json_str "${MANIFEST_PATH}" "git_revision")"
 EXPECTED_LINK_PIN="$(json_str "${MANIFEST_PATH}" "michi_link_contract_pin")"
@@ -145,7 +148,7 @@ printf '=== [5/18] Preserving previous image with explicit rollback tag ===\n'
 docker inspect "${CONTAINER_NAME}" >/dev/null 2>&1 || fail "running container '${CONTAINER_NAME}' not found"
 PREV_IMAGE_ID="$(docker inspect --format '{{.Image}}' "${CONTAINER_NAME}")"
 PREV_IMAGE_NAME="$(docker inspect --format '{{.Config.Image}}' "${CONTAINER_NAME}")"
-ROLLBACK_IMAGE_TAG="michi-micro-server:rollback-pre-r1731-${STAMP}"
+ROLLBACK_IMAGE_TAG="michi-micro-server:rollback-pre-${SERIES_TAG_SLUG}-${STAMP}"
 docker tag "${PREV_IMAGE_ID}" "${ROLLBACK_IMAGE_TAG}"
 printf 'OK: preserved previous image %s as %s\n' "${PREV_IMAGE_NAME}" "${ROLLBACK_IMAGE_TAG}"
 
@@ -153,7 +156,7 @@ printf '=== [6/18] Extracting container environment safely (0600, ZERO secret ou
 umask 077
 mkdir -p "${BACKUP_ROOT}"
 chmod 700 "${BACKUP_ROOT}"
-BACKUP_SESSION_DIR="${BACKUP_ROOT}/pre-r1731-${STAMP}"
+BACKUP_SESSION_DIR="${BACKUP_ROOT}/pre-${SERIES_TAG_SLUG}-${STAMP}"
 mkdir -p "${BACKUP_SESSION_DIR}"
 chmod 700 "${BACKUP_SESSION_DIR}"
 
@@ -201,8 +204,18 @@ fetch_authenticated_aircat_status() {
     -b "${COOKIE_JAR}" \
     -o "${out_file}" -w '%{http_code}' \
     "https://${HTTPS_HOST}:${HTTPS_PORT}/api/v1/aircat/status")"
+  [ "${status_code}" = "200" ] || { rm -f "${COOKIE_JAR}"; fail "authenticated HTTPS /api/v1/aircat/status failed with HTTP ${status_code}"; }
+
+  # Verify authenticated HTTPS SSE channel responds 200 text/event-stream (bounded 2s probe)
+  sse_hdr="${WORKDIR}/sse.headers"
+  curl -sS --max-time 2 --cacert "${CA_CERT}" \
+    -b "${COOKIE_JAR}" \
+    -D "${sse_hdr}" -o /dev/null \
+    "https://${HTTPS_HOST}:${HTTPS_PORT}/api/v1/events/sse" >/dev/null 2>&1 || true
   rm -f "${COOKIE_JAR}"
-  [ "${status_code}" = "200" ] || fail "authenticated HTTPS /api/v1/aircat/status failed with HTTP ${status_code}"
+  grep -qi "^HTTP/.* 200" "${sse_hdr}" || fail "authenticated HTTPS /api/v1/events/sse did not return HTTP 200"
+  grep -qi "text/event-stream" "${sse_hdr}" || fail "authenticated HTTPS /api/v1/events/sse missing text/event-stream"
+  rm -f "${sse_hdr}"
 }
 
 printf '=== [7/18] Capturing pre-upgrade identity & authenticated AirCat SPKI ===\n'
@@ -234,7 +247,7 @@ ROLLBACK_CONTAINER_NAME="${CONTAINER_NAME}-rollback-${STAMP}"
 docker rename "${CONTAINER_NAME}" "${ROLLBACK_CONTAINER_NAME}"
 printf 'OK: previous container renamed to %s (stopped)\n' "${ROLLBACK_CONTAINER_NAME}"
 
-printf '=== [11/18] Launching new R1.7.3.1 container via docker run ===\n'
+printf '=== [11/18] Launching new %s container via docker run ===\n' "${MANIFEST_SERIES}"
 if ! docker run -d \
   --name "${CONTAINER_NAME}" \
   --network host \

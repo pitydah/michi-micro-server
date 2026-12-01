@@ -1672,10 +1672,70 @@ pub async fn home_auth_challenge_handler(
     }))
 }
 
+/// Validates durable SQLite `home_members` state for `client_michi_id`:
+/// - Fails closed (`503 MEMBERSHIP_STORE_UNAVAILABLE`) on SQLite error.
+/// - Fails closed (`503 MEMBERSHIP_STORE_CORRUPT`) if persisted serial is negative.
+/// - Rejects persisted revocation (`403 MEMBER_REVOKED`) and caches revocation in RAM.
+/// - Rejects rolled-back membership serials (`403 MEMBERSHIP_STALE`) using safe `u64::try_from`
+///   conversion (zero `u64 as i64` wraparound).
+/// - Permits validly Home-Root-signed memberships when no `home_members` row exists (`None`),
+///   matching the canonical Michi Home cryptographic trust model.
+async fn validate_persisted_member_anti_rollback(
+    state: &AppState,
+    home_id: &str,
+    client_michi_id: &str,
+    membership_serial: u64,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let persisted_member = michi_db::get_home_member_by_id(&state.db, home_id, client_michi_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("home_auth_session failed to query home_members: {e}");
+            aircat_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MEMBERSHIP_STORE_UNAVAILABLE",
+                "unable to verify durable Home membership state; refusing session fail-closed",
+            )
+        })?;
+    if let Some(member_rec) = persisted_member {
+        if member_rec.revoked {
+            state.aircat_security.revoke_member(client_michi_id);
+            return Err(aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "member identity is revoked in durable Home membership store",
+            ));
+        }
+        let persisted_serial = u64::try_from(member_rec.serial).map_err(|_| {
+            tracing::error!(
+                home_id = %home_id,
+                device_michi_id = %client_michi_id,
+                raw_serial = member_rec.serial,
+                "corrupt negative serial in home_members; refusing session fail-closed"
+            );
+            aircat_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MEMBERSHIP_STORE_CORRUPT",
+                "persisted Home membership serial is invalid; refusing session fail-closed",
+            )
+        })?;
+        if membership_serial < persisted_serial {
+            return Err(aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBERSHIP_STALE",
+                "membership certificate serial is superseded by a newer enrollment",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// POST /api/v1/auth/session
 ///
 /// Verifies Home membership certificate + Ed25519 challenge signature and establishes a
 /// bound HOME_MEMBERSHIP bearer session exclusively in the dedicated Home session store.
+/// Closes TOCTOU windows against concurrent revocation or re-enrollment by capturing
+/// the per-member authorization generation before SQLite reads, revalidating SQLite state
+/// immediately prior to publication, and committing via atomic CAS generation/serial check.
 pub async fn home_auth_session_handler(
     State(state): State<AppState>,
     Json(body): Json<michi_identity::types::DeviceAuthSessionRequest>,
@@ -1694,6 +1754,11 @@ pub async fn home_auth_session_handler(
             "client_michi_id does not match membership.device_michi_id",
         ));
     }
+
+    // Capture authorization generation BEFORE any SQLite reads or crypto work.
+    let observed_generation = state
+        .aircat_security
+        .member_auth_generation(&body.client_michi_id);
 
     ensure_member_authorized(
         check_home_member_authorization(&state, &home_id, &body.client_michi_id).await,
@@ -1749,37 +1814,13 @@ pub async fn home_auth_session_handler(
             }
         })?;
 
-    // Fase E Anti-Rollback Guard: when a durable Home member record exists in SQLite,
-    // reject persisted revocation and reject stale/rolled-back membership serials so
-    // superseded certificates (e.g. older roles) can never bypass a newer enrollment.
-    let persisted_member =
-        michi_db::get_home_member_by_id(&state.db, &home_id, &body.client_michi_id)
-            .await
-            .map_err(|e| {
-                tracing::error!("home_auth_session failed to query home_members: {e}");
-                aircat_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "MEMBERSHIP_STORE_UNAVAILABLE",
-                    "unable to verify durable Home membership state; refusing session fail-closed",
-                )
-            })?;
-    if let Some(member_rec) = persisted_member {
-        if member_rec.revoked {
-            state.aircat_security.revoke_member(&body.client_michi_id);
-            return Err(aircat_error(
-                StatusCode::FORBIDDEN,
-                "MEMBER_REVOKED",
-                "member identity is revoked in durable Home membership store",
-            ));
-        }
-        if (body.membership.serial as i64) < member_rec.serial {
-            return Err(aircat_error(
-                StatusCode::FORBIDDEN,
-                "MEMBERSHIP_STALE",
-                "membership certificate serial is superseded by a newer enrollment",
-            ));
-        }
-    }
+    validate_persisted_member_anti_rollback(
+        &state,
+        &home_id,
+        &body.client_michi_id,
+        body.membership.serial,
+    )
+    .await?;
 
     let server_michi_id = state.identity.michi_id().to_base64url();
     let challenge_id_str = body.challenge_id.to_string();
@@ -1802,20 +1843,74 @@ pub async fn home_auth_session_handler(
         ));
     }
 
+    // Pre-publish revalidation (R1.7.3.2 Fase C): re-verify durable revocation and membership
+    // serial immediately prior to atomic session publication so a revocation or re-enrollment
+    // committed during Ed25519 verification can never be bypassed.
+    ensure_member_authorized(
+        check_home_member_authorization(&state, &home_id, &body.client_michi_id).await,
+    )?;
+    validate_persisted_member_anti_rollback(
+        &state,
+        &home_id,
+        &body.client_michi_id,
+        body.membership.serial,
+    )
+    .await?;
+
     let mut token_bytes = [0u8; 32];
     use rand::RngCore;
     rand::rngs::OsRng.fill_bytes(&mut token_bytes);
     let session_token = format!("michi_home_{}", URL_SAFE_NO_PAD.encode(token_bytes));
 
     let ttl_secs: u64 = 3600;
-    // R1.1-M5: Single Home session authority — store ONLY in aircat_security.home_sessions,
-    // never duplicate michi_home_* tokens into the legacy SERVER_CODE TokenStore.
-    state.aircat_security.record_home_session(
-        session_token.clone(),
-        body.client_michi_id.clone(),
-        now_ms,
-        (ttl_secs as i64) * 1000,
-    );
+    let publish_now_ms = chrono::Utc::now().timestamp_millis();
+    // R1.1-M5 + R1.7.3.2 Fase C: Atomic generation + serial + revocation checked publication
+    // exclusively in the dedicated Home session store (zero locks held across async I/O).
+    state
+        .aircat_security
+        .try_record_home_session_checked(
+            session_token.clone(),
+            body.client_michi_id.clone(),
+            body.membership.serial,
+            observed_generation,
+            publish_now_ms,
+            (ttl_secs as i64) * 1000,
+        )
+        .map_err(|err| match err {
+            crate::aircat_producer_security::HomeSessionPublishError::Revoked => aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "member was revoked during authentication",
+            ),
+            crate::aircat_producer_security::HomeSessionPublishError::StaleSerial => aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBERSHIP_STALE",
+                "membership certificate serial was superseded during authentication",
+            ),
+            crate::aircat_producer_security::HomeSessionPublishError::StaleGeneration => {
+                if state
+                    .aircat_security
+                    .is_member_revoked_in_memory(&body.client_michi_id)
+                {
+                    aircat_error(
+                        StatusCode::FORBIDDEN,
+                        "MEMBER_REVOKED",
+                        "member was revoked during authentication",
+                    )
+                } else {
+                    aircat_error(
+                        StatusCode::FORBIDDEN,
+                        "MEMBERSHIP_STALE",
+                        "member authorization state changed during authentication; retry with latest membership",
+                    )
+                }
+            }
+            crate::aircat_producer_security::HomeSessionPublishError::LockPoisoned => aircat_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SESSION_STORE_UNAVAILABLE",
+                "Home session store unavailable; refusing session fail-closed",
+            ),
+        })?;
     let _ = michi_db::touch_home_member_last_seen(
         &state.db,
         &home_id,
@@ -2226,11 +2321,11 @@ pub async fn home_enrollment_approve_handler(
         }
     })?;
 
-    // Invalidate any prior in-RAM Home sessions for this device upon membership issuance/serial bump
-    // so updated roles take effect immediately, and notify WebUI admins.
+    // Atomically advance monotonic serial floor, bump auth generation, and invalidate any prior
+    // in-RAM Home sessions for this device so updated roles take effect immediately with zero TOCTOU.
     state
         .aircat_security
-        .expire_home_sessions_for_member(&membership.device_michi_id);
+        .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);
     let _ = state.tx.send(
         serde_json::json!({
             "type": "home_enrollments_updated",
@@ -2507,7 +2602,7 @@ pub async fn home_members_direct_enroll_handler(
 
     state
         .aircat_security
-        .expire_home_sessions_for_member(&membership.device_michi_id);
+        .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);
     let _ = state.tx.send(
         serde_json::json!({
             "type": "home_enrollments_updated",

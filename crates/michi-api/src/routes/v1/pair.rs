@@ -1713,7 +1713,15 @@ pub async fn qr_svg_handler(
         .into_response())
 }
 
-#[derive(Deserialize)]
+/// Legacy QR claim request body (`POST /api/v1/pair/qr/:qr_code/claim`).
+///
+/// R1.7.3.2 Fase F contract note: Mobile's `QrClaimRequest` sends `client_device_id`,
+/// whereas the server's `device_id` MUST remain strictly server-authoritative (`Uuid::new_v4()`).
+/// Omitting `#[serde(deny_unknown_fields)]` intentionally ignores unknown client-supplied
+/// identity fields (including `client_device_id`) without allowing clients to dictate
+/// authoritative `device_id`, preserving full compatibility with Mobile LOTE 07.3.1+ while
+/// ML-007 coordinates optional `device_name`/`device_type` alignment in Michi Link.
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct QrClaimBody {
     pub device_name: Option<String>,
     pub device_type: Option<String>,
