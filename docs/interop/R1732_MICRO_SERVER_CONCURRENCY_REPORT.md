@@ -1,54 +1,48 @@
-# Michi Micro Server — R1.7.3.2 Concurrency & Home TOCTOU Report
+# Michi Micro Server — R1.7.3.2 Concurrency, Home TOCTOU & Rollback Security Report
 
-- **Objetivo (Fase C):** Auditar y cerrar cualquier ventana TOCTOU entre lectura SQLite (`home_members`/`home_revocations`), validación criptográfica Ed25519, revocación/re-enrolación concurrente y publicación de sesiones Home (`michi_home_*`) en RAM.
-
----
-
-## 1. Vulnerabilidades Reales Identificadas en `6b2dc75e`
-
-1. **TOCTOU Revocación vs Emisión de Sesión (elevada a P0):**
-   - `home_auth_session_handler` verificaba revocación y `home_members` *antes* de `verify_device_auth_challenge`, y al final llamaba a `record_home_session`, que **no verificaba `inner.revoked_members`**.
-   - Una revocación ejecutada entre la consulta SQLite y `record_home_session` dejaba publicada en RAM una sesión recién creada para un miembro ya revocado.
-2. **TOCTOU Re-enrolación / Cambio de Roles vs Emisión de Sesión (P1):**
-   - Si el administrador aprobaba una re-enrolación (`serial = N+1`, ej. degradando roles) y ejecutaba `expire_home_sessions_for_member` mientras una autenticación con `serial = N` estaba en vuelo, la publicación tardía de `serial = N` sobrevivía en RAM durante 3600 s.
-3. **Cast Numérico Inseguro (`body.membership.serial as i64`) (P1):**
-   - Un serial `u64 > i64::MAX` envolvía a negativo en la comparación con `member_rec.serial: i64`, y un valor negativo corrupto en SQLite no se rechazaba con fallo cerrado.
+- **Objetivo (Fases C, D y E):** Cerrar todas las ventanas TOCTOU entre SQLite (`home_members`/`home_revocations`), verificación Ed25519, revocación/re-enrolación/cancelación concurrente, lock envenenado y publicación en RAM de sesiones Home (`michi_home_*`), y declarar con precisión el límite estructural ante restauración externa de `/config`.
+- **Commits de cierre:** `64d831a1425ae7dfeb70c2094a0172502c9984f9` + **`cb10dc36c67da7e3058f7a5b623facec877bb714`**.
 
 ---
 
-## 2. Mecanismo de Cierre Implementado (Cero Locks Globales en I/O, Cero Deadlocks)
+## 1. Vulnerabilidades Cerradas
 
-Se implementó un protocolo de **generación de autorización monotónica por miembro + piso de serial en RAM + revalidación DB pre-publicación**:
-
-1. **Captura inicial (sin lock en I/O):** Al inicio de `home_auth_session_handler`, se lee `observed_generation = state.aircat_security.member_auth_generation(&client_michi_id)`.
-2. **Validación segura de serial:** `u64::try_from(member_rec.serial)` rechaza filas corruptas (`< 0`) con `503 MEMBERSHIP_STORE_CORRUPT` y seriales inferiores con `403 MEMBERSHIP_STALE`. Si no existe fila en `home_members` (`None`), se respeta el modelo criptográfico canónico de Michi Home (membresía firmada por Root Authority válida salvo revocación).
-3. **Revalidación pre-publicación:** Inmediatamente tras verificar la firma Ed25519 del challenge y antes de insertar la sesión, se re-verifican `check_home_member_authorization` y `validate_persisted_member_anti_rollback`.
-4. **Publicación atómica CAS en RAM (`try_record_home_session_checked`):** Bajo el mutex interno de `AirCatProducerSecurityState` (puro RAM, nanosegundos):
-   - Rechaza `Revoked` si `revoked_members` contiene al miembro.
-   - Rechaza `StaleGeneration` si `member_auth_generation != observed_generation` (hubo revocación, re-enrolación o expiración concurrente).
-   - Rechaza `StaleSerial` si `membership_serial < member_min_serial`.
-   - Eleva monotónicamente `member_min_serial = max(floor, membership_serial)` y aplica rotación single-session (R15-09).
-5. **Invalidación coordinada en escritores:**
-   - `home_revoke_handler`: invoca `revoke_member` inmediatamente tras persistir la revocación (bloqueando RAM + subiendo generación + purgando sesiones y snapshots).
-   - `home_enrollment_approve_handler` y `home_members_direct_enroll_handler`: invocan `advance_member_serial_and_expire(device_michi_id, serial)` tras `COMMIT` SQLite.
-6. **Doble defensa en lectura (`lookup_home_session`):** Verifica `!revoked_members`, `rec.auth_generation == current_gen` y `rec.membership_serial >= member_min_serial`.
+1. **TOCTOU Revocación / Re-enrolación vs Emisión de Sesión (`64d831a142`):**
+   - Protocolo sin locks globales en I/O: generación monotónica por miembro (`member_auth_generation`) + piso de serial en RAM (`member_min_serial`) + revalidación DB pre-publicación + publicación atómica CAS (`try_record_home_session_checked`) + verificación espejo en `lookup_home_session`.
+2. **Cast Numérico Inseguro (`64d831a142`):**
+   - `u64::try_from(member_rec.serial)` evita wraparound para `u64 > i64::MAX` y falla cerrado (`503 MEMBERSHIP_STORE_CORRUPT`) ante filas corruptas `< 0`.
+3. **Lock Envenenado Fail-Closed (`cb10dc36c6`):**
+   - `AirCatProducerSecurityState::is_lock_poisoned()` y `is_member_revoked_in_memory()` (`unwrap_or(true)`) garantizan fallo cerrado; `check_home_member_authorization` comprueba `is_lock_poisoned()` antes de consultar SQLite y devuelve `HomeMemberAuthorizationState::Indeterminate` (`503 REVOCATION_STORE_UNAVAILABLE`).
+4. **Cancelación de Futuro HTTP entre `COMMIT` y Expiración RAM (`cb10dc36c6`):**
+   - `MemberSessionInvalidationGuard` (RAII síncrono, cero locks retenidos a través de `.await`) en `home_enrollment_approve_handler` y `home_members_direct_enroll_handler` garantiza que, si el handler Axum es cancelado justo tras el `COMMIT` SQLite y antes de llegar a `advance_member_serial_and_expire`, `Drop` ejecuta `expire_home_sessions_for_member` de forma inmediata y sin deadlock.
+5. **Convergencia de Semántica de Error con Mobile `62a4e6d0` (`cb10dc36c6`):**
+   - En `home_auth_session_handler`, cuando `try_record_home_session_checked` retorna `HomeSessionPublishError::StaleGeneration`:
+     - Si el miembro fue revocado → `403 MEMBER_REVOKED`.
+     - Si `body.membership.serial < member_min_serial` → `403 MEMBERSHIP_STALE` (Mobile `HomeSessionAuthority.kt` borra el certificado local superado y exige nuevo QR).
+     - Si `body.membership.serial >= member_min_serial` (bump transitorio de generación sin reemplazo de serial) → **`503 SESSION_STORE_UNAVAILABLE`** (Mobile conserva el certificado vigente y entra en `BACKOFF`/reintento sin destruir la membresía).
 
 ---
 
-## 3. Matriz de Pruebas Deterministas Ejecutadas (`interop_r1_7_3_2_convergence_tests.rs`)
+## 2. Límite Estructural Honesto ante Restauración Externa de Backups (Fase D)
 
-| # | Escenario exigido (§8) | Técnica de prueba | Resultado |
+- En un contenedor ZimaOS de volumen único (`/config`), cualquier archivo o base de datos almacenado dentro de `/config` se restaura simultáneamente cuando el operador ejecuta `--mode full-with-config` o restaura externamente el directorio `/config` completo.
+- Sin un almacén monotónico externo fuera del volumen (fuera del alcance de ZimaOS single-volume y Michi Link `v1+r1.7.2+ml006-locked`), es **estructuralmente imposible** garantizar persistencia anti-rollback frente a la sobreescritura arbitraria de `/config` por un backup antiguo.
+- **Política operativa implementada (`scripts/zimaos_rollback_r1731_docker_run.sh`):**
+  1. **`--mode container-only` es el rollback seguro por defecto** siempre que `/config/michi.db` esté íntegro: preserva todas las revocaciones Home, cambios de rol y seriales monotónicos ocurridos tras el upgrade (verificado en contenedor vivo).
+  2. **`--mode full-with-config` queda restringido a corrupción confirmada de SQLite**, imprime advertencia explícita de seguridad y obliga a auditar/re-aplicar revocaciones Home inmediatamente tras restaurar.
+
+---
+
+## 3. Matriz de Pruebas Deterministas Ejecutadas (`interop_r1_7_3_2_convergence_tests.rs`, 9/9 PASS)
+
+| # | Escenario | Técnica | Resultado |
 |---|---|---|---|
-| 1 | Revocación durante autenticación | `tokio::sync::Barrier` en `AirCatProducerSecurityState` + 10 carreras HTTP concurrentes `auth/session` vs `home/revoke` | **PASS** (`Err(Revoked)` / token nunca usable) |
-| 2 | Re-enrollment durante autenticación | `tokio::sync::Barrier` entre lectura de gen y `advance_member_serial_and_expire` | **PASS** (`Err(StaleGeneration)` y `Err(StaleSerial)`) |
-| 3 | Cambio de roles durante emisión | Re-enrolación con roles reducidos + barrera + rechazo de certificado v1 | **PASS** (`403 MEMBERSHIP_STALE`) |
-| 4 | Dos aprobaciones concurrentes | `tokio::join!` + `Barrier` sobre mismo `request_id` (`BEGIN IMMEDIATE`) | **PASS** (1× `200 OK`, 1× `409 CONFLICT`) |
-| 5 | Dos emisiones simultáneas de sesión | `tokio::join!` + `Barrier` con 2 challenges válidos | **PASS** (R15-09: exactamente 1 sesión activa) |
-| 6 | Serial anterior (`< persisted`) | Certificado v1 tras aprobar v2 | **PASS** (`403 MEMBERSHIP_STALE`) |
-| 7 | Serial duplicado (`== persisted`) | Re-autenticación con certificado v2 vigente | **PASS** (`200 OK`) |
-| 8 | Serial inesperadamente superior (`> persisted`) | Certificado válido firmado por Root Authority con `serial = v2 + 50` | **PASS** (`200 OK` y eleva piso RAM a `v2 + 50`) |
-| 9 | Conversión segura de tipos numéricos | `serial = (i64::MAX as u64) + 7` (sin wraparound) y DB corrupta `serial = -5` | **PASS** (`200 OK` / `503 MEMBERSHIP_STORE_CORRUPT`) |
-| 10 | Registro persistente inexistente (`None`) | Certificado Root-firmado sin fila en `home_members` | **PASS** (`200 OK` según modelo criptográfico canónico) |
-| 11 | Base de datos temporalmente inaccesible | `state.db.close().await` antes de `POST /api/v1/auth/session` | **PASS** (`503 REVOCATION_STORE_UNAVAILABLE` / `MEMBERSHIP_STORE_UNAVAILABLE`) |
-| 12 | Reinicio durante transición | Nuevo `AppState` sobre el mismo SQLite tras re-enrolación | **PASS** (v1 sigue rechazado `403 MEMBERSHIP_STALE`) |
-| 13 | Restauración de estado obsoleto | Intento de volver a `v2` cuando RAM observó `v2 + 50` (en proceso bloqueado; post-reinicio la fuente autoritativa es el SQLite restaurado) | **PASS** (bloqueo en proceso verificado; límite post-backup documentado) |
+| 1 | Revocación durante autenticación | `tokio::sync::Barrier` + 10 carreras HTTP concurrentes | **PASS** (`Err(Revoked)`, token jamás usable) |
+| 2 | Re-enrolación / degradación de roles durante emisión | `Barrier` entre lectura de gen y `advance_member_serial_and_expire` | **PASS** (`403 MEMBERSHIP_STALE`) |
+| 3 | Bump transitorio de generación con serial vigente | `expire_home_sessions_for_member` concurrente sin subir serial | **PASS** (`503 SESSION_STORE_UNAVAILABLE`, preserva cert Mobile) |
+| 4 | Cancelación de futuro HTTP tras `COMMIT` SQLite | `MemberSessionInvalidationGuard` drop sin disarm | **PASS** (expira sesiones RAM síncronamente) |
+| 5 | Dos aprobaciones concurrentes del mismo `request_id` | `tokio::join!` + `Barrier` (`BEGIN IMMEDIATE`) | **PASS** (1× `200 OK`, 1× `409 CONFLICT`) |
+| 6 | Dos emisiones simultáneas de sesión | `tokio::join!` + `Barrier` (R15-09) | **PASS** (exactamente 1 sesión activa) |
+| 7 | Serial anterior / duplicado / superior / `> i64::MAX` / corrupto `< 0` | Casos límite directos sobre SQLite y RAM | **PASS** (`403` / `200` / `200` / `200` / `503 MEMBERSHIP_STORE_CORRUPT`) |
+| 8 | Registro `home_members` inexistente (`None`) y DB cerrada | Modelo Root Authority + `state.db.close().await` | **PASS** (`200 OK` / `503 *_STORE_UNAVAILABLE`) |
+| 9 | Reinicio durante transición + rollback seguro `--mode container-only` | Nuevo `AppState` + prueba real Docker con SQLite vivo | **PASS** (`403 MEMBERSHIP_STALE` / `403 MEMBER_REVOKED`) |

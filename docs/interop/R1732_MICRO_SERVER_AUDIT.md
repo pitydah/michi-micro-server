@@ -1,64 +1,45 @@
-# Michi Micro Server — R1.7.3.2 Final Convergence Audit
+# Michi Micro Server — R1.7.3.2 Final Closure Audit
 
-- **Fecha:** 2026-11-30
+- **Fecha:** 2026-11-30 / 2026-12-01 UTC
 - **Repositorio:** `pitydah/michi-micro-server`
 - **Rama:** `fix/r173-pairing-recovery` (Draft PR #27 → `refactor/killcritic-interop-r1`)
-- **HEAD inicial auditado:** `6b2dc75e02dc1889c8b9a7e24f9557ddef7f4920` (CI Run `46465240610`: `23/23 PASS`, 3 publish skipped)
-- **Baseline previo:** `a1d04ec7a696521452f5c5069e4bc82fd43dc5bb`
-- **Referencias externas (solo lectura):**
-  - `pitydah/michi-music-mobile`: HEAD `97a327d619f12d9f4a2574934e6844525e1b19d6` (código funcional `26e46e2f39f3fa235b9bd766b8382361ba5ab140`, PR #33, CI `46522797740` 9/9 PASS)
-  - `pitydah/michi-link`: `c21692c8a47e6d141df8d3a26fed619a1cc531ff` (`v1+r1.7.2+ml006-locked`)
+- **HEAD de partida del cierre final:** `6c65f7ca92061f7615176e0b687d33bc0f4efdd9` (código funcional previo `64d831a1425ae7dfeb70c2094a0172502c9984f9`, CI Run `46543780800`: **23/23 PASS**, 3 publish skipped)
+- **Commit funcional definitivo R1.7.3.2:** `cb10dc36c67da7e3058f7a5b623facec877bb714`
+- **Referencias externas (estrictamente solo lectura, sin modificar):**
+  - `pitydah/michi-music-mobile`: HEAD `c01631d9ec088e4a21534214fa0a93b4b3255d40`, código funcional `b5c9af5f2dd4f2914c15d400b38df9e1322f0c9b` (PR #33, commits `62a4e6d0` + `b5c9af5f`, CI código Run `46544195795` 9/9 PASS, CI docs Run `46548541776` 9/9 PASS; APK definitivo `versionCode 841`, SHA-256 `09bdb91f4f23b09ea7b29d0d5035790702d7a25838e3d58ffb26d63624ed52d3`).
+  - `pitydah/michi-link`: `c21692c8a47e6d141df8d3a26fed619a1cc531ff` (`v1+r1.7.2+ml006-locked`).
 
 ---
 
-## 1. Inventario de Skills Utilizadas y Metodologías Aplicadas (§5)
+## 1. Disciplina de Verificación y Metodología
 
 | Disciplina | Estado en entorno Antigravity | Aplicación real en R1.7.3.2 |
 |---|---|---|
-| `code-review` | Instalada (`coderabbit/skills/code-review/SKILL.md`) | Revisión sistemática de diffs y bordes de seguridad/concurrencia. |
-| Systematic debugging | Metodología aplicada manualmente | Reproducción determinista del bug de debounce en `app.js` + trazado de funciones muertas y ventanas TOCTOU en `aircat.rs`. |
-| Test-driven development (TDD) | Metodología aplicada manualmente | Suite determinista Node (`10/10`) para Fase B + suite Rust con barreras `tokio::sync::Barrier` (`7/7`) para Fases C/E/F/H. |
-| Verification before completion | Metodología aplicada manualmente | Re-ejecución completa de `fmt`, `clippy -D warnings`, `cargo test --workspace` (`686/686`), contratos, Chromium E2E, build OCI canónico y certificación cruzada contra Mobile real. |
-| Rust / Concurrency / Security / Networking / Docker / Architecture | Metodologías aplicadas manualmente | Endurecimiento CAS/generación por miembro sin locks en I/O, protección CSWSH + cap/timeout WS, CA privada saliente en `rustls`, build OCI canónico `linux/amd64`. |
-| Auditoría estética WebUI / Quiet Hi-Fi | **EXCLUIDA POR MANDATO (§3)** | Cero cambios estéticos CSS/HTML/logo/branding/favicon/Quiet Hi-Fi. |
+| `code-review` | Instalada (`coderabbit/skills/code-review/SKILL.md`) | Auditoría de bordes de seguridad WS/CSWSH, TOCTOU, códigos de error y diffs sin regresiones visuales. |
+| Systematic debugging | Aplicada | Reproducción determinista de bugs de debounce/starvation/post-logout, fallo de esquema en CSWSH y fallback silencioso Bearer→Cookie. |
+| TDD & Concurrency testing | Aplicada | Suite Node (`14/14`) + suite Rust con barreras `tokio::sync::Barrier` (`9/9`) + validación real en contenedor Docker vivo. |
+| Verification before completion | Aplicada | `fmt`, `clippy -D warnings`, `cargo test --workspace` (`688/688`), contratos WebUI/Stream, Playwright/pytest (`7/7`), build OCI canónico AMD64, certificación cruzada Mobile real y rollback seguro. |
+| Estética WebUI / Quiet Hi-Fi | **EXCLUIDA POR MANDATO (§3)** | Cero modificaciones en CSS, HTML, branding, logos, favicon o `r1731_webui_visual_only.patch`. |
 
 ---
 
-## 2. Separación de Cambios Mezclados en Commit R1.7.3.1 `6b2dc75e` (§4)
+## 2. Separación de Cambios Históricos R1.7.3.1 (`6b2dc75e`)
 
-Se auditó cada archivo y hunk de `6b2dc75e02dc1889c8b9a7e24f9557ddef7f4920` (19 archivos, `+1149 / -33`). **No se revierte ni reescribe la historia remota**; los cambios visuales quedan preservados intactos, excluidos de las métricas de interoperabilidad y exportados como patch no destructivo en `docs/interop/patches/r1731_webui_visual_only.patch`.
-
-### 2.1 Cambios de Interoperabilidad Puros (16 archivos)
-- `Cargo.lock` — dependencia `tokio-tungstenite` TLS `rustls-tls-webpki-roots`.
-- `apps/michi-server/src/main.rs` — ALPN `http/1.1` + `serve_connection_with_upgrades`.
-- `crates/michi-api/Cargo.toml` — feature `rustls-tls-webpki-roots`.
-- `crates/michi-api/src/lib.rs` — preservación `wss://` / `https://` → `wss://` en peers sync.
-- `crates/michi-api/src/routes/v1/aircat.rs` — anti-rollback SQLite `home_members` + eventos `home_enrollments_updated` + expiración sesiones RAM.
-- `crates/michi-api/src/routes/v1/events.rs` — pre-auth `Cookie`/`Bearer` en handshake WS upgrade.
-- `crates/michi-api/src/routes/v1/pair.rs` — eventos `pairing_sessions_updated` (0 PIN) + `Retry-After: 60` en `429`.
-- `crates/michi-db/src/lib.rs` — `get_home_member_by_id`.
-- `crates/michi-api/tests/interop_r1_7_3_1_security_tests.rs` — pruebas Fase B/C/E.
-- `docs/interop/R1731_MICRO_SERVER_*.md` (7 archivos) — evidencia documental R1.7.3.1.
-
-### 2.2 Cambios Funcionales WebUI Indispensables para Interoperabilidad (1 archivo + 1 hunk)
-- `crates/michi-api/static/app.js` (hunks `@@ -1330,6 +1330,23 @@`, `@@ -1337,6 +1354,12 @@`, `@@ -1349,17 +1372,28 @@`) — suscripción live `wss://` para auto-refresco de sesiones PIN y Home.
-- `tests/e2e/test_r173_pairing_browser_e2e.py` (hunk 1: `@@ -592,8 +592,12 @@`) — verificación de renderizado live de PIN por `wss://` sin refresco manual.
-
-### 2.3 Cambios Visuales WebUI (Preservados de Forma Independiente — Excluidos de Interop)
-- `crates/michi-api/static/styles.css` (3 hunks: `@@ -187,7 +187,7 @@`, `@@ -288,7 +288,7 @@`, `@@ -582,13 +582,33 @@`) — `aspect-ratio` en logo/hero y visibilidad del logo en sidebar colapsado. Exportado de forma trazable a `docs/interop/patches/r1731_webui_visual_only.patch`.
-- `tests/e2e/test_r173_pairing_browser_e2e.py` (hunk 2: `@@ -627,5 +631,63 @@`) — verificación multi-viewport de identidad visual. Mantenida como protección no bloqueante del repo, fuera del alcance R1.7.3.2.
+Preservada intacta sin reescribir historia remota: `docs/interop/patches/r1731_webui_visual_only.patch` aísla los 3 hunks visuales de `styles.css` del commit `6b2dc75e`. Ni `64d831a142` ni `cb10dc36c6` tocan ningún archivo CSS/HTML/estético.
 
 ---
 
-## 3. Hallazgos Confirmados en R1.7.3.2 (P0 – P3)
+## 3. Hallazgos Confirmados y Cerrados en R1.7.3.2 (Convergencia + Cierre Final)
 
-| ID | Sev. | Área | Hallazgo confirmado en `6b2dc75e` | Resolución R1.7.3.2 |
+| ID | Sev. | Fase | Hallazgo confirmado | Commit de cierre |
 |---|---|---|---|---|
-| **R1732-C01** | **P0 (elevado)** | Fase C (Home TOCTOU) | En `home_auth_session_handler` existía ventana TOCTOU entre la lectura SQLite (`get_home_member_by_id`), la verificación Ed25519 y `record_home_session`: una revocación o re-enrolación/cambio de roles concurrente podía dejar publicada una sesión nueva para un miembro ya revocado o con serial obsoleto (además `record_home_session` no verificaba `revoked_members`). | **CORREGIDO:** Generación monotónica por miembro (`member_auth_generation`) + piso de serial (`member_min_serial`) + revalidación DB pre-publicación + publicación atómica `try_record_home_session_checked` + verificación en `lookup_home_session` + `advance_member_serial_and_expire`. Verificado con barreras deterministas `tokio::sync::Barrier`. |
-| **R1732-C02** | **P1** | Fase C (Conversión numérica) | `(body.membership.serial as i64) < member_rec.serial` realizaba cast estrecho `u64 as i64`, produciendo wraparound negativo para seriales `> i64::MAX` y no detectando seriales negativos corruptos en SQLite. | **CORREGIDO:** Conversión segura `u64::try_from(member_rec.serial)` con fallo cerrado `503 MEMBERSHIP_STORE_CORRUPT` si `< 0`. |
-| **R1732-B01** | **P1** | Fase B (Debounce eventos) | `scheduleLivePairingRefresh(kind)` compartía un único temporizador sobrescribiendo `kind`: `pairing` → `home_enrollment` dentro de 150 ms perdía el refresco de PIN; además invocaba funciones inexistentes (`loadPairedDevices`, `loadHomeEnrollmentPending`, `loadHomeMembers`), convirtiendo `home_enrollments_updated` en un no-op silencioso, y carecía de fencing ante respuestas fuera de orden. | **CORREGIDO:** `createLiveRefreshCoordinator` acumula categorías pendientes, coalesca repetidos, evita duplicados concurrentes (`inFlight`/`dirty`), invoca las funciones reales (`loadPairingSessions`, `loadEcosystemDevices`, `refreshHomeEnrollmentRequests`, `refreshHomeRoster`, `loadHomeTrustInfo`) y agrega secuencias monotónicas (`_pairingSessionsReqSeq`, `_homeEnrollmentsReqSeq`) para descartar respuestas obsoletas. |
-| **R1732-E01** | **P1** | Fase E (CSWSH WebSocket) | `events_handler` y `/api/ws` aceptaban `Cookie: michi_web_session` sin validar `Origin` contra `Host`, permitiendo Cross-Site WebSocket Hijacking desde orígenes terceros. | **CORREGIDO:** `validate_ws_cookie_origin` rechaza orígenes cruzados o `null` con `403 CSWSH_ORIGIN_MISMATCH` en upgrades con cookie, preservando `same-origin` y `Authorization: Bearer`. |
-| **R1732-E02** | **P1** | Fase E (WS Timeout / Cap / Leaks) | `handle_events_socket` esperaba indefinidamente el primer frame `{"token":"..."}` sin timeout ni tope de conexiones no autenticadas, y no abortaba la tarea hermana en `tokio::select!`. | **CORREGIDO:** Semáforo acotado (`MAX_UNAUTH_WS_HANDSHAKES = 32`, `429 WS_UNAUTH_LIMIT`), timeout `10s` (`AUTH_TIMEOUT`) y `.abort()` explícito de la tarea perdedora en `events.rs` y `ws.rs`. |
-| **R1732-E03** | **P1** | Fase E (Peer TLS CA privada) | `start_sync_peers` usaba `tokio_tungstenite::connect_async` solo con raíces WebPKI públicas, sin soporte para CA privada de laboratorio/Home en peers `wss://`. | **CORREGIDO:** `build_outbound_ws_tls_connector` carga raíces WebPKI + CA privada PEM opcional (`MICHI_SYNC_CA_CERT_PATH` / `MICHI_TLS_CA_CERT_PATH`) con validación X.509 estricta (cero bypass). |
-| **R1732-F01** | **P2** | Fase F (QR Legacy `client_device_id`) | Mobile envía `QrClaimRequest { client_device_id }` mientras Micro espera `QrClaimBody { device_name?, device_type? }`. | **AUDITADO Y CERRADO:** `device_id` debe seguir siendo 100% autoritativo del servidor (`Uuid::new_v4()`); ignorar `client_device_id` preserva compatibilidad con Mobile sin delegar identidad al cliente. Documentada propuesta futura ML-007 sin modificar Michi Link. |
-| **R1732-I01** | **P0 (cierre)** | Fase I (Certificación cruzada) | R1.7.3.1 había cruzado Mobile contra `a1d04ec7` previo al cierre `6b2dc75e`. | **RESUELTO EN R1.7.3.2:** Certificación cruzada ejecutada contra el contenedor Docker canónico R1.7.3.2 exacto usando los tests reales de Mobile (`M71LabMicroTest` y `M71HomeLabTest`). |
+| **R1732-C01** | **P0** | C | TOCTOU entre lectura SQLite, verificación Ed25519 y `record_home_session` frente a revocación o re-enrolación concurrente. | `64d831a142` |
+| **R1732-C02** | **P1** | C | Cast inseguro `body.membership.serial as i64` con riesgo de wraparound en seriales `> i64::MAX` y falta de rechazo a seriales negativos corruptos. | `64d831a142` |
+| **R1732-C03** | **P1** | C | Lock envenenado en `AirCatProducerSecurityState` no fallaba cerrado en `check_home_member_authorization`, y una cancelación del futuro HTTP entre `COMMIT` SQLite y `advance_member_serial_and_expire` podía omitir la expiración en RAM. | **`cb10dc36c6`** (`is_lock_poisoned`, `unwrap_or(true)`, `MemberSessionInvalidationGuard` RAII) |
+| **R1732-D01** | **P2** | D | Política de rollback `--mode full-with-config` carecía de advertencia explícita de seguridad sobre posible reversión de revocaciones Home/roles/seriales al restaurar SQLite pre-upgrade. | **`cb10dc36c6`** (aviso en script + `--mode container-only` recomendado por defecto) |
+| **R1732-E01** | **P1** | E | `StaleGeneration` transitorio en `home_auth_session_handler` respondía siempre `403 MEMBERSHIP_STALE`, lo cual en Mobile `62a4e6d0` (`HomeSessionAuthority.kt`) elimina el certificado local aunque el serial siga vigente. | **`cb10dc36c6`** (`503 SESSION_STORE_UNAVAILABLE` si `serial >= member_min_serial`; `403 MEMBERSHIP_STALE` solo si `serial < member_min_serial`; `403 MEMBER_REVOKED` si revocado) |
+| **R1732-F01** | **P1** | F | CSWSH en `/api/v1/events` y `/api/ws` sin validación `Origin` contra `Host`, más ausencia de cap/timeout/aborto en primera trama WS y falta de CA privada en `start_sync_peers`. | `64d831a142` |
+| **R1732-F02** | **P1** | F | Un header `Authorization: Bearer invalido` no verificado eximía la validación CSWSH de `Origin` y `extract_token_from_headers` caía silenciosamente a `Cookie: michi_web_session`; además faltaba coherencia de esquema `http`/`https`, rechazo de múltiples headers `Origin`/`Host` o `Host` malformado, y cobertura del timeout WS sobre `is_event_token_still_valid()`. | **`cb10dc36c6`** (`validate_ws_cookie_origin_strict`, `extract_bearer_token_from_headers`, cero fallback a cookie, timeout unificado) |
+| **R1732-G01** | **P1** | G | Debounce único sobrescribía `pairing` ↔ `home_enrollment`, funciones muertas en `app.js` y respuestas fuera de orden. | `64d831a142` |
+| **R1732-G02** | **P2** | G | Posible inanición del debounce bajo ráfagas continuas y potencial render tardío de PINs/solicitudes Home tras logout o cambio de usuario si una petición en vuelo resolvía después de `teardownProtected()`. | **`cb10dc36c6`** (`maxWaitMs = 1000`, `_authEpoch`, `_liveRefreshCoordinator.reset()`, revalidación `canPerformProtectedAction()` tras cada `await`) |
+| **R1732-H01** | **P2** | H/I | Validación live en contenedor Docker de AirCat FLAC original + Range 206 + Michi Control/Queue + SSE live con cierre por revocación + rollback seguro `--mode container-only`. | **`cb10dc36c6`** (verificado en contenedor vivo) |
