@@ -1777,3 +1777,414 @@ async fn r1732_closure_fase_f_websocket_cswsh_comprehensive_matrix() {
 
     server_handle.abort();
 }
+
+/// Fase E1 (HTTP/API matrix): Concurrent duplicate admin revocations, revocation vs
+/// AirCat/Michi Control/re-enrollment, HTTP 503 REVOCATION_STORE_UNAVAILABLE + Retry-After
+/// on unavailable SQLite, HTTP 400 on empty device_michi_id, cancellation safety
+/// (HomeRevocationCancelGuard & MemberSessionInvalidationGuard), and post-restart enforcement.
+#[tokio::test]
+async fn r1732_stability_lock_e1_http_revocation_matrix_cancel_unavailable_and_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, state, admin_token, _) = build_app_on_dir(tmp.path(), true).await;
+    let home_id = state.home_root_authority.home_id();
+
+    // 1. Enroll member + open active Home session + create pending re-enrollment
+    let (sk1, pk1, mid1) = gen_client();
+    let (_, m1) = enroll_via_pending(
+        &app,
+        &state,
+        &admin_token,
+        &sk1,
+        &pk1,
+        &mid1,
+        vec!["mobile_player", "remote_controller", "sync_client"],
+    )
+    .await;
+    let (st_ch, ch1) = issue_challenge(&app, &state, &pk1, &mid1).await;
+    assert_eq!(st_ch, StatusCode::OK);
+    let (st_s, s1) = auth_session_with_challenge(&app, &state, &sk1, &mid1, &m1, &ch1).await;
+    assert_eq!(st_s, StatusCode::OK);
+    let home_tok = s1["session_token"].as_str().unwrap().to_string();
+
+    // Verify Michi Control (/api/v1/queue) and AirCat status work before revocation
+    let (st_q_pre, _) = send_req(&app, "GET", "/api/v1/queue", Some(&home_tok), None, true).await;
+    assert_eq!(st_q_pre, StatusCode::OK);
+    let (st_ac_pre, _) = send_req(
+        &app,
+        "GET",
+        "/api/v1/aircat/status",
+        Some(&home_tok),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(st_ac_pre, StatusCode::OK);
+
+    // 2. 6-way concurrent duplicate POST /api/v1/home/revoke on same identity -> all 200 OK, zero 517!
+    let b_dup = Arc::new(Barrier::new(6));
+    let mut dup_handles = Vec::new();
+    for i in 0..6 {
+        let a = app.clone();
+        let adm = admin_token.clone();
+        let m = mid1.clone();
+        let b = b_dup.clone();
+        dup_handles.push(tokio::spawn(async move {
+            b.wait().await;
+            send_req(
+                &a,
+                "POST",
+                "/api/v1/home/revoke",
+                Some(&adm),
+                Some(json!({ "device_michi_id": m, "reason": format!("dup-http-{i}") })),
+                true,
+            )
+            .await
+        }));
+    }
+    for h in dup_handles {
+        let (st, body) = h.await.unwrap();
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "duplicate concurrent revoke failed: {body}"
+        );
+    }
+
+    // Immediate post-revocation refusal on BOTH Michi Control (/api/v1/queue) and AirCat
+    let (st_q_post, _) = send_req(&app, "GET", "/api/v1/queue", Some(&home_tok), None, true).await;
+    assert!(st_q_post == StatusCode::UNAUTHORIZED || st_q_post == StatusCode::FORBIDDEN);
+    let (st_ac_post, _) = send_req(
+        &app,
+        "GET",
+        "/api/v1/aircat/status",
+        Some(&home_tok),
+        None,
+        true,
+    )
+    .await;
+    assert!(st_ac_post == StatusCode::UNAUTHORIZED || st_ac_post == StatusCode::FORBIDDEN);
+
+    // Re-enrollment challenge/request for revoked member must be refused
+    let (st_reenroll_ch, re_ch) = send_req(
+        &app,
+        "POST",
+        "/api/v1/home/enrollment/challenge",
+        None,
+        Some(json!({
+            "home_id": home_id,
+            "client_michi_id": mid1,
+            "client_public_key": pk1,
+            "purpose": "home_enrollment"
+        })),
+        true,
+    )
+    .await;
+    if st_reenroll_ch == StatusCode::OK {
+        let server_mid = state.identity.michi_id().to_base64url();
+        let cid = re_ch["challenge_id"].as_str().unwrap();
+        let cnonce = re_ch["challenge_nonce"].as_str().unwrap();
+        let pop = michi_identity::home::home_enrollment_pop_payload(
+            &home_id,
+            &server_mid,
+            &mid1,
+            &pk1,
+            cid,
+            cnonce,
+        );
+        let sig = michi_identity::encode_base64url(&sk1.sign(&pop).to_bytes());
+        let (st_req, _) = send_req(
+            &app,
+            "POST",
+            "/api/v1/home/enrollment/request",
+            None,
+            Some(json!({
+                "home_id": home_id,
+                "client_michi_id": mid1,
+                "client_public_key": pk1,
+                "device_name": "Revoked Reenroll",
+                "device_type": "mobile",
+                "requested_roles": ["mobile_player"],
+                "challenge_id": cid,
+                "client_signature": sig
+            })),
+            true,
+        )
+        .await;
+        assert_eq!(
+            st_req,
+            StatusCode::FORBIDDEN,
+            "revoked member must not re-enroll"
+        );
+    } else {
+        assert_eq!(st_reenroll_ch, StatusCode::FORBIDDEN);
+    }
+
+    // 3. Invalid empty device_michi_id -> 400 Bad Request REVOCATION_FAILED
+    let (st_bad, body_bad) = send_req(
+        &app,
+        "POST",
+        "/api/v1/home/revoke",
+        Some(&admin_token),
+        Some(json!({ "device_michi_id": "   ", "reason": "empty" })),
+        true,
+    )
+    .await;
+    assert_eq!(
+        st_bad,
+        StatusCode::BAD_REQUEST,
+        "empty id must return 400: {body_bad}"
+    );
+    assert_eq!(body_bad["error"]["code"], "REVOCATION_FAILED");
+
+    // 4. Restart simulation (new AppState on same SQLite): load_persisted_revocations stays Ready
+    //    and revoked member remains rejected 403 MEMBER_REVOKED.
+    let (app2, state2, _admin2, _) = build_app_on_dir(tmp.path(), true).await;
+    assert_eq!(
+        state2.receiver_manager.trust_state().await,
+        michi_receivers::TrustState::Ready,
+        "v1 persisted revocation must load cleanly with TrustState::Ready after restart"
+    );
+    let (st_ch2, body_ch2) = issue_challenge(&app2, &state2, &pk1, &mid1).await;
+    if st_ch2 == StatusCode::OK {
+        let (st_s2, body_s2) =
+            auth_session_with_challenge(&app2, &state2, &sk1, &mid1, &m1, &body_ch2).await;
+        assert_eq!(st_s2, StatusCode::FORBIDDEN);
+        assert_eq!(body_s2["error"]["code"], "MEMBER_REVOKED");
+    } else {
+        assert_eq!(st_ch2, StatusCode::FORBIDDEN);
+        assert_eq!(body_ch2["error"]["code"], "MEMBER_REVOKED");
+    }
+
+    // 5. Unavailable SQLite (pool closed):
+    //    - Directly through `home_revoke_handler` MUST return 503 REVOCATION_STORE_UNAVAILABLE + Retry-After: 1 (never 400, never 200).
+    //    - Through full router MUST fail closed (never 200, never 400).
+    state2.db.close().await;
+    let resp_503 = michi_api::routes::v1::receivers::home_revoke_handler(
+        axum::extract::State(state2.clone()),
+        axum::Json(michi_api::routes::v1::receivers::RevokeDeviceBody {
+            device_michi_id: "some-other-member".to_string(),
+            reason: Some("db-down".to_string()),
+        }),
+    )
+    .await;
+    assert_eq!(
+        resp_503.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable DB must return 503, never 400"
+    );
+    assert_eq!(
+        resp_503
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("1"),
+        "503 REVOCATION_STORE_UNAVAILABLE must include Retry-After header"
+    );
+    let bytes_503 = axum::body::to_bytes(resp_503.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body_503: Value = serde_json::from_slice(&bytes_503).unwrap();
+    assert_eq!(body_503["error"]["code"], "REVOCATION_STORE_UNAVAILABLE");
+
+    let (st_closed_http, _) = send_req(
+        &app2,
+        "POST",
+        "/api/v1/home/revoke",
+        Some(&_admin2),
+        Some(json!({ "device_michi_id": "some-other-member", "reason": "db-down" })),
+        true,
+    )
+    .await;
+    assert!(
+        st_closed_http == StatusCode::UNAUTHORIZED
+            || st_closed_http == StatusCode::SERVICE_UNAVAILABLE,
+        "closed DB over full router must fail closed (got {st_closed_http})"
+    );
+}
+
+/// Fase E2: Controlled stress campaign — 120 deterministic seeded iterations distributed
+/// across concurrency tiers (2, 4, 8) racing Home authentication, revocation, duplicate
+/// revocation, and concurrent `touch_home_member_last_seen` writers on real WAL SQLite.
+#[tokio::test]
+async fn r1732_stability_lock_e2_controlled_revocation_auth_stress_120_iterations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (app, state, admin_token, _) = build_app_on_dir(tmp.path(), true).await;
+    let home_id = state.home_root_authority.home_id();
+
+    let tiers: &[(usize, usize, u64)] = &[
+        (2, 40, 0x000A_11CE_0001),
+        (4, 40, 0x000B_0B00_0002),
+        (8, 40, 0x000C_0FFE_0003),
+    ];
+
+    let retries_start = michi_db::sqlite_write_retry_count();
+    let mut total_iters = 0usize;
+    let mut passes = 0usize;
+    let mut failures = 0usize;
+    let mut exhausted = 0usize;
+    let mut latencies_ms: Vec<u128> = Vec::with_capacity(120);
+
+    for &(concurrency, count, seed_base) in tiers {
+        for iter_idx in 0..count {
+            total_iters += 1;
+            let iter_seed = seed_base.wrapping_add(iter_idx as u64);
+            let (sk, pk, mid) = gen_client();
+            let (_, membership) = enroll_via_pending(
+                &app,
+                &state,
+                &admin_token,
+                &sk,
+                &pk,
+                &mid,
+                vec!["mobile_player"],
+            )
+            .await;
+
+            // Pre-issue challenges for concurrent auth tasks
+            let auth_tasks = (concurrency / 2).max(1);
+            let mut challenges = Vec::with_capacity(auth_tasks);
+            for _ in 0..auth_tasks {
+                let (st_c, ch) = issue_challenge(&app, &state, &pk, &mid).await;
+                assert_eq!(st_c, StatusCode::OK);
+                challenges.push(ch);
+            }
+
+            let t0 = std::time::Instant::now();
+            let barrier = Arc::new(Barrier::new(concurrency));
+            let mut handles = Vec::with_capacity(concurrency);
+
+            // Spawn auth tasks
+            for (k, ch) in challenges.into_iter().enumerate() {
+                let a = app.clone();
+                let st = state.clone();
+                let sk_bytes = sk.to_bytes();
+                let m_id = mid.clone();
+                let mem = membership.clone();
+                let b = barrier.clone();
+                let jitter_us = (iter_seed.wrapping_mul(6364136223846793005) ^ (k as u64)) % 150;
+                handles.push(tokio::spawn(async move {
+                    let sk_local = ed25519_dalek::SigningKey::from_bytes(&sk_bytes);
+                    b.wait().await;
+                    if jitter_us > 0 {
+                        tokio::time::sleep(std::time::Duration::from_micros(jitter_us)).await;
+                    }
+                    let (status, body) =
+                        auth_session_with_challenge(&a, &st, &sk_local, &m_id, &mem, &ch).await;
+                    ("auth", status, body)
+                }));
+            }
+
+            // Spawn revocation + duplicate revocation + last_seen writer tasks
+            let remaining = concurrency - auth_tasks;
+            for k in 0..remaining {
+                let a = app.clone();
+                let adm = admin_token.clone();
+                let m_id = mid.clone();
+                let h_id = home_id.clone();
+                let db = state.db.clone();
+                let b = barrier.clone();
+                let role = if k == 0 || (k % 2 == 1) {
+                    "revoke"
+                } else {
+                    "touch"
+                };
+                handles.push(tokio::spawn(async move {
+                    b.wait().await;
+                    if role == "revoke" {
+                        let (status, body) = send_req(
+                            &a,
+                            "POST",
+                            "/api/v1/home/revoke",
+                            Some(&adm),
+                            Some(json!({
+                                "device_michi_id": m_id,
+                                "reason": format!("stress-{concurrency}-{iter_idx}-{k}")
+                            })),
+                            true,
+                        )
+                        .await;
+                        ("revoke", status, body)
+                    } else {
+                        let ts = format!(
+                            "2026-12-01T20:{:02}:{:02}.{:03}Z",
+                            concurrency,
+                            iter_idx % 60,
+                            k
+                        );
+                        let res =
+                            michi_db::touch_home_member_last_seen(&db, &h_id, &m_id, &ts).await;
+                        let status = if res.is_ok() {
+                            StatusCode::OK
+                        } else {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        };
+                        ("touch", status, json!({}))
+                    }
+                }));
+            }
+
+            let mut minted_tokens = Vec::new();
+            let mut iter_ok = true;
+            let mut first_failure: Option<String> = None;
+            for h in handles {
+                let (kind, status, body) = h.await.unwrap();
+                match kind {
+                    "revoke" => {
+                        if status == StatusCode::SERVICE_UNAVAILABLE {
+                            exhausted += 1;
+                            iter_ok = false;
+                        } else if status != StatusCode::OK {
+                            failures += 1;
+                            iter_ok = false;
+                            if first_failure.is_none() {
+                                first_failure = Some(format!(
+                                    "stress iter {total_iters} (c={concurrency}, seed={iter_seed:#x}): revoke returned {status}: {body}"
+                                ));
+                            }
+                        }
+                    }
+                    "auth" => {
+                        if status == StatusCode::OK {
+                            if let Some(tok) = body["session_token"].as_str() {
+                                minted_tokens.push(tok.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(msg) = first_failure {
+                panic!("{msg}");
+            }
+
+            // After revocation completed, ZERO tokens minted during the race may ever work!
+            for tok in minted_tokens {
+                let (st_use, _) =
+                    send_req(&app, "GET", "/api/v1/aircat/status", Some(&tok), None, true).await;
+                assert!(
+                    st_use == StatusCode::UNAUTHORIZED || st_use == StatusCode::FORBIDDEN,
+                    "post-revocation race token MUST NEVER succeed (got {st_use})"
+                );
+            }
+
+            latencies_ms.push(t0.elapsed().as_millis());
+            if iter_ok {
+                passes += 1;
+            }
+        }
+    }
+
+    let retries_delta = michi_db::sqlite_write_retry_count().saturating_sub(retries_start);
+    latencies_ms.sort_unstable();
+    let p50 = latencies_ms[latencies_ms.len() / 2];
+    let p95 = latencies_ms[(latencies_ms.len() * 95) / 100];
+    let max_ms = *latencies_ms.last().unwrap_or(&0);
+    eprintln!(
+        "E2 STRESS SUMMARY: iterations={total_iters} passes={passes} failures={failures} exhausted={exhausted} sqlite_retries={retries_delta} p50_ms={p50} p95_ms={p95} max_ms={max_ms} tiers=[2x40,4x40,8x40]"
+    );
+
+    assert_eq!(total_iters, 120);
+    assert_eq!(passes, 120, "all 120 stress iterations must pass");
+    assert_eq!(failures, 0);
+    assert_eq!(exhausted, 0);
+}

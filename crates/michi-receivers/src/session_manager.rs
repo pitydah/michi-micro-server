@@ -30,6 +30,27 @@ impl std::fmt::Display for TrustState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevokeDeviceError {
+    NotConfigured,
+    InvalidRequest(String),
+    Conflict(String),
+    TransientStorage(String),
+}
+
+impl std::fmt::Display for RevokeDeviceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotConfigured => write!(f, "HomeRootAuthority not configured"),
+            Self::InvalidRequest(msg) => write!(f, "{msg}"),
+            Self::Conflict(msg) => write!(f, "{msg}"),
+            Self::TransientStorage(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for RevokeDeviceError {}
+
 /// Supervised heartbeat task handle holding cancellation token and background join handle.
 #[derive(Debug)]
 pub struct ReceiverSupervisorHandle {
@@ -657,19 +678,26 @@ impl ReceiverSessionManager {
         &self,
         device_michi_id: &str,
         reason: &str,
-    ) -> Result<michi_identity::types::HomeDeviceRevocationDto, String> {
-        let auth_guard = self.home_authority.read().await;
-        let auth = auth_guard
-            .as_ref()
-            .ok_or_else(|| "HomeRootAuthority not configured".to_string())?;
+    ) -> Result<michi_identity::types::HomeDeviceRevocationDto, RevokeDeviceError> {
+        let device_michi_id = device_michi_id.trim();
+        if device_michi_id.is_empty() {
+            return Err(RevokeDeviceError::InvalidRequest(
+                "device_michi_id must not be empty".to_string(),
+            ));
+        }
 
-        let now = chrono::Utc::now().to_rfc3339();
-        let revocation = auth.issue_revocation(&auth.home_id(), device_michi_id, &now, reason);
+        // Snapshot home authority + targets WITHOUT holding any async RwLock across DB I/O or retries.
+        let (auth, targets) = {
+            let auth_guard = self.home_authority.read().await;
+            let auth = auth_guard
+                .as_ref()
+                .ok_or(RevokeDeviceError::NotConfigured)?
+                .clone();
+            drop(auth_guard);
 
-        // Compute targets for durable outbox: all registered receivers EXCEPT the device being revoked
-        let targets: Vec<(String, String, String)> = {
             let reg = self.registry.read().await;
-            reg.receivers
+            let targets: Vec<(String, String, String)> = reg
+                .receivers
                 .iter()
                 .filter(|(id, e)| {
                     !e.base_url.is_empty()
@@ -683,34 +711,68 @@ impl ReceiverSessionManager {
                         e.base_url.clone(),
                     )
                 })
-                .collect()
+                .collect();
+            (auth, targets)
         };
 
-        // 1. Durable DB persistence first!
-        if let Some(ref pool) = self.db_pool {
-            let canon = michi_identity::home::canonical_revocation_bytes(
-                &auth.home_id(),
-                device_michi_id,
-                &now,
-                reason,
-            );
+        let home_id = auth.home_id();
+
+        // 1. Durable atomic DB persistence first (BEGIN IMMEDIATE + bounded transient retry,
+        //    covering home_revocations + home_members.revoked=1 + pending enrollment rejection
+        //    + revocation_outbox in a single atomic transaction; zero RAM locks held during waits).
+        let revocation = if let Some(ref pool) = self.db_pool {
             use base64::Engine;
-            let signed_payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&canon);
-            let p_rev = michi_db::PersistedHomeRevocation {
-                id: uuid::Uuid::new_v4().to_string(),
-                home_id: auth.home_id(),
-                revoked_device_michi_id: device_michi_id.to_string(),
-                revoked_at: now.clone(),
-                reason: reason.to_string(),
-                version: 1,
-                signature: revocation.signature.clone(),
-                signed_payload,
-                created_at: now.clone(),
-            };
-            michi_db::persist_home_revocation_transaction(pool, &p_rev, &targets)
-                .await
-                .map_err(|e| format!("Failed to persist revocation to database: {e}"))?;
-        }
+            let persisted = michi_db::persist_or_issue_home_revocation_transaction(
+                pool,
+                &home_id,
+                device_michi_id,
+                &targets,
+                |version| {
+                    let now = chrono::Utc::now().to_rfc3339();
+                    let dto = auth.issue_revocation(&home_id, device_michi_id, &now, reason);
+                    let canon = michi_identity::home::canonical_revocation_bytes(
+                        &home_id,
+                        device_michi_id,
+                        &now,
+                        reason,
+                    );
+                    let signed_payload =
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&canon);
+                    michi_db::PersistedHomeRevocation {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        home_id: home_id.clone(),
+                        revoked_device_michi_id: device_michi_id.to_string(),
+                        revoked_at: now.clone(),
+                        reason: reason.to_string(),
+                        version,
+                        signature: dto.signature,
+                        signed_payload,
+                        created_at: now,
+                    }
+                },
+            )
+            .await
+            .map_err(|e| {
+                let msg = format!("Failed to persist revocation to database: {e}");
+                if michi_db::is_db_error_transient_storage(&e) {
+                    RevokeDeviceError::TransientStorage(msg)
+                } else {
+                    RevokeDeviceError::Conflict(msg)
+                }
+            })?;
+
+            michi_identity::types::HomeDeviceRevocationDto {
+                version: u32::try_from(persisted.version).unwrap_or(1),
+                home_id: persisted.home_id,
+                revoked_device_michi_id: persisted.revoked_device_michi_id,
+                revoked_at: persisted.revoked_at,
+                reason: persisted.reason,
+                signature: persisted.signature,
+            }
+        } else {
+            let now = chrono::Utc::now().to_rfc3339();
+            auth.issue_revocation(&home_id, device_michi_id, &now, reason)
+        };
 
         // 2. In-memory state update
         {

@@ -2267,38 +2267,74 @@ pub async fn home_enrollment_pending_handler(
     })))
 }
 
-/// Synchronous RAII guard that guarantees in-RAM Home session invalidation and
-/// authorization generation bump even if the enclosing Axum task is cancelled right
-/// as SQLite commits an enrollment/re-enrollment transaction (R1.7.3.2 Fase C).
-struct MemberSessionInvalidationGuard<'a> {
-    security: &'a crate::aircat_producer_security::AirCatProducerSecurityState,
-    member_id: Option<String>,
+/// Synchronous RAII guard that guarantees immediate in-RAM Home session invalidation
+/// AND durable SQLite-backed serial-floor reconciliation even if the enclosing Axum task
+/// is cancelled right as SQLite commits an enrollment/re-enrollment transaction
+/// (R1.7.3.2 Fase C / Stability Lock Fase D3).
+struct MemberSessionInvalidationGuard {
+    security: std::sync::Arc<crate::aircat_producer_security::AirCatProducerSecurityState>,
+    db: sqlx::SqlitePool,
+    home_id: String,
+    armed_member: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
-impl<'a> MemberSessionInvalidationGuard<'a> {
+impl MemberSessionInvalidationGuard {
     fn new(
-        security: &'a crate::aircat_producer_security::AirCatProducerSecurityState,
+        security: std::sync::Arc<crate::aircat_producer_security::AirCatProducerSecurityState>,
+        db: sqlx::SqlitePool,
+        home_id: String,
         member_id: Option<String>,
     ) -> Self {
         Self {
             security,
-            member_id,
+            db,
+            home_id,
+            armed_member: std::sync::Arc::new(std::sync::Mutex::new(member_id)),
         }
     }
 
-    fn arm(&mut self, member_id: String) {
-        self.member_id = Some(member_id);
+    fn arm_handle(&self) -> std::sync::Arc<std::sync::Mutex<Option<String>>> {
+        self.armed_member.clone()
     }
 
-    fn disarm(&mut self) {
-        self.member_id = None;
+    fn arm(&self, member_id: String) {
+        if let Ok(mut guard) = self.armed_member.lock() {
+            *guard = Some(member_id);
+        }
+    }
+
+    fn disarm(&self) {
+        if let Ok(mut guard) = self.armed_member.lock() {
+            *guard = None;
+        }
     }
 }
 
-impl Drop for MemberSessionInvalidationGuard<'_> {
+impl Drop for MemberSessionInvalidationGuard {
     fn drop(&mut self) {
-        if let Some(ref member_id) = self.member_id {
-            self.security.expire_home_sessions_for_member(member_id);
+        let member_id = match self.armed_member.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(_) => None,
+        };
+        if let Some(member_id) = member_id {
+            // Synchronously purge live RAM sessions and bump auth generation (zero locks across .await).
+            self.security.expire_home_sessions_for_member(&member_id);
+            // Reconcile the monotonic RAM serial floor from durable SQLite without falsely
+            // advancing the floor if SQLite rolled back the cancelled transaction.
+            let security = self.security.clone();
+            let db = self.db.clone();
+            let home_id = self.home_id.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Ok(Some(rec)) =
+                        michi_db::get_home_member_by_id(&db, &home_id, &member_id).await
+                    {
+                        if let Ok(serial) = u64::try_from(rec.serial) {
+                            security.advance_member_serial_and_expire(&member_id, serial);
+                        }
+                    }
+                });
+            }
         }
     }
 }
@@ -2319,12 +2355,18 @@ pub async fn home_enrollment_approve_handler(
     let issued_at = chrono::Utc::now().to_rfc3339();
     let override_roles = body.and_then(|Json(b)| b.roles);
 
-    let mut invalidation_guard = MemberSessionInvalidationGuard::new(&state.aircat_security, None);
+    let invalidation_guard = MemberSessionInvalidationGuard::new(
+        state.aircat_security.clone(),
+        state.db.clone(),
+        home_id.clone(),
+        None,
+    );
     if let Ok(Some(pending_rec)) =
         michi_db::get_home_enrollment_by_id_db(&state.db, &request_id.to_string()).await
     {
         invalidation_guard.arm(pending_rec.client_michi_id);
     }
+    let guard_arm_handle = invalidation_guard.arm_handle();
 
     let (_updated, membership) = michi_db::approve_home_enrollment_atomic_db(
         &state.db,
@@ -2334,6 +2376,11 @@ pub async fn home_enrollment_approve_handler(
         &issued_at,
         ENROLLMENT_CLAIM_TTL_MS,
         |row, serial| {
+            // Ensure the cancellation guard is armed with the exact member identity
+            // even if the pre-check query failed or raced before BEGIN IMMEDIATE.
+            if let Ok(mut g) = guard_arm_handle.lock() {
+                *g = Some(row.client_michi_id.clone());
+            }
             let requested: Vec<michi_identity::Role> =
                 serde_json::from_str(&row.requested_roles_json).unwrap_or_default();
             let raw_roles = override_roles
@@ -2635,8 +2682,10 @@ pub async fn home_members_direct_enroll_handler(
 
     let issued_at = chrono::Utc::now().to_rfc3339();
     let roles_json = serde_json::to_string(&validated_roles).unwrap_or_else(|_| "[]".to_string());
-    let mut invalidation_guard = MemberSessionInvalidationGuard::new(
-        &state.aircat_security,
+    let invalidation_guard = MemberSessionInvalidationGuard::new(
+        state.aircat_security.clone(),
+        state.db.clone(),
+        home_id.clone(),
         Some(body.client_michi_id.clone()),
     );
     let membership = michi_db::direct_enroll_home_member_atomic_db(

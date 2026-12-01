@@ -25,6 +25,92 @@ pub enum DbError {
     InvalidData(String),
 }
 
+static SQLITE_WRITE_RETRY_COUNT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Returns total transient SQLite write retries executed since process start
+/// (observability counter for concurrency & stress verification).
+pub fn sqlite_write_retry_count() -> u64 {
+    SQLITE_WRITE_RETRY_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Extracts the numeric SQLite primary or extended error code if present.
+pub fn sqlite_extended_error_code(err: &sqlx::Error) -> Option<i32> {
+    err.as_database_error()
+        .and_then(|db_err| db_err.code())
+        .and_then(|code| code.parse::<i32>().ok())
+}
+
+/// Returns `true` ONLY for transient SQLite contention errors that are safe to
+/// retry from a fresh `BEGIN IMMEDIATE` transaction (new WAL snapshot):
+/// - `5`   (`SQLITE_BUSY`)
+/// - `261` (`SQLITE_BUSY_RECOVERY`)
+/// - `517` (`SQLITE_BUSY_SNAPSHOT`)
+/// - `773` (`SQLITE_BUSY_TIMEOUT`)
+/// - `6`   (`SQLITE_LOCKED`)
+/// - `262` (`SQLITE_LOCKED_SHAREDCACHE`)
+/// - `sqlx::Error::PoolTimedOut`
+///
+/// Never classifies integrity/constraint violations, corruption, invalid data,
+/// or closed-pool errors as retryable busy contention.
+pub fn is_sqlite_transient_busy_error(err: &sqlx::Error) -> bool {
+    if matches!(err, sqlx::Error::PoolTimedOut) {
+        return true;
+    }
+    matches!(
+        sqlite_extended_error_code(err),
+        Some(5 | 261 | 517 | 773 | 6 | 262)
+    )
+}
+
+/// Returns `true` when a `DbError` represents transient/unavailable storage
+/// (busy/locked/pool-timeout/pool-closed/IO/worker-crashed) rather than a
+/// client/contract/version error (`InvalidData`, `Migration`, constraint).
+pub fn is_db_error_transient_storage(err: &DbError) -> bool {
+    match err {
+        DbError::Sqlx(sqlx_err) => {
+            if is_sqlite_transient_busy_error(sqlx_err) {
+                return true;
+            }
+            matches!(
+                sqlx_err,
+                sqlx::Error::PoolClosed | sqlx::Error::Io(_) | sqlx::Error::WorkerCrashed
+            )
+        }
+        DbError::InvalidData(_) | DbError::Migration(_) => false,
+    }
+}
+
+const SQLITE_WRITE_MAX_ATTEMPTS: u32 = 8;
+const SQLITE_WRITE_MAX_BUDGET_MS: u64 = 5_000;
+
+fn sqlite_retry_backoff(attempt: u32) -> std::time::Duration {
+    // Exponential backoff (10ms -> 20ms -> 40ms -> ... capped at 500ms) + bounded jitter.
+    let exp_ms = 10u64
+        .saturating_mul(1u64 << attempt.saturating_sub(1).min(6))
+        .min(500);
+    let seq = SQLITE_WRITE_RETRY_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let jitter_ms = (seq.wrapping_mul(2654435761) ^ u64::from(attempt)) % 17;
+    std::time::Duration::from_millis(exp_ms.saturating_add(jitter_ms))
+}
+
+fn should_retry_sqlite_attempt(
+    err: &sqlx::Error,
+    attempt: u32,
+    started: std::time::Instant,
+) -> Option<std::time::Duration> {
+    if attempt >= SQLITE_WRITE_MAX_ATTEMPTS || !is_sqlite_transient_busy_error(err) {
+        return None;
+    }
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    if elapsed_ms >= SQLITE_WRITE_MAX_BUDGET_MS {
+        return None;
+    }
+    let delay = sqlite_retry_backoff(attempt);
+    let remaining_ms = SQLITE_WRITE_MAX_BUDGET_MS.saturating_sub(elapsed_ms);
+    Some(delay.min(std::time::Duration::from_millis(remaining_ms.max(1))))
+}
+
 fn ensure_db_parent_dir(database_url: &str) -> Result<(), DbError> {
     // Strip sqlite:// or sqlite: prefix and any query params to get the file path.
     // Works for: sqlite:///path/to/db.db, sqlite:/path, sqlite:./path, :memory:
@@ -1801,15 +1887,29 @@ pub async fn touch_home_member_last_seen(
     device_michi_id: &str,
     last_seen_at: &str,
 ) -> Result<(), DbError> {
-    sqlx::query(
-        "UPDATE home_members SET last_seen_at = ? WHERE home_id = ? AND device_michi_id = ?",
-    )
-    .bind(last_seen_at)
-    .bind(home_id)
-    .bind(device_michi_id)
-    .execute(pool)
-    .await?;
-    Ok(())
+    let started = std::time::Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        match sqlx::query(
+            "UPDATE home_members SET last_seen_at = ? WHERE home_id = ? AND device_michi_id = ?",
+        )
+        .bind(last_seen_at)
+        .bind(home_id)
+        .bind(device_michi_id)
+        .execute(pool)
+        .await
+        {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(DbError::Sqlx(e));
+            }
+        }
+    }
 }
 
 async fn migration_055(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), DbError> {
@@ -1910,91 +2010,118 @@ pub async fn create_home_enrollment_request_db(
     now_ms: i64,
     max_pending: i64,
 ) -> Result<(), HomeEnrollmentDbError> {
-    let mut conn = pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let started = std::time::Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => tx,
+            Err(e) => {
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e)));
+            }
+        };
 
-    let result: Result<(), HomeEnrollmentDbError> = async {
-        // Expire stale pending requests
-        sqlx::query(
-            "UPDATE home_enrollment_requests
-             SET status = 'expired'
-             WHERE status = 'pending' AND expires_at_ms <= ?",
-        )
-        .bind(now_ms)
-        .execute(&mut *conn)
-        .await?;
+        let result: Result<(), HomeEnrollmentDbError> = async {
+            // Expire stale pending requests
+            sqlx::query(
+                "UPDATE home_enrollment_requests
+                 SET status = 'expired'
+                 WHERE status = 'pending' AND expires_at_ms <= ?",
+            )
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await?;
 
-        // Refuse if device is already revoked in durable store
-        let revoked_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM home_revocations
-             WHERE home_id = ? AND revoked_device_michi_id = ?",
-        )
-        .bind(&rec.home_id)
-        .bind(&rec.client_michi_id)
-        .fetch_one(&mut *conn)
-        .await?;
-        if revoked_count > 0 {
-            return Err(HomeEnrollmentDbError::MemberRevoked);
-        }
+            // Refuse if device is already revoked in durable store
+            let revoked_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM home_revocations
+                 WHERE home_id = ? AND revoked_device_michi_id = ?",
+            )
+            .bind(&rec.home_id)
+            .bind(&rec.client_michi_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if revoked_count > 0 {
+                return Err(HomeEnrollmentDbError::MemberRevoked);
+            }
 
-        // Supersede any prior pending request from the same device to avoid duplicate queue entries
-        sqlx::query(
-            "UPDATE home_enrollment_requests
-             SET status = 'expired'
-             WHERE home_id = ? AND client_michi_id = ? AND status = 'pending'",
-        )
-        .bind(&rec.home_id)
-        .bind(&rec.client_michi_id)
-        .execute(&mut *conn)
-        .await?;
+            // Supersede any prior pending request from the same device to avoid duplicate queue entries
+            sqlx::query(
+                "UPDATE home_enrollment_requests
+                 SET status = 'expired'
+                 WHERE home_id = ? AND client_michi_id = ? AND status = 'pending'",
+            )
+            .bind(&rec.home_id)
+            .bind(&rec.client_michi_id)
+            .execute(&mut *tx)
+            .await?;
 
-        let active_pending: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM home_enrollment_requests
-             WHERE home_id = ? AND status = 'pending' AND expires_at_ms > ?",
-        )
-        .bind(&rec.home_id)
-        .bind(now_ms)
-        .fetch_one(&mut *conn)
-        .await?;
-        if active_pending >= max_pending {
-            return Err(HomeEnrollmentDbError::QueueFull);
-        }
+            let active_pending: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM home_enrollment_requests
+                 WHERE home_id = ? AND status = 'pending' AND expires_at_ms > ?",
+            )
+            .bind(&rec.home_id)
+            .bind(now_ms)
+            .fetch_one(&mut *tx)
+            .await?;
+            if active_pending >= max_pending {
+                return Err(HomeEnrollmentDbError::QueueFull);
+            }
 
-        sqlx::query(
-            "INSERT INTO home_enrollment_requests (
-                request_id, home_id, client_michi_id, client_public_key, device_name,
-                device_type, requested_roles_json, claim_token_hash, status, membership_json,
-                created_at, expires_at, expires_at_ms, resolved_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&rec.request_id)
-        .bind(&rec.home_id)
-        .bind(&rec.client_michi_id)
-        .bind(&rec.client_public_key)
-        .bind(&rec.device_name)
-        .bind(&rec.device_type)
-        .bind(&rec.requested_roles_json)
-        .bind(&rec.claim_token_hash)
-        .bind(&rec.status)
-        .bind(&rec.membership_json)
-        .bind(&rec.created_at)
-        .bind(&rec.expires_at)
-        .bind(rec.expires_at_ms)
-        .bind(&rec.resolved_at)
-        .execute(&mut *conn)
-        .await?;
-        Ok(())
-    }
-    .await;
-
-    match result {
-        Ok(()) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await?;
+            sqlx::query(
+                "INSERT INTO home_enrollment_requests (
+                    request_id, home_id, client_michi_id, client_public_key, device_name,
+                    device_type, requested_roles_json, claim_token_hash, status, membership_json,
+                    created_at, expires_at, expires_at_ms, resolved_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&rec.request_id)
+            .bind(&rec.home_id)
+            .bind(&rec.client_michi_id)
+            .bind(&rec.client_public_key)
+            .bind(&rec.device_name)
+            .bind(&rec.device_type)
+            .bind(&rec.requested_roles_json)
+            .bind(&rec.claim_token_hash)
+            .bind(&rec.status)
+            .bind(&rec.membership_json)
+            .bind(&rec.created_at)
+            .bind(&rec.expires_at)
+            .bind(rec.expires_at_ms)
+            .bind(&rec.resolved_at)
+            .execute(&mut *tx)
+            .await?;
             Ok(())
         }
-        Err(e) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            Err(e)
+        .await;
+
+        match result {
+            Ok(()) => match tx.commit().await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e)));
+                }
+            },
+            Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e))) => {
+                drop(tx);
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e)));
+            }
+            Err(e) => {
+                drop(tx);
+                return Err(e);
+            }
         }
     }
 }
@@ -2112,18 +2239,18 @@ pub async fn get_home_enrollment_by_id_db(
 }
 
 async fn allocate_serial_in_conn(
-    conn: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>,
+    conn: &mut sqlx::SqliteConnection,
     home_id: &str,
 ) -> Result<u64, sqlx::Error> {
     let existing_member_max: Option<i64> =
         sqlx::query_scalar("SELECT MAX(serial) FROM home_members WHERE home_id = ?")
             .bind(home_id)
-            .fetch_one(&mut **conn)
+            .fetch_one(&mut *conn)
             .await?;
     let counter_val: Option<i64> =
         sqlx::query_scalar("SELECT last_serial FROM home_serial_counters WHERE home_id = ?")
             .bind(home_id)
-            .fetch_optional(&mut **conn)
+            .fetch_optional(&mut *conn)
             .await?;
     let base = existing_member_max
         .unwrap_or(1)
@@ -2136,14 +2263,16 @@ async fn allocate_serial_in_conn(
     )
     .bind(home_id)
     .bind(next)
-    .execute(&mut **conn)
+    .execute(&mut *conn)
     .await?;
     Ok(next as u64)
 }
 
-/// Atomically approves a pending Home enrollment inside a SQLite `BEGIN IMMEDIATE`
-/// transaction, preventing double-approval races, duplicate serial numbers, and
-/// approving concurrently revoked devices.
+/// Atomically approves a pending Home enrollment inside a SQLx-managed SQLite
+/// `BEGIN IMMEDIATE` transaction (automatic rollback on cancellation/error) with
+/// bounded transient retry on `SQLITE_BUSY`/`SQLITE_BUSY_SNAPSHOT`, preventing
+/// double-approval races, duplicate serial numbers, and approving concurrently
+/// revoked devices.
 pub async fn approve_home_enrollment_atomic_db<T, F>(
     pool: &SqlitePool,
     home_id: &str,
@@ -2151,145 +2280,179 @@ pub async fn approve_home_enrollment_atomic_db<T, F>(
     now_ms: i64,
     issued_at: &str,
     claim_ttl_ms: i64,
-    sign_membership: F,
+    mut sign_membership: F,
 ) -> Result<(PersistedHomeEnrollment, T), HomeEnrollmentDbError>
 where
-    F: FnOnce(&PersistedHomeEnrollment, u64) -> Result<(T, String, String), HomeEnrollmentDbError>,
+    F: FnMut(&PersistedHomeEnrollment, u64) -> Result<(T, String, String), HomeEnrollmentDbError>,
 {
-    let mut conn = pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let started = std::time::Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => tx,
+            Err(e) => {
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e)));
+            }
+        };
 
-    let result: Result<(PersistedHomeEnrollment, T), HomeEnrollmentDbError> = async {
-        #[allow(clippy::type_complexity)]
-        let row = sqlx::query_as::<
-            _,
-            (
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                Option<String>,
-                String,
-                String,
-                i64,
-                Option<String>,
-            ),
-        >(
-            "SELECT request_id, home_id, client_michi_id, client_public_key, device_name,
-                    device_type, requested_roles_json, claim_token_hash, status, membership_json,
-                    created_at, expires_at, expires_at_ms, resolved_at
-             FROM home_enrollment_requests
-             WHERE request_id = ? AND home_id = ?",
-        )
-        .bind(request_id)
-        .bind(home_id)
-        .fetch_optional(&mut *conn)
-        .await?
-        .map(map_enrollment_row)
-        .ok_or(HomeEnrollmentDbError::NotFound)?;
-
-        if row.status != "pending" {
-            return Err(HomeEnrollmentDbError::AlreadyResolved);
-        }
-        if row.expires_at_ms <= now_ms {
-            sqlx::query(
-                "UPDATE home_enrollment_requests SET status = 'expired' WHERE request_id = ?",
+        let result: Result<(PersistedHomeEnrollment, T), HomeEnrollmentDbError> = async {
+            #[allow(clippy::type_complexity)]
+            let row = sqlx::query_as::<
+                _,
+                (
+                    String,
+                    String,
+                    String,
+                    String,
+                    String,
+                    String,
+                    String,
+                    String,
+                    String,
+                    Option<String>,
+                    String,
+                    String,
+                    i64,
+                    Option<String>,
+                ),
+            >(
+                "SELECT request_id, home_id, client_michi_id, client_public_key, device_name,
+                        device_type, requested_roles_json, claim_token_hash, status, membership_json,
+                        created_at, expires_at, expires_at_ms, resolved_at
+                 FROM home_enrollment_requests
+                 WHERE request_id = ? AND home_id = ?",
             )
             .bind(request_id)
-            .execute(&mut *conn)
+            .bind(home_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(map_enrollment_row)
+            .ok_or(HomeEnrollmentDbError::NotFound)?;
+
+            if row.status != "pending" {
+                return Err(HomeEnrollmentDbError::AlreadyResolved);
+            }
+            if row.expires_at_ms <= now_ms {
+                sqlx::query(
+                    "UPDATE home_enrollment_requests SET status = 'expired' WHERE request_id = ?",
+                )
+                .bind(request_id)
+                .execute(&mut *tx)
+                .await?;
+                return Err(HomeEnrollmentDbError::Expired);
+            }
+
+            let revoked_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM home_revocations
+                 WHERE home_id = ? AND revoked_device_michi_id = ?",
+            )
+            .bind(home_id)
+            .bind(&row.client_michi_id)
+            .fetch_one(&mut *tx)
             .await?;
-            return Err(HomeEnrollmentDbError::Expired);
+            if revoked_count > 0 {
+                return Err(HomeEnrollmentDbError::MemberRevoked);
+            }
+
+            let serial = allocate_serial_in_conn(&mut tx, home_id).await?;
+            let (membership_val, granted_roles_json, membership_json) =
+                sign_membership(&row, serial)?;
+
+            sqlx::query(
+                "INSERT INTO home_members (
+                    device_michi_id, home_id, device_public_key, device_name, device_type,
+                    roles_json, membership_json, serial, issued_at, revoked, last_seen_at, created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                 ON CONFLICT(device_michi_id) DO UPDATE SET
+                    home_id = excluded.home_id,
+                    device_public_key = excluded.device_public_key,
+                    device_name = excluded.device_name,
+                    device_type = excluded.device_type,
+                    roles_json = excluded.roles_json,
+                    membership_json = excluded.membership_json,
+                    serial = excluded.serial,
+                    issued_at = excluded.issued_at,
+                    revoked = 0,
+                    last_seen_at = excluded.last_seen_at",
+            )
+            .bind(&row.client_michi_id)
+            .bind(home_id)
+            .bind(&row.client_public_key)
+            .bind(&row.device_name)
+            .bind(&row.device_type)
+            .bind(&granted_roles_json)
+            .bind(&membership_json)
+            .bind(serial as i64)
+            .bind(issued_at)
+            .bind(issued_at)
+            .bind(issued_at)
+            .execute(&mut *tx)
+            .await?;
+
+            let new_exp_ms = now_ms.saturating_add(claim_ttl_ms);
+            sqlx::query(
+                "UPDATE home_enrollment_requests
+                 SET status = 'approved',
+                     membership_json = ?,
+                     expires_at_ms = ?,
+                     resolved_at = ?
+                 WHERE request_id = ?",
+            )
+            .bind(&membership_json)
+            .bind(new_exp_ms)
+            .bind(issued_at)
+            .bind(request_id)
+            .execute(&mut *tx)
+            .await?;
+
+            let mut updated = row;
+            updated.status = "approved".to_string();
+            updated.membership_json = Some(membership_json);
+            updated.expires_at_ms = new_exp_ms;
+            updated.resolved_at = Some(issued_at.to_string());
+            Ok((updated, membership_val))
         }
+        .await;
 
-        let revoked_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM home_revocations
-             WHERE home_id = ? AND revoked_device_michi_id = ?",
-        )
-        .bind(home_id)
-        .bind(&row.client_michi_id)
-        .fetch_one(&mut *conn)
-        .await?;
-        if revoked_count > 0 {
-            return Err(HomeEnrollmentDbError::MemberRevoked);
-        }
-
-        let serial = allocate_serial_in_conn(&mut conn, home_id).await?;
-        let (membership_val, granted_roles_json, membership_json) = sign_membership(&row, serial)?;
-
-        sqlx::query(
-            "INSERT INTO home_members (
-                device_michi_id, home_id, device_public_key, device_name, device_type,
-                roles_json, membership_json, serial, issued_at, revoked, last_seen_at, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-             ON CONFLICT(device_michi_id) DO UPDATE SET
-                home_id = excluded.home_id,
-                device_public_key = excluded.device_public_key,
-                device_name = excluded.device_name,
-                device_type = excluded.device_type,
-                roles_json = excluded.roles_json,
-                membership_json = excluded.membership_json,
-                serial = excluded.serial,
-                issued_at = excluded.issued_at,
-                revoked = 0,
-                last_seen_at = excluded.last_seen_at",
-        )
-        .bind(&row.client_michi_id)
-        .bind(home_id)
-        .bind(&row.client_public_key)
-        .bind(&row.device_name)
-        .bind(&row.device_type)
-        .bind(&granted_roles_json)
-        .bind(&membership_json)
-        .bind(serial as i64)
-        .bind(issued_at)
-        .bind(issued_at)
-        .bind(issued_at)
-        .execute(&mut *conn)
-        .await?;
-
-        let new_exp_ms = now_ms.saturating_add(claim_ttl_ms);
-        sqlx::query(
-            "UPDATE home_enrollment_requests
-             SET status = 'approved',
-                 membership_json = ?,
-                 expires_at_ms = ?,
-                 resolved_at = ?
-             WHERE request_id = ?",
-        )
-        .bind(&membership_json)
-        .bind(new_exp_ms)
-        .bind(issued_at)
-        .bind(request_id)
-        .execute(&mut *conn)
-        .await?;
-
-        let mut updated = row;
-        updated.status = "approved".to_string();
-        updated.membership_json = Some(membership_json);
-        updated.expires_at_ms = new_exp_ms;
-        updated.resolved_at = Some(issued_at.to_string());
-        Ok((updated, membership_val))
-    }
-    .await;
-
-    match result {
-        Ok(val) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await?;
-            Ok(val)
-        }
-        Err(e) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            Err(e)
+        match result {
+            Ok(val) => match tx.commit().await {
+                Ok(()) => return Ok(val),
+                Err(e) => {
+                    if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e)));
+                }
+            },
+            Err(HomeEnrollmentDbError::Expired) => {
+                // Commit the status='expired' transition cleanly before returning Expired.
+                let _ = tx.commit().await;
+                return Err(HomeEnrollmentDbError::Expired);
+            }
+            Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e))) => {
+                drop(tx);
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e)));
+            }
+            Err(e) => {
+                drop(tx);
+                return Err(e);
+            }
         }
     }
 }
 
-/// Atomically allocates a monotonic serial and persists a directly-enrolled Home member.
+/// Atomically allocates a monotonic serial and persists a directly-enrolled Home member
+/// inside a SQLx-managed `BEGIN IMMEDIATE` transaction with bounded transient retry.
 #[allow(clippy::too_many_arguments)]
 pub async fn direct_enroll_home_member_atomic_db<T, F>(
     pool: &SqlitePool,
@@ -2300,73 +2463,100 @@ pub async fn direct_enroll_home_member_atomic_db<T, F>(
     device_type: &str,
     roles_json: &str,
     issued_at: &str,
-    sign_membership: F,
+    mut sign_membership: F,
 ) -> Result<T, HomeEnrollmentDbError>
 where
-    F: FnOnce(u64) -> Result<(T, String), HomeEnrollmentDbError>,
+    F: FnMut(u64) -> Result<(T, String), HomeEnrollmentDbError>,
 {
-    let mut conn = pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let started = std::time::Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => tx,
+            Err(e) => {
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e)));
+            }
+        };
 
-    let result: Result<T, HomeEnrollmentDbError> = async {
-        let revoked_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM home_revocations
-             WHERE home_id = ? AND revoked_device_michi_id = ?",
-        )
-        .bind(home_id)
-        .bind(device_michi_id)
-        .fetch_one(&mut *conn)
-        .await?;
-        if revoked_count > 0 {
-            return Err(HomeEnrollmentDbError::MemberRevoked);
+        let result: Result<T, HomeEnrollmentDbError> = async {
+            let revoked_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM home_revocations
+                 WHERE home_id = ? AND revoked_device_michi_id = ?",
+            )
+            .bind(home_id)
+            .bind(device_michi_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if revoked_count > 0 {
+                return Err(HomeEnrollmentDbError::MemberRevoked);
+            }
+
+            let serial = allocate_serial_in_conn(&mut tx, home_id).await?;
+            let (membership_val, membership_json) = sign_membership(serial)?;
+
+            sqlx::query(
+                "INSERT INTO home_members (
+                    device_michi_id, home_id, device_public_key, device_name, device_type,
+                    roles_json, membership_json, serial, issued_at, revoked, last_seen_at, created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                 ON CONFLICT(device_michi_id) DO UPDATE SET
+                    home_id = excluded.home_id,
+                    device_public_key = excluded.device_public_key,
+                    device_name = excluded.device_name,
+                    device_type = excluded.device_type,
+                    roles_json = excluded.roles_json,
+                    membership_json = excluded.membership_json,
+                    serial = excluded.serial,
+                    issued_at = excluded.issued_at,
+                    revoked = 0,
+                    last_seen_at = excluded.last_seen_at",
+            )
+            .bind(device_michi_id)
+            .bind(home_id)
+            .bind(device_public_key)
+            .bind(device_name)
+            .bind(device_type)
+            .bind(roles_json)
+            .bind(&membership_json)
+            .bind(serial as i64)
+            .bind(issued_at)
+            .bind(issued_at)
+            .bind(issued_at)
+            .execute(&mut *tx)
+            .await?;
+
+            Ok(membership_val)
         }
+        .await;
 
-        let serial = allocate_serial_in_conn(&mut conn, home_id).await?;
-        let (membership_val, membership_json) = sign_membership(serial)?;
-
-        sqlx::query(
-            "INSERT INTO home_members (
-                device_michi_id, home_id, device_public_key, device_name, device_type,
-                roles_json, membership_json, serial, issued_at, revoked, last_seen_at, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-             ON CONFLICT(device_michi_id) DO UPDATE SET
-                home_id = excluded.home_id,
-                device_public_key = excluded.device_public_key,
-                device_name = excluded.device_name,
-                device_type = excluded.device_type,
-                roles_json = excluded.roles_json,
-                membership_json = excluded.membership_json,
-                serial = excluded.serial,
-                issued_at = excluded.issued_at,
-                revoked = 0,
-                last_seen_at = excluded.last_seen_at",
-        )
-        .bind(device_michi_id)
-        .bind(home_id)
-        .bind(device_public_key)
-        .bind(device_name)
-        .bind(device_type)
-        .bind(roles_json)
-        .bind(&membership_json)
-        .bind(serial as i64)
-        .bind(issued_at)
-        .bind(issued_at)
-        .bind(issued_at)
-        .execute(&mut *conn)
-        .await?;
-
-        Ok(membership_val)
-    }
-    .await;
-
-    match result {
-        Ok(val) => {
-            sqlx::query("COMMIT").execute(&mut *conn).await?;
-            Ok(val)
-        }
-        Err(e) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            Err(e)
+        match result {
+            Ok(val) => match tx.commit().await {
+                Ok(()) => return Ok(val),
+                Err(e) => {
+                    if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e)));
+                }
+            },
+            Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e))) => {
+                drop(tx);
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(HomeEnrollmentDbError::Db(DbError::Sqlx(e)));
+            }
+            Err(e) => {
+                drop(tx);
+                return Err(e);
+            }
         }
     }
 }
@@ -2632,64 +2822,100 @@ pub async fn persist_paired_receiver_transaction(
     rec: &PersistedReceiver,
     cred: &PersistedReceiverCredential,
 ) -> Result<(), DbError> {
-    let mut tx = pool.begin().await?;
+    let started = std::time::Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => tx,
+            Err(e) => {
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(DbError::Sqlx(e));
+            }
+        };
 
-    sqlx::query(
-        "INSERT INTO receivers (id, name, device_type, base_url, paired, online, audio_capabilities, last_seen, paired_at, created_at, updated_at, michi_id, capabilities_json, capabilities_observed_at, authority_supported)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name,
-            device_type = excluded.device_type,
-            base_url = excluded.base_url,
-            paired = excluded.paired,
-            online = excluded.online,
-            audio_capabilities = excluded.audio_capabilities,
-            last_seen = excluded.last_seen,
-            paired_at = excluded.paired_at,
-            updated_at = excluded.updated_at,
-            michi_id = excluded.michi_id,
-            capabilities_json = excluded.capabilities_json,
-            capabilities_observed_at = excluded.capabilities_observed_at,
-            authority_supported = excluded.authority_supported"
-    )
-    .bind(&rec.id)
-    .bind(&rec.name)
-    .bind(&rec.device_type)
-    .bind(&rec.base_url)
-    .bind(if rec.paired { 1 } else { 0 })
-    .bind(if rec.online { 1 } else { 0 })
-    .bind(&rec.audio_capabilities)
-    .bind(&rec.last_seen)
-    .bind(&rec.paired_at)
-    .bind(&rec.created_at)
-    .bind(&rec.updated_at)
-    .bind(&rec.michi_id)
-    .bind(rec.capabilities_json.as_deref().unwrap_or("{}"))
-    .bind(&rec.capabilities_observed_at)
-    .bind(if rec.authority_supported { 1 } else { 0 })
-    .execute(&mut *tx)
-    .await?;
+        let result: Result<(), sqlx::Error> = async {
+            sqlx::query(
+                "INSERT INTO receivers (id, name, device_type, base_url, paired, online, audio_capabilities, last_seen, paired_at, created_at, updated_at, michi_id, capabilities_json, capabilities_observed_at, authority_supported)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    device_type = excluded.device_type,
+                    base_url = excluded.base_url,
+                    paired = excluded.paired,
+                    online = excluded.online,
+                    audio_capabilities = excluded.audio_capabilities,
+                    last_seen = excluded.last_seen,
+                    paired_at = excluded.paired_at,
+                    updated_at = excluded.updated_at,
+                    michi_id = excluded.michi_id,
+                    capabilities_json = excluded.capabilities_json,
+                    capabilities_observed_at = excluded.capabilities_observed_at,
+                    authority_supported = excluded.authority_supported"
+            )
+            .bind(&rec.id)
+            .bind(&rec.name)
+            .bind(&rec.device_type)
+            .bind(&rec.base_url)
+            .bind(if rec.paired { 1 } else { 0 })
+            .bind(if rec.online { 1 } else { 0 })
+            .bind(&rec.audio_capabilities)
+            .bind(&rec.last_seen)
+            .bind(&rec.paired_at)
+            .bind(&rec.created_at)
+            .bind(&rec.updated_at)
+            .bind(&rec.michi_id)
+            .bind(rec.capabilities_json.as_deref().unwrap_or("{}"))
+            .bind(&rec.capabilities_observed_at)
+            .bind(if rec.authority_supported { 1 } else { 0 })
+            .execute(&mut *tx)
+            .await?;
 
-    sqlx::query(
-        "INSERT INTO receiver_credentials (receiver_id, ciphertext, nonce, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(receiver_id) DO UPDATE SET
-            ciphertext = excluded.ciphertext,
-            nonce = excluded.nonce,
-            version = excluded.version,
-            updated_at = excluded.updated_at"
-    )
-    .bind(&cred.receiver_id)
-    .bind(&cred.ciphertext)
-    .bind(&cred.nonce)
-    .bind(cred.version)
-    .bind(&cred.created_at)
-    .bind(&cred.updated_at)
-    .execute(&mut *tx)
-    .await?;
+            sqlx::query(
+                "INSERT INTO receiver_credentials (receiver_id, ciphertext, nonce, version, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(receiver_id) DO UPDATE SET
+                    ciphertext = excluded.ciphertext,
+                    nonce = excluded.nonce,
+                    version = excluded.version,
+                    updated_at = excluded.updated_at"
+            )
+            .bind(&cred.receiver_id)
+            .bind(&cred.ciphertext)
+            .bind(&cred.nonce)
+            .bind(cred.version)
+            .bind(&cred.created_at)
+            .bind(&cred.updated_at)
+            .execute(&mut *tx)
+            .await?;
+            Ok(())
+        }
+        .await;
 
-    tx.commit().await?;
-    Ok(())
+        match result {
+            Ok(()) => match tx.commit().await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(DbError::Sqlx(e));
+                }
+            },
+            Err(e) => {
+                drop(tx);
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(DbError::Sqlx(e));
+            }
+        }
+    }
 }
 
 pub async fn get_receiver_credential_db(
@@ -2989,101 +3215,387 @@ pub struct PersistedRevocationOutboxEntry {
     pub created_at: String,
 }
 
+async fn apply_revocation_side_effects_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    home_id: &str,
+    device_michi_id: &str,
+    effective_revocation_id: &str,
+    now: &str,
+    targets: &[(String, String, String)],
+    is_idempotent_dup: bool,
+) -> Result<(), sqlx::Error> {
+    // Atomically mark member revoked and reject any pending/approved enrollment requests
+    // inside the same BEGIN IMMEDIATE transaction as home_revocations.
+    sqlx::query("UPDATE home_members SET revoked = 1 WHERE home_id = ? AND device_michi_id = ?")
+        .bind(home_id)
+        .bind(device_michi_id)
+        .execute(&mut **tx)
+        .await?;
+
+    sqlx::query(
+        "UPDATE home_enrollment_requests
+         SET status = 'rejected', membership_json = NULL, resolved_at = ?
+         WHERE home_id = ? AND client_michi_id = ? AND status IN ('pending', 'approved')",
+    )
+    .bind(now)
+    .bind(home_id)
+    .bind(device_michi_id)
+    .execute(&mut **tx)
+    .await?;
+
+    for (receiver_id, receiver_michi_id, target_endpoint) in targets {
+        let outbox_id = uuid::Uuid::new_v4().to_string();
+        if is_idempotent_dup {
+            // Idempotent duplicate of the exact same revocation version:
+            // insert for any brand-new target receiver, update target_endpoint if changed,
+            // but NEVER reset status='acknowledged' / acknowledged_at on already-acked receivers.
+            sqlx::query(
+                "INSERT INTO revocation_outbox (id, revocation_id, home_id, receiver_id, receiver_michi_id, target_endpoint, status, attempt_count, next_attempt_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)
+                 ON CONFLICT(revocation_id, receiver_id) DO UPDATE SET
+                    target_endpoint = excluded.target_endpoint",
+            )
+            .bind(&outbox_id)
+            .bind(effective_revocation_id)
+            .bind(home_id)
+            .bind(receiver_id)
+            .bind(receiver_michi_id)
+            .bind(target_endpoint)
+            .bind(now)
+            .bind(now)
+            .execute(&mut **tx)
+            .await?;
+        } else {
+            // New revocation or strictly newer monotonic version: queue/re-queue delivery.
+            sqlx::query(
+                "INSERT INTO revocation_outbox (id, revocation_id, home_id, receiver_id, receiver_michi_id, target_endpoint, status, attempt_count, next_attempt_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)
+                 ON CONFLICT(revocation_id, receiver_id) DO UPDATE SET
+                    target_endpoint = excluded.target_endpoint,
+                    status = 'pending',
+                    attempt_count = 0,
+                    acknowledged_at = NULL,
+                    last_error = NULL,
+                    next_attempt_at = excluded.next_attempt_at",
+            )
+            .bind(&outbox_id)
+            .bind(effective_revocation_id)
+            .bind(home_id)
+            .bind(receiver_id)
+            .bind(receiver_michi_id)
+            .bind(target_endpoint)
+            .bind(now)
+            .bind(now)
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Atomically persists a signed Home revocation together with `home_members.revoked = 1`,
+/// pending enrollment rejection, and `revocation_outbox` rows inside a SQLx-managed
+/// `BEGIN IMMEDIATE` transaction with bounded transient retry on `SQLITE_BUSY` /
+/// `SQLITE_BUSY_SNAPSHOT` (eliminating SQLite 517 deferred-snapshot upgrade failures).
+///
+/// Monotonicity & idempotency contract:
+/// - `candidate.version < existing.version` -> `Err(DbError::InvalidData)` (never retried)
+/// - `candidate.version == existing.version`:
+///   - identical `signature` AND `signed_payload` -> idempotent `Ok(())` (preserves ACKed outbox)
+///   - differing `signature` OR `signed_payload` -> `Err(DbError::InvalidData)` (equivocation rejected)
+/// - `candidate.version > existing.version` -> monotonic update + outbox re-queue.
 pub async fn persist_home_revocation_transaction(
     pool: &SqlitePool,
     revocation: &PersistedHomeRevocation,
     targets: &[(String, String, String)], // (receiver_id, receiver_michi_id, target_endpoint)
 ) -> Result<(), DbError> {
     use sqlx::Row;
-    let mut tx = pool.begin().await?;
 
-    let existing_row = sqlx::query(
-        "SELECT id, version, signature FROM home_revocations WHERE home_id = ? AND revoked_device_michi_id = ?",
-    )
-    .bind(&revocation.home_id)
-    .bind(&revocation.revoked_device_michi_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let effective_revocation_id: String = if let Some(row) = existing_row {
-        let existing_id: String = row.get("id");
-        let existing_version: i64 = row.get("version");
-        let existing_signature: String = row.get("signature");
-
-        if revocation.version < existing_version {
-            return Err(DbError::InvalidData(format!(
-                "Non-monotonic revocation version: candidate version {} < existing version {}",
-                revocation.version, existing_version
-            )));
-        }
-
-        if revocation.version == existing_version && revocation.signature == existing_signature {
-            // Idempotent duplicate: already persisted identical revocation
-            existing_id
-        } else {
-            sqlx::query(
-                "UPDATE home_revocations SET
-                    revoked_at = ?,
-                    reason = ?,
-                    version = ?,
-                    signature = ?,
-                    signed_payload = ?
-                 WHERE id = ?",
-            )
-            .bind(&revocation.revoked_at)
-            .bind(&revocation.reason)
-            .bind(revocation.version)
-            .bind(&revocation.signature)
-            .bind(&revocation.signed_payload)
-            .bind(&existing_id)
-            .execute(&mut *tx)
-            .await?;
-            existing_id
-        }
-    } else {
-        sqlx::query(
-            "INSERT INTO home_revocations (id, home_id, revoked_device_michi_id, revoked_at, reason, version, signature, signed_payload, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&revocation.id)
-        .bind(&revocation.home_id)
-        .bind(&revocation.revoked_device_michi_id)
-        .bind(&revocation.revoked_at)
-        .bind(&revocation.reason)
-        .bind(revocation.version)
-        .bind(&revocation.signature)
-        .bind(&revocation.signed_payload)
-        .bind(&revocation.created_at)
-        .execute(&mut *tx)
-        .await?;
-        revocation.id.clone()
-    };
-
-    let now = chrono::Utc::now().to_rfc3339();
-    for (receiver_id, receiver_michi_id, target_endpoint) in targets {
-        let outbox_id = uuid::Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO revocation_outbox (id, revocation_id, home_id, receiver_id, receiver_michi_id, target_endpoint, status, attempt_count, next_attempt_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)
-             ON CONFLICT(revocation_id, receiver_id) DO UPDATE SET
-                target_endpoint = excluded.target_endpoint,
-                status = 'pending',
-                next_attempt_at = excluded.next_attempt_at",
-        )
-        .bind(&outbox_id)
-        .bind(&effective_revocation_id)
-        .bind(&revocation.home_id)
-        .bind(receiver_id)
-        .bind(receiver_michi_id)
-        .bind(target_endpoint)
-        .bind(&now)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?;
+    if revocation.version < 1 {
+        return Err(DbError::InvalidData(format!(
+            "Invalid revocation version {}: must be >= 1",
+            revocation.version
+        )));
     }
 
-    tx.commit().await?;
-    Ok(())
+    let started = std::time::Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => tx,
+            Err(e) => {
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(DbError::Sqlx(e));
+            }
+        };
+
+        let result: Result<(), DbError> = async {
+            let existing_row = sqlx::query(
+                "SELECT id, version, signature, signed_payload
+                 FROM home_revocations
+                 WHERE home_id = ? AND revoked_device_michi_id = ?",
+            )
+            .bind(&revocation.home_id)
+            .bind(&revocation.revoked_device_michi_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            let (effective_revocation_id, is_idempotent_dup): (String, bool) =
+                if let Some(row) = existing_row {
+                    let existing_id: String = row.get("id");
+                    let existing_version: i64 = row.get("version");
+                    let existing_signature: String = row.get("signature");
+                    let existing_signed_payload: String = row.get("signed_payload");
+
+                    if revocation.version < existing_version {
+                        return Err(DbError::InvalidData(format!(
+                            "Non-monotonic revocation version: candidate version {} < existing version {}",
+                            revocation.version, existing_version
+                        )));
+                    }
+
+                    if revocation.version == existing_version {
+                        if revocation.signature == existing_signature
+                            && revocation.signed_payload == existing_signed_payload
+                        {
+                            // Idempotent duplicate: already persisted identical revocation
+                            (existing_id, true)
+                        } else {
+                            return Err(DbError::InvalidData(format!(
+                                "Conflicting revocation payload or signature for existing version {existing_version}"
+                            )));
+                        }
+                    } else {
+                        sqlx::query(
+                            "UPDATE home_revocations SET
+                                revoked_at = ?,
+                                reason = ?,
+                                version = ?,
+                                signature = ?,
+                                signed_payload = ?
+                             WHERE id = ?",
+                        )
+                        .bind(&revocation.revoked_at)
+                        .bind(&revocation.reason)
+                        .bind(revocation.version)
+                        .bind(&revocation.signature)
+                        .bind(&revocation.signed_payload)
+                        .bind(&existing_id)
+                        .execute(&mut *tx)
+                        .await?;
+                        (existing_id, false)
+                    }
+                } else {
+                    sqlx::query(
+                        "INSERT INTO home_revocations (id, home_id, revoked_device_michi_id, revoked_at, reason, version, signature, signed_payload, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(&revocation.id)
+                    .bind(&revocation.home_id)
+                    .bind(&revocation.revoked_device_michi_id)
+                    .bind(&revocation.revoked_at)
+                    .bind(&revocation.reason)
+                    .bind(revocation.version)
+                    .bind(&revocation.signature)
+                    .bind(&revocation.signed_payload)
+                    .bind(&revocation.created_at)
+                    .execute(&mut *tx)
+                    .await?;
+                    (revocation.id.clone(), false)
+                };
+
+            let now = chrono::Utc::now().to_rfc3339();
+            apply_revocation_side_effects_in_tx(
+                &mut tx,
+                &revocation.home_id,
+                &revocation.revoked_device_michi_id,
+                &effective_revocation_id,
+                &now,
+                targets,
+                is_idempotent_dup,
+            )
+            .await?;
+
+            Ok(())
+        }
+        .await;
+
+        match result {
+            Ok(()) => match tx.commit().await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(DbError::Sqlx(e));
+                }
+            },
+            Err(DbError::Sqlx(e)) => {
+                drop(tx);
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(DbError::Sqlx(e));
+            }
+            Err(e) => {
+                drop(tx);
+                return Err(e);
+            }
+        }
+    }
+}
+
+/// Atomically issues or idempotently reuses an authoritative Home revocation inside a
+/// SQLx-managed `BEGIN IMMEDIATE` transaction with bounded transient retry:
+/// - If no revocation exists for `(home_id, device_michi_id)`: calls `build_revocation(1)`
+///   and inserts it atomically with `home_members.revoked = 1`, enrollment rejection, and outbox.
+/// - If a revocation already exists for `(home_id, device_michi_id)`: treats the repeated
+///   administrative revocation as strictly idempotent (preserving the existing canonical v1
+///   signed revocation so `verify_revocation` always succeeds on restart, and preserving
+///   already-`acknowledged` outbox entries while still ensuring `home_members.revoked = 1`,
+///   pending enrollment rejection, and outbox entries for any newly added target receivers).
+pub async fn persist_or_issue_home_revocation_transaction<F>(
+    pool: &SqlitePool,
+    home_id: &str,
+    device_michi_id: &str,
+    targets: &[(String, String, String)],
+    mut build_revocation: F,
+) -> Result<PersistedHomeRevocation, DbError>
+where
+    F: FnMut(i64) -> PersistedHomeRevocation,
+{
+    use sqlx::Row;
+
+    let started = std::time::Instant::now();
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => tx,
+            Err(e) => {
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(DbError::Sqlx(e));
+            }
+        };
+
+        let result: Result<PersistedHomeRevocation, DbError> = async {
+            let existing_row = sqlx::query(
+                "SELECT id, home_id, revoked_device_michi_id, revoked_at, reason, version, signature, signed_payload, created_at
+                 FROM home_revocations
+                 WHERE home_id = ? AND revoked_device_michi_id = ?",
+            )
+            .bind(home_id)
+            .bind(device_michi_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            let now = chrono::Utc::now().to_rfc3339();
+            if let Some(row) = existing_row {
+                let existing = PersistedHomeRevocation {
+                    id: row.get("id"),
+                    home_id: row.get("home_id"),
+                    revoked_device_michi_id: row.get("revoked_device_michi_id"),
+                    revoked_at: row.get("revoked_at"),
+                    reason: row.get("reason"),
+                    version: row.get("version"),
+                    signature: row.get("signature"),
+                    signed_payload: row.get("signed_payload"),
+                    created_at: row.get("created_at"),
+                };
+                apply_revocation_side_effects_in_tx(
+                    &mut tx,
+                    home_id,
+                    device_michi_id,
+                    &existing.id,
+                    &now,
+                    targets,
+                    true,
+                )
+                .await?;
+                Ok(existing)
+            } else {
+                let created = build_revocation(1);
+                sqlx::query(
+                    "INSERT INTO home_revocations (id, home_id, revoked_device_michi_id, revoked_at, reason, version, signature, signed_payload, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(&created.id)
+                .bind(&created.home_id)
+                .bind(&created.revoked_device_michi_id)
+                .bind(&created.revoked_at)
+                .bind(&created.reason)
+                .bind(created.version)
+                .bind(&created.signature)
+                .bind(&created.signed_payload)
+                .bind(&created.created_at)
+                .execute(&mut *tx)
+                .await?;
+
+                apply_revocation_side_effects_in_tx(
+                    &mut tx,
+                    home_id,
+                    device_michi_id,
+                    &created.id,
+                    &now,
+                    targets,
+                    false,
+                )
+                .await?;
+                Ok(created)
+            }
+        }
+        .await;
+
+        match result {
+            Ok(persisted) => match tx.commit().await {
+                Ok(()) => return Ok(persisted),
+                Err(e) => {
+                    if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(DbError::Sqlx(e));
+                }
+            },
+            Err(DbError::Sqlx(e)) => {
+                drop(tx);
+                if let Some(delay) = should_retry_sqlite_attempt(&e, attempt, started) {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(DbError::Sqlx(e));
+            }
+            Err(e) => {
+                drop(tx);
+                return Err(e);
+            }
+        }
+    }
+}
+
+pub async fn is_home_device_revoked_db(
+    pool: &SqlitePool,
+    home_id: &str,
+    device_michi_id: &str,
+) -> Result<bool, DbError> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM home_revocations WHERE home_id = ? AND revoked_device_michi_id = ?",
+    )
+    .bind(home_id)
+    .bind(device_michi_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(count > 0)
 }
 
 pub async fn list_home_revocations_db(
@@ -3612,7 +4124,7 @@ pub async fn reconcile_managed_admin(
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let mut tx = match pool.begin().await {
+        let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
             Ok(tx) => tx,
             Err(_e) if attempts < 10 => {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;

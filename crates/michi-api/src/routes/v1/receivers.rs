@@ -2695,62 +2695,137 @@ pub struct RevokeDeviceBody {
     pub reason: Option<String>,
 }
 
+/// RAII cancellation guard for `home_revoke_handler` (R1.7.3.2 Stability Lock Fase D2):
+/// If the Axum HTTP future is cancelled during or right after SQLite COMMIT (before
+/// `aircat_security.revoke_member` runs), `Drop` immediately expires active RAM sessions
+/// synchronously (zero locks across `.await`) and spawns a conservative reconciler that
+/// verifies durable SQLite state: if SQLite committed the revocation, it applies
+/// `aircat_security.revoke_member` and purges legacy device tokens; if SQLite rolled back,
+/// it does NOT falsely blacklist an unrevoked member.
+struct HomeRevocationCancelGuard {
+    state: Option<AppState>,
+    home_id: String,
+    device_michi_id: String,
+}
+
+impl HomeRevocationCancelGuard {
+    fn new(state: AppState, home_id: String, device_michi_id: String) -> Self {
+        Self {
+            state: Some(state),
+            home_id,
+            device_michi_id,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.state = None;
+    }
+}
+
+impl Drop for HomeRevocationCancelGuard {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            // Synchronously terminate live RAM sessions so any active stream/request
+            // must re-check durable SQLite immediately.
+            state
+                .aircat_security
+                .expire_home_sessions_for_member(&self.device_michi_id);
+
+            let home_id = self.home_id.clone();
+            let device_michi_id = self.device_michi_id.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Ok(true) =
+                        michi_db::is_home_device_revoked_db(&state.db, &home_id, &device_michi_id)
+                            .await
+                    {
+                        state.aircat_security.revoke_member(&device_michi_id);
+                        let synthetic_uuid =
+                            Uuid::new_v5(&Uuid::NAMESPACE_OID, device_michi_id.as_bytes());
+                        state.token_store.revoke_all_by_device(synthetic_uuid).await;
+                        if let Ok(uuid) = Uuid::parse_str(&device_michi_id) {
+                            state.token_store.revoke_all_by_device(uuid).await;
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
 pub async fn home_revoke_handler(
     State(state): State<AppState>,
     Json(body): Json<RevokeDeviceBody>,
-) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let device_michi_id = body.device_michi_id.trim().to_string();
     let reason = body
         .reason
         .as_deref()
         .unwrap_or("Manual revocation by home administrator");
+    let home_id = state.home_root_authority.home_id();
+
+    let mut cancel_guard =
+        HomeRevocationCancelGuard::new(state.clone(), home_id, device_michi_id.clone());
+
     match state
         .receiver_manager
-        .revoke_device(&body.device_michi_id, reason)
+        .revoke_device(&device_michi_id, reason)
         .await
     {
         Ok(revocation) => {
-            // Immediately block in-RAM session publication/usage and bump auth generation
-            // before awaiting secondary SQLite bookkeeping to eliminate TOCTOU windows.
-            state.aircat_security.revoke_member(&body.device_michi_id);
-            let home_id = state.home_root_authority.home_id();
-            let now_rfc = chrono::Utc::now().to_rfc3339();
-            if let Err(e) =
-                michi_db::mark_home_member_revoked(&state.db, &home_id, &body.device_michi_id).await
-            {
-                tracing::error!(
-                    home_id = %home_id,
-                    device_michi_id = %body.device_michi_id,
-                    error = %e,
-                    "home_revoke_handler failed to mark home_members.revoked=1 (home_revocations already persisted)"
-                );
-            }
-            if let Err(e) = michi_db::reject_enrollments_for_device_db(
-                &state.db,
-                &home_id,
-                &body.device_michi_id,
-                &now_rfc,
-            )
-            .await
-            {
-                tracing::error!(
-                    home_id = %home_id,
-                    device_michi_id = %body.device_michi_id,
-                    error = %e,
-                    "home_revoke_handler failed to reject pending enrollments for revoked device"
-                );
-            }
-            let synthetic_uuid =
-                Uuid::new_v5(&Uuid::NAMESPACE_OID, body.device_michi_id.as_bytes());
+            // Immediately apply to RAM authority & disarm cancellation guard.
+            // home_revocations + home_members.revoked=1 + enrollment rejection + outbox
+            // were already committed atomically inside BEGIN IMMEDIATE.
+            state.aircat_security.revoke_member(&device_michi_id);
+            cancel_guard.disarm();
+
+            let synthetic_uuid = Uuid::new_v5(&Uuid::NAMESPACE_OID, device_michi_id.as_bytes());
             state.token_store.revoke_all_by_device(synthetic_uuid).await;
-            if let Ok(uuid) = Uuid::parse_str(&body.device_michi_id) {
+            if let Ok(uuid) = Uuid::parse_str(&device_michi_id) {
                 state.token_store.revoke_all_by_device(uuid).await;
             }
-            Ok(Json(serde_json::json!({
-                "status": "revoked",
-                "revocation": revocation,
-            })))
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "status": "revoked",
+                    "revocation": revocation,
+                })),
+            )
+                .into_response()
         }
-        Err(e) => Err(v1_error(StatusCode::BAD_REQUEST, "REVOCATION_FAILED", &e)),
+        Err(err) => {
+            match err {
+                michi_receivers::RevokeDeviceError::NotConfigured
+                | michi_receivers::RevokeDeviceError::TransientStorage(_) => {
+                    // Keep cancel_guard armed on transient/uncertain storage errors so Drop
+                    // conservatively reconciles RAM against SQLite if commit actually succeeded.
+                    let msg = err.to_string();
+                    let body = serde_json::json!({
+                        "error": {
+                            "code": "REVOCATION_STORE_UNAVAILABLE",
+                            "message": msg,
+                            "details": {}
+                        }
+                    });
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(axum::http::header::RETRY_AFTER, "1")],
+                        Json(body),
+                    )
+                        .into_response()
+                }
+                michi_receivers::RevokeDeviceError::Conflict(msg) => {
+                    cancel_guard.disarm();
+                    v1_error(StatusCode::CONFLICT, "REVOCATION_FAILED", &msg).into_response()
+                }
+                michi_receivers::RevokeDeviceError::InvalidRequest(msg) => {
+                    cancel_guard.disarm();
+                    v1_error(StatusCode::BAD_REQUEST, "REVOCATION_FAILED", &msg).into_response()
+                }
+            }
+        }
     }
 }
 
