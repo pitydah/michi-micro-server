@@ -228,12 +228,22 @@ pub enum HomeMemberAuthorizationState {
 }
 
 /// Checks whether a given device/member is active or revoked in this Home, failing
-/// closed (`Indeterminate`) if the durable SQLite revocation store cannot be read.
+/// closed (`Indeterminate`) if the in-memory security lock is poisoned or the durable
+/// SQLite revocation store cannot be read.
 pub async fn check_home_member_authorization(
     state: &AppState,
     home_id: &str,
     device_michi_id: &str,
 ) -> HomeMemberAuthorizationState {
+    if state.aircat_security.is_lock_poisoned() {
+        tracing::error!(
+            home_id = %home_id,
+            device_michi_id = %device_michi_id,
+            "AirCat security mutex is poisoned; refusing authorization fail-closed (Indeterminate)"
+        );
+        return HomeMemberAuthorizationState::Indeterminate;
+    }
+
     if state
         .aircat_security
         .is_member_revoked_in_memory(device_michi_id)
@@ -1888,7 +1898,13 @@ pub async fn home_auth_session_handler(
                 "membership certificate serial was superseded during authentication",
             ),
             crate::aircat_producer_security::HomeSessionPublishError::StaleGeneration => {
-                if state
+                if state.aircat_security.is_lock_poisoned() {
+                    aircat_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "SESSION_STORE_UNAVAILABLE",
+                        "Home session store unavailable; refusing session fail-closed",
+                    )
+                } else if state
                     .aircat_security
                     .is_member_revoked_in_memory(&body.client_michi_id)
                 {
@@ -1897,11 +1913,24 @@ pub async fn home_auth_session_handler(
                         "MEMBER_REVOKED",
                         "member was revoked during authentication",
                     )
-                } else {
+                } else if body.membership.serial
+                    < state
+                        .aircat_security
+                        .member_min_serial(&body.client_michi_id)
+                {
                     aircat_error(
                         StatusCode::FORBIDDEN,
                         "MEMBERSHIP_STALE",
-                        "member authorization state changed during authentication; retry with latest membership",
+                        "membership certificate serial was superseded during authentication",
+                    )
+                } else {
+                    // Transient generation bump (e.g. session reset/expiration) while the client's
+                    // membership certificate serial is STILL valid and unrevoked: return retryable
+                    // 503 SESSION_STORE_UNAVAILABLE so Mobile backs off instead of deleting valid trust.
+                    aircat_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "SESSION_STORE_UNAVAILABLE",
+                        "member authorization state changed transiently during authentication; retry with existing membership",
                     )
                 }
             }
@@ -2238,6 +2267,42 @@ pub async fn home_enrollment_pending_handler(
     })))
 }
 
+/// Synchronous RAII guard that guarantees in-RAM Home session invalidation and
+/// authorization generation bump even if the enclosing Axum task is cancelled right
+/// as SQLite commits an enrollment/re-enrollment transaction (R1.7.3.2 Fase C).
+struct MemberSessionInvalidationGuard<'a> {
+    security: &'a crate::aircat_producer_security::AirCatProducerSecurityState,
+    member_id: Option<String>,
+}
+
+impl<'a> MemberSessionInvalidationGuard<'a> {
+    fn new(
+        security: &'a crate::aircat_producer_security::AirCatProducerSecurityState,
+        member_id: Option<String>,
+    ) -> Self {
+        Self {
+            security,
+            member_id,
+        }
+    }
+
+    fn arm(&mut self, member_id: String) {
+        self.member_id = Some(member_id);
+    }
+
+    fn disarm(&mut self) {
+        self.member_id = None;
+    }
+}
+
+impl Drop for MemberSessionInvalidationGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(ref member_id) = self.member_id {
+            self.security.expire_home_sessions_for_member(member_id);
+        }
+    }
+}
+
 /// POST /api/v1/home/enrollment/:request_id/approve (admin only, HTTPS required)
 pub async fn home_enrollment_approve_handler(
     State(state): State<AppState>,
@@ -2253,6 +2318,13 @@ pub async fn home_enrollment_approve_handler(
     let home_id = state.home_root_authority.home_id();
     let issued_at = chrono::Utc::now().to_rfc3339();
     let override_roles = body.and_then(|Json(b)| b.roles);
+
+    let mut invalidation_guard = MemberSessionInvalidationGuard::new(&state.aircat_security, None);
+    if let Ok(Some(pending_rec)) =
+        michi_db::get_home_enrollment_by_id_db(&state.db, &request_id.to_string()).await
+    {
+        invalidation_guard.arm(pending_rec.client_michi_id);
+    }
 
     let (_updated, membership) = michi_db::approve_home_enrollment_atomic_db(
         &state.db,
@@ -2287,42 +2359,45 @@ pub async fn home_enrollment_approve_handler(
         },
     )
     .await
-    .map_err(|e| match e {
-        michi_db::HomeEnrollmentDbError::NotFound => aircat_error(
-            StatusCode::NOT_FOUND,
-            "ENROLLMENT_NOT_FOUND",
-            "pending enrollment request not found",
-        ),
-        michi_db::HomeEnrollmentDbError::AlreadyResolved => aircat_error(
-            StatusCode::CONFLICT,
-            "ALREADY_RESOLVED",
-            "enrollment request was already approved or rejected",
-        ),
-        michi_db::HomeEnrollmentDbError::Expired => aircat_error(
-            StatusCode::GONE,
-            "ENROLLMENT_EXPIRED",
-            "enrollment request has expired",
-        ),
-        michi_db::HomeEnrollmentDbError::MemberRevoked => aircat_error(
-            StatusCode::FORBIDDEN,
-            "MEMBER_REVOKED",
-            "cannot approve enrollment for a revoked device identity",
-        ),
-        michi_db::HomeEnrollmentDbError::InvalidRoles(msg) => {
-            aircat_error(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_ROLES", &msg)
-        }
-        other => {
-            tracing::error!("atomic home enrollment approval failed: {other:?}");
-            aircat_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "ENROLLMENT_STORE_UNAVAILABLE",
-                "database error approving Home enrollment",
-            )
+    .map_err(|e| {
+        invalidation_guard.disarm();
+        match e {
+            michi_db::HomeEnrollmentDbError::NotFound => aircat_error(
+                StatusCode::NOT_FOUND,
+                "ENROLLMENT_NOT_FOUND",
+                "pending enrollment request not found",
+            ),
+            michi_db::HomeEnrollmentDbError::AlreadyResolved => aircat_error(
+                StatusCode::CONFLICT,
+                "ALREADY_RESOLVED",
+                "enrollment request was already approved or rejected",
+            ),
+            michi_db::HomeEnrollmentDbError::Expired => aircat_error(
+                StatusCode::GONE,
+                "ENROLLMENT_EXPIRED",
+                "enrollment request has expired",
+            ),
+            michi_db::HomeEnrollmentDbError::MemberRevoked => aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "cannot approve enrollment for a revoked device identity",
+            ),
+            michi_db::HomeEnrollmentDbError::InvalidRoles(msg) => {
+                aircat_error(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_ROLES", &msg)
+            }
+            other => {
+                tracing::error!("atomic home enrollment approval failed: {other:?}");
+                aircat_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "ENROLLMENT_STORE_UNAVAILABLE",
+                    "database error approving Home enrollment",
+                )
+            }
         }
     })?;
 
-    // Atomically advance monotonic serial floor, bump auth generation, and invalidate any prior
-    // in-RAM Home sessions for this device so updated roles take effect immediately with zero TOCTOU.
+    // Disarm fallback drop guard and perform full serial floor + generation advance + session purge.
+    invalidation_guard.disarm();
     state
         .aircat_security
         .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);
@@ -2560,6 +2635,10 @@ pub async fn home_members_direct_enroll_handler(
 
     let issued_at = chrono::Utc::now().to_rfc3339();
     let roles_json = serde_json::to_string(&validated_roles).unwrap_or_else(|_| "[]".to_string());
+    let mut invalidation_guard = MemberSessionInvalidationGuard::new(
+        &state.aircat_security,
+        Some(body.client_michi_id.clone()),
+    );
     let membership = michi_db::direct_enroll_home_member_atomic_db(
         &state.db,
         &home_id,
@@ -2584,22 +2663,26 @@ pub async fn home_members_direct_enroll_handler(
         },
     )
     .await
-    .map_err(|e| match e {
-        michi_db::HomeEnrollmentDbError::MemberRevoked => aircat_error(
-            StatusCode::FORBIDDEN,
-            "MEMBER_REVOKED",
-            "cannot enroll a revoked device identity",
-        ),
-        other => {
-            tracing::error!("direct_enroll_home_member_atomic_db failed: {other:?}");
-            aircat_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "ENROLLMENT_STORE_UNAVAILABLE",
-                "database error persisting enrolled Home member",
-            )
+    .map_err(|e| {
+        invalidation_guard.disarm();
+        match e {
+            michi_db::HomeEnrollmentDbError::MemberRevoked => aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "cannot enroll a revoked device identity",
+            ),
+            other => {
+                tracing::error!("direct_enroll_home_member_atomic_db failed: {other:?}");
+                aircat_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "ENROLLMENT_STORE_UNAVAILABLE",
+                    "database error persisting enrolled Home member",
+                )
+            }
         }
     })?;
 
+    invalidation_guard.disarm();
     state
         .aircat_security
         .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);

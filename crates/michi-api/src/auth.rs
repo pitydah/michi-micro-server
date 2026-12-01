@@ -61,22 +61,31 @@ fn make_session_cookie(token: &str, max_age_secs: u64, secure: bool) -> String {
     }
 }
 
-pub(crate) fn extract_token_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
-    if let Some(auth_header) = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-    {
-        if let Some(token) = auth_header.strip_prefix("Bearer ") {
-            let t = token.trim();
-            if !t.is_empty() {
-                return Some(t.to_string());
-            }
-        }
+pub(crate) fn has_authorization_header(headers: &axum::http::HeaderMap) -> bool {
+    headers.contains_key(axum::http::header::AUTHORIZATION)
+}
+
+pub(crate) fn extract_bearer_token_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    let mut values = headers.get_all(axum::http::header::AUTHORIZATION).iter();
+    let first = values.next()?;
+    // Reject multiple Authorization headers fail-closed.
+    if values.next().is_some() {
+        return None;
     }
-    if let Some(cookie_header) = headers
-        .get(axum::http::header::COOKIE)
-        .and_then(|h| h.to_str().ok())
-    {
+    let auth_header = first.to_str().ok()?;
+    let token = auth_header.strip_prefix("Bearer ")?.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+pub(crate) fn extract_cookie_token(headers: &axum::http::HeaderMap) -> Option<String> {
+    for cookie_hdr in headers.get_all(axum::http::header::COOKIE) {
+        let Ok(cookie_header) = cookie_hdr.to_str() else {
+            continue;
+        };
         for cookie in cookie_header.split(';') {
             let cookie = cookie.trim();
             if let Some(val) = cookie.strip_prefix("michi_web_session=") {
@@ -88,6 +97,16 @@ pub(crate) fn extract_token_from_headers(headers: &axum::http::HeaderMap) -> Opt
         }
     }
     None
+}
+
+/// Extracts authentication token from HTTP headers without insecure Bearer-to-Cookie fallback:
+/// if an `Authorization` header is present at all, ONLY that header is inspected (never falling
+/// back to `Cookie: michi_web_session`).
+pub(crate) fn extract_token_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    if has_authorization_header(headers) {
+        return extract_bearer_token_from_headers(headers);
+    }
+    extract_cookie_token(headers)
 }
 
 fn extract_token(request: &Request) -> Option<String> {

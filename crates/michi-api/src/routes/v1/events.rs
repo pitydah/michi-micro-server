@@ -48,52 +48,63 @@ fn ws_first_frame_auth_timeout() -> Duration {
     Duration::from_millis(ms)
 }
 
-fn has_bearer_authorization(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .map(|t| !t.trim().is_empty())
-        .unwrap_or(false)
-}
-
 fn has_session_cookie(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .map(|raw| {
-            raw.split(';')
-                .filter_map(|part| part.trim().strip_prefix("michi_web_session="))
-                .any(|val| !val.trim().is_empty())
-        })
-        .unwrap_or(false)
+    crate::auth::extract_cookie_token(headers).is_some()
 }
 
 fn normalize_host_port(host: &str, default_port: u16) -> Option<(String, u16)> {
     let trimmed = host.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('@')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('\\')
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
         return None;
     }
     let parsed = reqwest::Url::parse(&format!("http://{trimmed}")).ok()?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
     let h = parsed.host_str()?.to_ascii_lowercase();
     let p = parsed.port().unwrap_or(default_port);
     Some((h, p))
 }
 
-/// Validates the HTTP `Origin` header against `Host` on cookie-authenticated WebSocket
-/// upgrade requests to prevent Cross-Site WebSocket Hijacking (CSWSH).
+/// Validates the HTTP `Origin` header against `Host` and transport scheme on cookie-authenticated
+/// WebSocket upgrade requests to prevent Cross-Site WebSocket Hijacking (CSWSH).
 ///
-/// - Requests authenticated explicitly via `Authorization: Bearer` are exempt because
-///   browsers never attach custom Bearer headers automatically across origins.
-/// - Cookie-authenticated requests WITH an `Origin` header MUST match the request `Host`
-///   (same host + effective port) and use `http` or `https`, otherwise fail closed `403`.
-pub fn validate_ws_cookie_origin(headers: &HeaderMap) -> Result<(), &'static str> {
-    if has_bearer_authorization(headers) || !has_session_cookie(headers) {
+/// - Exempt ONLY when `has_verified_bearer` is `true` (actually validated Bearer credential —
+///   NEVER merely because an unverified `Authorization: Bearer ...` header string is present).
+/// - Rejects multiple `Origin` headers or multiple `Host` headers fail-closed.
+/// - Enforces strict scheme coherence when `is_https` is known (`https` over TLS, `http` over HTTP).
+/// - Handles IPv4, DNS, and bracketed IPv6 hosts strictly while rejecting malformed `Host` values.
+pub fn validate_ws_cookie_origin_strict(
+    headers: &HeaderMap,
+    is_https: Option<bool>,
+    has_verified_bearer: bool,
+) -> Result<(), &'static str> {
+    if has_verified_bearer || !has_session_cookie(headers) {
         return Ok(());
     }
-    let Some(origin_val) = headers.get(header::ORIGIN) else {
+
+    let mut origin_iter = headers.get_all(header::ORIGIN).iter();
+    let Some(origin_val) = origin_iter.next() else {
         return Ok(());
     };
+    if origin_iter.next().is_some() {
+        return Err("multiple Origin headers are forbidden on WebSocket upgrade");
+    }
+
     let origin_str = origin_val
         .to_str()
         .map_err(|_| "invalid non-UTF-8 Origin header")?
@@ -103,21 +114,42 @@ pub fn validate_ws_cookie_origin(headers: &HeaderMap) -> Result<(), &'static str
     }
     let origin_url =
         reqwest::Url::parse(origin_str).map_err(|_| "malformed Origin header on WebSocket")?;
+    if !origin_url.username().is_empty()
+        || origin_url.password().is_some()
+        || (origin_url.path() != "/" && !origin_url.path().is_empty())
+        || origin_url.query().is_some()
+        || origin_url.fragment().is_some()
+    {
+        return Err("Origin header must contain only scheme, host, and optional port");
+    }
     let default_port = match origin_url.scheme() {
         "https" => 443,
         "http" => 80,
         _ => return Err("unsupported Origin scheme on WebSocket"),
     };
+    if let Some(expected_https) = is_https {
+        let origin_is_https = origin_url.scheme() == "https";
+        if origin_is_https != expected_https {
+            return Err("Origin scheme does not match WebSocket transport scheme (CSWSH)");
+        }
+    }
+
     let origin_host = origin_url
         .host_str()
         .ok_or("Origin header missing host")?
         .to_ascii_lowercase();
     let origin_port = origin_url.port().unwrap_or(default_port);
 
-    let host_hdr = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
+    let mut host_iter = headers.get_all(header::HOST).iter();
+    let host_val = host_iter
+        .next()
         .ok_or("Host header required to validate cookie-authenticated WebSocket Origin")?;
+    if host_iter.next().is_some() {
+        return Err("multiple Host headers are forbidden on WebSocket upgrade");
+    }
+    let host_hdr = host_val
+        .to_str()
+        .map_err(|_| "invalid non-UTF-8 Host header on WebSocket upgrade")?;
     let (req_host, req_port) = normalize_host_port(host_hdr, default_port)
         .ok_or("malformed Host header on WebSocket upgrade")?;
 
@@ -127,9 +159,15 @@ pub fn validate_ws_cookie_origin(headers: &HeaderMap) -> Result<(), &'static str
     Ok(())
 }
 
+/// Backward-compatible wrapper for unit callers checking pure header coherence without
+/// transport/token state (`has_verified_bearer = false`, `is_https = None`).
+pub fn validate_ws_cookie_origin(headers: &HeaderMap) -> Result<(), &'static str> {
+    validate_ws_cookie_origin_strict(headers, None, false)
+}
+
 /// Verifies whether a bearer token (Home session, WebUI admin session, or Link device token)
 /// remains active and unrevoked. Fails closed on Home revocation or indeterminate revocation store.
-async fn is_event_token_still_valid(state: &AppState, token: &str) -> bool {
+pub(crate) async fn is_event_token_still_valid(state: &AppState, token: &str) -> bool {
     if token.starts_with("michi_home_") {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let Some(member_id) = state.aircat_security.lookup_home_session(token, now_ms) else {
@@ -159,32 +197,59 @@ async fn is_event_token_still_valid(state: &AppState, token: &str) -> bool {
 // ── WebSocket endpoint ─────────────────────────────────────────
 pub async fn events_handler(
     headers: HeaderMap,
+    transport: crate::routes::v1::aircat::AirCatTransportInfo,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
 ) -> axum::response::Response {
-    if let Err(reason) = validate_ws_cookie_origin(&headers) {
-        tracing::warn!(reason = %reason, "rejected WebSocket upgrade on CSWSH Origin check");
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": {
-                    "code": "CSWSH_ORIGIN_MISMATCH",
-                    "message": reason,
-                    "details": {}
-                }
-            })),
-        )
-            .into_response();
-    }
+    let is_https = matches!(
+        transport.verdict,
+        crate::home_tls_policy::TlsTransportVerdict::VerifiedDirectTls
+            | crate::home_tls_policy::TlsTransportVerdict::VerifiedTrustedProxyHttps
+    );
 
-    // Support handshake-level WebUI cookie (`michi_web_session`) or `Authorization: Bearer`
-    // pre-authentication so browser `wss://` clients with HttpOnly cookies stream events
-    // immediately without deadlocking on a first-frame JSON token message, while preserving
-    // full backward compatibility with first-message `{"token":"..."}` Link clients.
-    let preauth_token = match crate::auth::extract_token_from_headers(&headers) {
-        Some(tok) if is_event_token_still_valid(&state, &tok).await => Some(tok),
-        _ => None,
+    // Strictly separate Bearer authentication from Cookie authentication (zero fallback from
+    // an invalid Authorization header to a browser cookie, and CSWSH exemption ONLY when a
+    // Bearer token is actually verified!).
+    let (preauth_token, has_verified_bearer) = if crate::auth::has_authorization_header(&headers) {
+        match crate::auth::extract_bearer_token_from_headers(&headers) {
+            Some(tok) if is_event_token_still_valid(&state, &tok).await => (Some(tok), true),
+            _ => {
+                // Invalid or malformed Authorization header: NEVER fall back to session cookie.
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "error": {
+                            "code": "INVALID_TOKEN",
+                            "message": "invalid or malformed Authorization bearer token on WebSocket upgrade",
+                            "details": {}
+                        }
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        if let Err(reason) = validate_ws_cookie_origin_strict(&headers, Some(is_https), false) {
+            tracing::warn!(reason = %reason, "rejected WebSocket upgrade on CSWSH Origin check");
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": {
+                        "code": "CSWSH_ORIGIN_MISMATCH",
+                        "message": reason,
+                        "details": {}
+                    }
+                })),
+            )
+                .into_response();
+        }
+        let cookie_tok = match crate::auth::extract_cookie_token(&headers) {
+            Some(tok) if is_event_token_still_valid(&state, &tok).await => Some(tok),
+            _ => None,
+        };
+        (cookie_tok, false)
     };
+    let _ = has_verified_bearer;
 
     let unauth_permit = if preauth_token.is_none() && state.auth_enabled {
         match UNAUTH_WS_HANDSHAKE_SEMAPHORE.try_acquire(MAX_UNAUTH_WS_HANDSHAKES) {
@@ -228,28 +293,36 @@ async fn handle_events_socket(
     let auth_ok = if bound_token.is_some() {
         true
     } else {
-        match tokio::time::timeout(ws_first_frame_auth_timeout(), receiver.next()).await {
-            Ok(Some(Ok(msg))) => match msg {
-                Message::Text(text) => {
+        // Bound BOTH first-frame arrival AND credential validation inside one timeout.
+        match tokio::time::timeout(ws_first_frame_auth_timeout(), async {
+            match receiver.next().await {
+                Some(Ok(Message::Text(text))) => {
                     let parsed: Result<serde_json::Value, _> = serde_json::from_str(&text);
                     match parsed {
                         Ok(val) => {
                             if let Some(token) = val.get("token").and_then(|t| t.as_str()) {
                                 let valid = is_event_token_still_valid(&state, token).await;
                                 if valid {
-                                    bound_token = Some(token.to_string());
+                                    (true, Some(token.to_string()))
+                                } else {
+                                    (!state.auth_enabled, None)
                                 }
-                                valid || !state.auth_enabled
                             } else {
-                                !state.auth_enabled
+                                (!state.auth_enabled, None)
                             }
                         }
-                        Err(_) => !state.auth_enabled,
+                        Err(_) => (!state.auth_enabled, None),
                     }
                 }
-                _ => !state.auth_enabled,
-            },
-            Ok(_) => !state.auth_enabled,
+                _ => (!state.auth_enabled, None),
+            }
+        })
+        .await
+        {
+            Ok((ok, tok)) => {
+                bound_token = tok;
+                ok
+            }
             Err(_) => {
                 auth_timed_out = true;
                 false

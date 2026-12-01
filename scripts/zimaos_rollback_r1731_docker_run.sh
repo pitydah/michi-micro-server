@@ -72,12 +72,15 @@ fi
 
 if [ "${MODE}" = "full-with-config" ]; then
   printf '=== [2/5] Restoring consistent pre-upgrade /config backup ===\n'
+  printf 'SECURITY NOTICE: --mode full-with-config restores the pre-upgrade SQLite snapshot.\n' >&2
+  printf '  Any Home revocations, role changes, or serial bumps issued AFTER the backup will be reverted.\n' >&2
+  printf '  Prefer --mode container-only whenever SQLite is intact; re-verify Home revocations after full restore.\n' >&2
   FAILED_CONFIG_ARCHIVE="${CONFIG_DIR}.failed-r1731-${STAMP}"
   mv "${CONFIG_DIR}" "${FAILED_CONFIG_ARCHIVE}"
   cp -a "${CONFIG_BACKUP}" "${CONFIG_DIR}"
   printf 'OK: previous /config archived to %s and backup restored from %s\n' "${FAILED_CONFIG_ARCHIVE}" "${CONFIG_BACKUP}"
 else
-  printf '=== [2/5] Mode container-only: keeping existing /config intact ===\n'
+  printf '=== [2/5] Mode container-only: keeping existing /config intact (preserves Home revocations & serials) ===\n'
 fi
 
 printf '=== [3/5] Restoring and starting rollback container %s -> %s ===\n' "${ROLLBACK_CONTAINER_NAME}" "${CONTAINER_NAME}"

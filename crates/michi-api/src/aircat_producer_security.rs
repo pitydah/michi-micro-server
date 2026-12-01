@@ -622,11 +622,15 @@ impl AirCatProducerSecurityState {
         }
     }
 
+    pub fn is_lock_poisoned(&self) -> bool {
+        self.inner.is_poisoned()
+    }
+
     pub fn is_member_revoked_in_memory(&self, member: &str) -> bool {
         self.inner
             .lock()
             .map(|inner| inner.revoked_members.contains(member))
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     pub fn record_download_started(&self) {

@@ -34,6 +34,9 @@ function makeFakeClock() {
   let nextId = 1;
   const timers = new Map();
   return {
+    now() {
+      return now;
+    },
     setTimeout(fn, ms) {
       const id = nextId++;
       timers.set(id, { fn, at: now + ms });
@@ -264,6 +267,7 @@ test('7. Out-of-order responses in loadPairingSessions cannot overwrite newer DO
     Array,
     String,
     Math,
+    _authEpoch: 0,
     $: () => listEl,
     canPerformProtectedAction: () => true,
     cancelPairingSession: () => {},
@@ -396,5 +400,189 @@ test('9. Expired session update clears expired PIN cleanly and leaves coordinato
   await drainMicrotasks();
   assert.deepEqual(renderedStates[1], []);
   assert.equal(coord.isInFlight('pairing'), false);
+  assert.equal(clock.pendingCount(), 0);
+});
+
+test('10. Continuous event stream does NOT starve debounce (maxWaitMs guarantees flush)', async () => {
+  const clock = makeFakeClock();
+  let pairingCalls = 0;
+  const coord = createLiveRefreshCoordinator(
+    {
+      pairing: () => { pairingCalls += 1; },
+      home_enrollment: () => {},
+    },
+    {
+      delayMs: 150,
+      maxWaitMs: 500,
+      now: clock.now,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+    },
+  );
+
+  // Fire an event every 100ms (< 150ms) for 600ms; without maxWaitMs this would starve forever!
+  for (let t = 0; t < 6; t++) {
+    coord.schedule('pairing');
+    clock.advance(100);
+    await drainMicrotasks();
+  }
+  assert.ok(pairingCalls >= 1, `expected maxWaitMs flush without starvation, got ${pairingCalls}`);
+});
+
+test('11. Logout during in-flight loadPairingSessions prevents stale protected PIN from rendering', async () => {
+  const inflight = deferred();
+  let loggedIn = true;
+  const dom = { textContent: '', children: [] };
+
+  const start = appSource.indexOf('var _pairingSessionsReqSeq = 0;');
+  const end = appSource.indexOf('window.loadPairingSessions = loadPairingSessions;', start);
+  const fnSrc = appSource.slice(start, end);
+
+  const listEl = {
+    textContent: '',
+    querySelector: () => null,
+    appendChild(node) { dom.children.push(node); },
+  };
+  const sandbox = {
+    Promise,
+    Array,
+    String,
+    Math,
+    _authEpoch: 1,
+    $: () => listEl,
+    canPerformProtectedAction: () => loggedIn,
+    cancelPairingSession: () => {},
+    MichiAPI: { pairingSessions: () => inflight.promise },
+    document: {
+      createElement(tag) {
+        return {
+          tag,
+          className: '',
+          style: {},
+          textContent: '',
+          children: [],
+          attrs: {},
+          setAttribute(k, v) { this.attrs[k] = v; },
+          addEventListener() {},
+          appendChild(c) { this.children.push(c); },
+        };
+      },
+    },
+  };
+  vm.runInNewContext(fnSrc, sandbox);
+
+  // Admin initiates fetch while logged in
+  const p = sandbox.loadPairingSessions();
+  // Admin logs out BEFORE response arrives (mirrors teardownProtected)
+  loggedIn = false;
+  sandbox._authEpoch += 1;
+  listEl.textContent = 'Signed out';
+
+  // Late response carrying secret 6-digit PIN arrives AFTER logout -> MUST be discarded!
+  inflight.resolve({
+    sessions: [
+      {
+        session_id: 'secret-1',
+        device_name: 'Admin Phone',
+        status: 'pending',
+        pin: '777888',
+        expires_in_seconds: 120,
+        attempts_remaining: 5,
+      },
+    ],
+  });
+  await p;
+  assert.equal(dom.children.length, 0, 'post-logout response MUST NOT render protected PIN');
+  assert.equal(listEl.textContent, 'Signed out');
+});
+
+test('12. User switch / re-authentication (_authEpoch bump) discards previous session response', async () => {
+  const prevUserFetch = deferred();
+  const dom = { children: [] };
+
+  const start = appSource.indexOf('var _pairingSessionsReqSeq = 0;');
+  const end = appSource.indexOf('window.loadPairingSessions = loadPairingSessions;', start);
+  const fnSrc = appSource.slice(start, end);
+
+  const listEl = {
+    textContent: '',
+    querySelector: () => null,
+    appendChild(node) { dom.children.push(node); },
+  };
+  const sandbox = {
+    Promise,
+    Array,
+    String,
+    Math,
+    _authEpoch: 1,
+    $: () => listEl,
+    canPerformProtectedAction: () => true,
+    cancelPairingSession: () => {},
+    MichiAPI: { pairingSessions: () => prevUserFetch.promise },
+    document: {
+      createElement(tag) {
+        return {
+          tag, className: '', style: {}, textContent: '', children: [], attrs: {},
+          setAttribute(k, v) { this.attrs[k] = v; },
+          addEventListener() {},
+          appendChild(c) { this.children.push(c); },
+        };
+      },
+    },
+  };
+  vm.runInNewContext(fnSrc, sandbox);
+
+  const p = sandbox.loadPairingSessions();
+  // User switches account / re-authenticates -> _authEpoch bumps even though canPerformProtectedAction is still true!
+  sandbox._authEpoch += 1;
+
+  prevUserFetch.resolve({
+    sessions: [{ session_id: 'old-user', status: 'pending', pin: '112233', expires_in_seconds: 60, attempts_remaining: 5 }],
+  });
+  await p;
+  assert.equal(dom.children.length, 0, 'pre-reauth response MUST be discarded after _authEpoch bump');
+});
+
+test('13. Coordinator reset() on logout cancels pending timers and blocks dirty follow-up', async () => {
+  const clock = makeFakeClock();
+  const firstFetch = deferred();
+  let calls = 0;
+  let loggedIn = true;
+
+  const coord = createLiveRefreshCoordinator(
+    {
+      pairing: () => {
+        calls += 1;
+        return firstFetch.promise;
+      },
+      home_enrollment: () => {},
+    },
+    {
+      delayMs: 150,
+      maxWaitMs: 1000,
+      now: clock.now,
+      canRun: () => loggedIn,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+    },
+  );
+
+  coord.schedule('pairing');
+  clock.advance(150);
+  await drainMicrotasks();
+  assert.equal(calls, 1);
+
+  // Event arrives mid-flight, then user logs out and calls reset()
+  coord.schedule('pairing');
+  loggedIn = false;
+  coord.reset();
+  assert.equal(clock.pendingCount(), 0);
+
+  // In-flight request settles after logout -> MUST NOT trigger follow-up!
+  firstFetch.resolve();
+  await drainMicrotasks();
+  clock.advance(500);
+  await drainMicrotasks();
+  assert.equal(calls, 1);
   assert.equal(clock.pendingCount(), 0);
 });

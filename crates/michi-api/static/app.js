@@ -990,6 +990,10 @@ async function submitAuth() {
       showToast('Registered and signed in');
     }
     closeAuthModal();
+    _authEpoch += 1;
+    if (typeof _liveRefreshCoordinator !== 'undefined' && _liveRefreshCoordinator) {
+      _liveRefreshCoordinator.reset();
+    }
     await AuthSession.check();
     await bootstrapPublic();
     await bootstrapProtected();
@@ -1279,6 +1283,12 @@ async function bootstrapProtected() {
 }
 
 function teardownProtected() {
+  _authEpoch += 1;
+  _pairingSessionsReqSeq += 1;
+  _homeEnrollmentsReqSeq += 1;
+  if (typeof _liveRefreshCoordinator !== 'undefined' && _liveRefreshCoordinator) {
+    _liveRefreshCoordinator.reset();
+  }
   if (State.polling) { clearInterval(State.polling); State.polling = null; }
   if (ServerPlayback.pollTimer) { clearInterval(ServerPlayback.pollTimer); ServerPlayback.pollTimer = null; }
   if (State.eventWs) {
@@ -1330,9 +1340,12 @@ async function init() {
 document.addEventListener('DOMContentLoaded', init);
 
 // ── Live Events (WebSocket / SSE) ────────────────────────────────
+var _authEpoch = 0;
 function createLiveRefreshCoordinator(handlers, options) {
   var opts = options || {};
   var delayMs = typeof opts.delayMs === 'number' ? opts.delayMs : 150;
+  var maxWaitMs = typeof opts.maxWaitMs === 'number' ? opts.maxWaitMs : 1000;
+  var nowFn = typeof opts.now === 'function' ? opts.now : function () { return Date.now(); };
   var canRun = typeof opts.canRun === 'function' ? opts.canRun : function () { return true; };
   var scheduleTimer = typeof opts.setTimeout === 'function' ? opts.setTimeout : setTimeout;
   var cancelTimer = typeof opts.clearTimeout === 'function' ? opts.clearTimeout : clearTimeout;
@@ -1347,6 +1360,7 @@ function createLiveRefreshCoordinator(handlers, options) {
   var inFlight = {};
   var dirty = {};
   var timerId = null;
+  var firstScheduledAt = null;
 
   function addCategory(cat) {
     if (cat === 'all') {
@@ -1374,13 +1388,16 @@ function createLiveRefreshCoordinator(handlers, options) {
         inFlight[cat] = false;
         if (dirty[cat]) {
           dirty[cat] = false;
-          schedule(cat);
+          if (canRun()) {
+            schedule(cat);
+          }
         }
       });
   }
 
   function flush() {
     timerId = null;
+    firstScheduledAt = null;
     if (!canRun()) {
       categories.forEach(function (c) { pending[c] = false; });
       return;
@@ -1397,10 +1414,29 @@ function createLiveRefreshCoordinator(handlers, options) {
 
   function schedule(kind) {
     addCategory(kind);
+    var now = nowFn();
+    if (firstScheduledAt === null) {
+      firstScheduledAt = now;
+    }
+    var nextDelay = delayMs;
+    if (maxWaitMs > 0) {
+      var remainingMax = maxWaitMs - (now - firstScheduledAt);
+      if (remainingMax <= 0) {
+        if (timerId !== null) {
+          cancelTimer(timerId);
+          timerId = null;
+        }
+        flush();
+        return;
+      }
+      if (remainingMax < nextDelay) {
+        nextDelay = remainingMax;
+      }
+    }
     if (timerId !== null) {
       cancelTimer(timerId);
     }
-    timerId = scheduleTimer(flush, delayMs);
+    timerId = scheduleTimer(flush, nextDelay);
   }
 
   function reset() {
@@ -1408,6 +1444,7 @@ function createLiveRefreshCoordinator(handlers, options) {
       cancelTimer(timerId);
       timerId = null;
     }
+    firstScheduledAt = null;
     categories.forEach(function (c) {
       pending[c] = false;
       dirty[c] = false;
@@ -2833,6 +2870,7 @@ var _homeEnrollmentsReqSeq = 0;
 async function refreshHomeEnrollmentRequests() {
   bindMichiHomeQrControls();
   var reqSeq = ++_homeEnrollmentsReqSeq;
+  var authEpoch = _authEpoch;
   var listEl = $('#home-pending-enrollments-list');
   if (!canPerformProtectedAction()) {
     if (listEl) listEl.textContent = 'Inicia sesión como administrador para consultar solicitudes Home pendientes.';
@@ -2844,7 +2882,7 @@ async function refreshHomeEnrollmentRequests() {
 
   try {
     var st = await MichiAPI.aircatStatus();
-    if (reqSeq !== _homeEnrollmentsReqSeq) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
     if (!st || !st.tls_listener_ready) {
       setHomePairingDiagnostic('warn', 'HTTPS/TLS no está configurado. El descubrimiento LAN funciona, pero Michi Home (QR y solicitudes) requiere configurar certificados TLS.');
       if (listEl) listEl.textContent = 'HTTPS/TLS no configurado. Las solicitudes Home solo operan sobre HTTPS.';
@@ -2852,7 +2890,7 @@ async function refreshHomeEnrollmentRequests() {
     }
 
     var pendRes = await MichiAPI.homePendingEnrollments();
-    if (reqSeq !== _homeEnrollmentsReqSeq) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
     var requests = (pendRes && Array.isArray(pendRes.requests)) ? pendRes.requests : [];
     if (!_homeQrPayload) {
       var profile = st.certificate_profile || 'unknown';
@@ -2933,7 +2971,7 @@ async function refreshHomeEnrollmentRequests() {
       listEl.appendChild(card);
     });
   } catch (err) {
-    if (reqSeq !== _homeEnrollmentsReqSeq) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
     var pinnedHint = (State.serverInfo && State.serverInfo.tls_ready && State.serverInfo.tls_port)
       ? ('https://' + window.location.hostname + ':' + State.serverInfo.tls_port + '/')
       : null;
@@ -2984,6 +3022,7 @@ async function rejectHomeEnrollmentRequest(requestId, deviceLabel) {
 var _pairingSessionsReqSeq = 0;
 async function loadPairingSessions() {
   var reqSeq = ++_pairingSessionsReqSeq;
+  var authEpoch = _authEpoch;
   var listEl = $('#pin-sessions-list');
   if (!canPerformProtectedAction()) {
     if (listEl) listEl.textContent = 'Inicia sesión como administrador en HTTPS para gestionar sesiones de PIN.';
@@ -2995,7 +3034,7 @@ async function loadPairingSessions() {
 
   try {
     var data = await MichiAPI.pairingSessions();
-    if (reqSeq !== _pairingSessionsReqSeq) return;
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
     var sessions = (data && Array.isArray(data.sessions)) ? data.sessions : [];
     if (!listEl) return;
     listEl.textContent = '';
@@ -3073,7 +3112,7 @@ async function loadPairingSessions() {
       listEl.appendChild(card);
     });
   } catch (err) {
-    if (reqSeq !== _pairingSessionsReqSeq) return;
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
     if (!listEl) return;
     listEl.textContent = '';
     var banner = document.createElement('div');
