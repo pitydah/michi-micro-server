@@ -419,6 +419,9 @@ class ReceiverHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"status": "metrics_reset"})
             return
 
+        if self.check_faults(path):
+            return
+
         # Trust Architecture V2: Challenge Endpoint (POST /api/v1/auth/challenge)
         if path == "/api/v1/auth/challenge":
             challenge_id = str(uuid.uuid4())
