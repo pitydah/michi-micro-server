@@ -1,45 +1,39 @@
-# Michi Micro Server — R1.7.3.2 Final Closure Audit
+# Michi Micro Server — R1.7.3.2 Stability Lock Audit
 
-- **Fecha:** 2026-11-30 / 2026-12-01 UTC
+- **Fecha:** 2026-12-01 / 2026-12-02 UTC
 - **Repositorio:** `pitydah/michi-micro-server`
 - **Rama:** `fix/r173-pairing-recovery` (Draft PR #27 → `refactor/killcritic-interop-r1`)
-- **HEAD de partida del cierre final:** `6c65f7ca92061f7615176e0b687d33bc0f4efdd9` (código funcional previo `64d831a1425ae7dfeb70c2094a0172502c9984f9`, CI Run `46543780800`: **23/23 PASS**, 3 publish skipped)
-- **Commit funcional definitivo R1.7.3.2:** `cb10dc36c67da7e3058f7a5b623facec877bb714`
+- **Candidato funcional congelado (`FROZEN_CANDIDATE`):** `d8b9aaafa64b78b347ea49a86d1515c9db75d760`
+- **Historial de CI preservado (sin borrar fallos):**
+  - Run `46543780800` (sobre `6c65f7ca` / código `64d831a142`): **23/23 PASS** (3 publish skipped).
+  - Run `46703467209` (sobre `598f61a8` / código `cb10dc36c6`, job `ci-rust` `142843084097`): **FAIL** — `8/9` en `interop_r1_7_3_2_convergence_tests` por `SQLite error: 517 database is locked` (`SQLITE_BUSY_SNAPSHOT`) en `r1732_fase_c_concurrent_http_races_approvals_sessions_revocation_and_roles` línea 758 (HTTP `400 REVOCATION_FAILED`); `ci-release-gate` FAIL; 21 jobs dependientes skipped.
+  - **Run `46766172279` (sobre `d8b9aaafa64b78b347ea49a86d1515c9db75d760`): `23/23 PASS`** (0 fallos, 3 publish skipped; `ci-rust`, `ci-docker-amd64`, `ci-arm64-qemu`, `ci-release-gate` todos en verde).
 - **Referencias externas (estrictamente solo lectura, sin modificar):**
-  - `pitydah/michi-music-mobile`: HEAD `c01631d9ec088e4a21534214fa0a93b4b3255d40`, código funcional `b5c9af5f2dd4f2914c15d400b38df9e1322f0c9b` (PR #33, commits `62a4e6d0` + `b5c9af5f`, CI código Run `46544195795` 9/9 PASS, CI docs Run `46548541776` 9/9 PASS; APK definitivo `versionCode 841`, SHA-256 `09bdb91f4f23b09ea7b29d0d5035790702d7a25838e3d58ffb26d63624ed52d3`).
+  - `pitydah/michi-music-mobile`: HEAD `9aefe0371ff5b23ad5d0f82ee0b869879f0321cb`, código funcional `a3bced8a02d5fbf587665e6b89e10339e776ca69` (CI código `46746783142` 9/9 PASS, CI docs `46757233378` 9/9 PASS; APK `versionCode 843` SHA-256 `5ff682d3b0160b3ee4aa35ac510f4532a0e9f6b2c04d28eb7d40188e757d41a1`).
   - `pitydah/michi-link`: `c21692c8a47e6d141df8d3a26fed619a1cc531ff` (`v1+r1.7.2+ml006-locked`).
 
 ---
 
-## 1. Disciplina de Verificación y Metodología
+## 1. Skills y Metodologías Aplicadas (§3)
 
-| Disciplina | Estado en entorno Antigravity | Aplicación real en R1.7.3.2 |
+| Disciplina | Estado | Aplicación real |
 |---|---|---|
-| `code-review` | Instalada (`coderabbit/skills/code-review/SKILL.md`) | Auditoría de bordes de seguridad WS/CSWSH, TOCTOU, códigos de error y diffs sin regresiones visuales. |
-| Systematic debugging | Aplicada | Reproducción determinista de bugs de debounce/starvation/post-logout, fallo de esquema en CSWSH y fallback silencioso Bearer→Cookie. |
-| TDD & Concurrency testing | Aplicada | Suite Node (`14/14`) + suite Rust con barreras `tokio::sync::Barrier` (`9/9`) + validación real en contenedor Docker vivo. |
-| Verification before completion | Aplicada | `fmt`, `clippy -D warnings`, `cargo test --workspace` (`688/688`), contratos WebUI/Stream, Playwright/pytest (`7/7`), build OCI canónico AMD64, certificación cruzada Mobile real y rollback seguro. |
-| Estética WebUI / Quiet Hi-Fi | **EXCLUIDA POR MANDATO (§3)** | Cero modificaciones en CSS, HTML, branding, logos, favicon o `r1731_webui_visual_only.patch`. |
+| `code-review` | Instalada (`/home/cristian/.gemini/config/plugins/coderabbit/skills/code-review/SKILL.md`) | Revisión de diffs, clasificación de errores HTTP/SQLite y verificación de alcance sin fugas visuales. |
+| Systematic Debugging & Root Cause Analysis | Aplicada manualmente | Diagnóstico de `SQLITE_BUSY_SNAPSHOT` (517) en `persist_home_revocation_transaction` (`BEGIN DEFERRED` + `SELECT` → upgrade tras `touch_home_member_last_seen`), más auditoría completa de transacciones `michi-db`. |
+| TDD & Concurrency Testing | Aplicada manualmente | Reproducción determinista roja (B1 código `517` + B2 `31/40` fallos con `517`) → corrección estructural → verde (`7/7` DB + `11/11` convergencia × 4 corridas + `120/120` stress). |
+| Verification Before Completion & Reliability | Aplicada manualmente | `fmt`, `check`, `clippy -D warnings`, `697/697` workspace Rust, Node `14/14`, WebUI `88/88`, Stream `44/44`, pytest `7/7`, Receiver E2E `24/24`, CI remoto `23/23`, build OCI canónico `linux/amd64` y laboratorios vivos G/H/I/F/O sobre la imagen congelada. |
+| Estética WebUI / Quiet Hi-Fi | **EXCLUIDA POR MANDATO (§2)** | Cero cambios CSS/HTML/JS/branding/favicon; `docs/interop/patches/r1731_webui_visual_only.patch` preservado intacto. |
 
 ---
 
-## 2. Separación de Cambios Históricos R1.7.3.1 (`6b2dc75e`)
+## 2. Hallazgos Confirmados y Cerrados en Stability Lock (`d8b9aaafa6`)
 
-Preservada intacta sin reescribir historia remota: `docs/interop/patches/r1731_webui_visual_only.patch` aísla los 3 hunks visuales de `styles.css` del commit `6b2dc75e`. Ni `64d831a142` ni `cb10dc36c6` tocan ningún archivo CSS/HTML/estético.
-
----
-
-## 3. Hallazgos Confirmados y Cerrados en R1.7.3.2 (Convergencia + Cierre Final)
-
-| ID | Sev. | Fase | Hallazgo confirmado | Commit de cierre |
+| ID | Sev. | Fase | Causa raíz confirmada | Cierre implementado |
 |---|---|---|---|---|
-| **R1732-C01** | **P0** | C | TOCTOU entre lectura SQLite, verificación Ed25519 y `record_home_session` frente a revocación o re-enrolación concurrente. | `64d831a142` |
-| **R1732-C02** | **P1** | C | Cast inseguro `body.membership.serial as i64` con riesgo de wraparound en seriales `> i64::MAX` y falta de rechazo a seriales negativos corruptos. | `64d831a142` |
-| **R1732-C03** | **P1** | C | Lock envenenado en `AirCatProducerSecurityState` no fallaba cerrado en `check_home_member_authorization`, y una cancelación del futuro HTTP entre `COMMIT` SQLite y `advance_member_serial_and_expire` podía omitir la expiración en RAM. | **`cb10dc36c6`** (`is_lock_poisoned`, `unwrap_or(true)`, `MemberSessionInvalidationGuard` RAII) |
-| **R1732-D01** | **P2** | D | Política de rollback `--mode full-with-config` carecía de advertencia explícita de seguridad sobre posible reversión de revocaciones Home/roles/seriales al restaurar SQLite pre-upgrade. | **`cb10dc36c6`** (aviso en script + `--mode container-only` recomendado por defecto) |
-| **R1732-E01** | **P1** | E | `StaleGeneration` transitorio en `home_auth_session_handler` respondía siempre `403 MEMBERSHIP_STALE`, lo cual en Mobile `62a4e6d0` (`HomeSessionAuthority.kt`) elimina el certificado local aunque el serial siga vigente. | **`cb10dc36c6`** (`503 SESSION_STORE_UNAVAILABLE` si `serial >= member_min_serial`; `403 MEMBERSHIP_STALE` solo si `serial < member_min_serial`; `403 MEMBER_REVOKED` si revocado) |
-| **R1732-F01** | **P1** | F | CSWSH en `/api/v1/events` y `/api/ws` sin validación `Origin` contra `Host`, más ausencia de cap/timeout/aborto en primera trama WS y falta de CA privada en `start_sync_peers`. | `64d831a142` |
-| **R1732-F02** | **P1** | F | Un header `Authorization: Bearer invalido` no verificado eximía la validación CSWSH de `Origin` y `extract_token_from_headers` caía silenciosamente a `Cookie: michi_web_session`; además faltaba coherencia de esquema `http`/`https`, rechazo de múltiples headers `Origin`/`Host` o `Host` malformado, y cobertura del timeout WS sobre `is_event_token_still_valid()`. | **`cb10dc36c6`** (`validate_ws_cookie_origin_strict`, `extract_bearer_token_from_headers`, cero fallback a cookie, timeout unificado) |
-| **R1732-G01** | **P1** | G | Debounce único sobrescribía `pairing` ↔ `home_enrollment`, funciones muertas en `app.js` y respuestas fuera de orden. | `64d831a142` |
-| **R1732-G02** | **P2** | G | Posible inanición del debounce bajo ráfagas continuas y potencial render tardío de PINs/solicitudes Home tras logout o cambio de usuario si una petición en vuelo resolvía después de `teardownProtected()`. | **`cb10dc36c6`** (`maxWaitMs = 1000`, `_authEpoch`, `_liveRefreshCoordinator.reset()`, revalidación `canPerformProtectedAction()` tras cada `await`) |
-| **R1732-H01** | **P2** | H/I | Validación live en contenedor Docker de AirCat FLAC original + Range 206 + Michi Control/Queue + SSE live con cierre por revocación + rollback seguro `--mode container-only`. | **`cb10dc36c6`** (verificado en contenedor vivo) |
+| **SL-P0-01** | **P0** | B / C1 | `persist_home_revocation_transaction` abría `pool.begin()` (`BEGIN DEFERRED`), ejecutaba `SELECT` (fijando snapshot WAL S1) e intentaba ascender a escritura tras un `UPDATE home_members SET last_seen_at = ?` concurrente de `home_auth_session_handler` (`touch_home_member_last_seen`), disparando `SQLITE_BUSY_SNAPSHOT` (517) sin esperar `busy_timeout`. | Migrado a `pool.begin_with("BEGIN IMMEDIATE")` (transacción gestionada por SQLx con rollback automático en error/cancelación) + igual migración en `create_home_enrollment_request_db`, `approve_home_enrollment_atomic_db`, `direct_enroll_home_member_atomic_db`, `persist_paired_receiver_transaction` y `upsert_env_admin`. |
+| **SL-P0-02** | **P0** | C2 | Sin reintento acotado y clasificado ante contención transitoria `SQLITE_BUSY`/`SQLITE_BUSY_SNAPSHOT`. | Reintento sobre la transacción completa con snapshot nuevo (`MAX_ATTEMPTS = 8`, presupuesto `5000 ms`, backoff exponencial + jitter, cero locks RAM durante espera, contador `sqlite_write_retry_count()`). Nunca reintenta `InvalidData`/integridad/corrupción. |
+| **SL-P0-03** | **P0** | C3 | `home_revoke_handler` escribía `home_members.revoked = 1` y rechazaba `home_enrollment_requests` fuera de la transacción de `home_revocations`. | Las 4 tablas (`home_revocations`, `home_members`, `home_enrollment_requests`, `revocation_outbox`) se actualizan en una única transacción atómica `BEGIN IMMEDIATE` sin nuevas migraciones. |
+| **SL-P0-04** | **P0** | C4 | `persist_home_revocation_transaction` permitía sobrescribir la misma versión con payload/firma distintos y el `ON CONFLICT` de `revocation_outbox` reseteaba `status = 'acknowledged'` a `'pending'` en duplicados idempotentes; además llamadas administrativas repetidas podían chocar al re-firmar con distinto timestamp. | Equivocación misma versión rechazada (`DbError::InvalidData`), duplicado idéntico preserva `acknowledged` en outbox, y `persist_or_issue_home_revocation_transaction` hace idempotente la revocación administrativa v1 preservando `version = 1` para `verify_revocation` tras reinicio (`TrustState::Ready`). |
+| **SL-P0-05** | **P0** | C5 | `home_revoke_handler` mapeaba errores de contención/indisponibilidad DB a HTTP `400 REVOCATION_FAILED`. | Enum tipado `RevokeDeviceError`: indisponibilidad/contención → **`503 REVOCATION_STORE_UNAVAILABLE`** con header **`Retry-After: 1`**; conflicto → `409 REVOCATION_FAILED`; entrada inválida → `400 REVOCATION_FAILED`. |
+| **SL-P1-06** | **P1** | D2 / D3 | Cancelación de futuro HTTP entre `COMMIT` SQLite e invalidación RAM en `home_revoke_handler` y actualización del piso de serial en `MemberSessionInvalidationGuard`. | `HomeRevocationCancelGuard` RAII en `home_revoke_handler` (expiración síncrona + reconciliación durable contra `is_home_device_revoked_db`) y `MemberSessionInvalidationGuard` en `aircat.rs` con reconciliación durable de `member_min_serial` desde SQLite sin falsos bloqueos si hubo rollback. |
+| **SL-P1-07** | **P1** | G / H / I | El laboratorio anterior devolvía `409 NO_OUTPUT_SELECTED` en Control y carecía de arnés reproducible para Control, AirCat adversarial y SSE. | Creado `scripts/r1732_opencode_lab_harness.py` (`--mode verify` y `--mode serve`) con `scripts/receiver_sim.py` + pipeline real `michi-playback`, FLAC 3.40 MiB + MP3 1.00 MiB y suite SSE completa, verificado 100 % contra la imagen congelada `d8b9aaafa6`. |

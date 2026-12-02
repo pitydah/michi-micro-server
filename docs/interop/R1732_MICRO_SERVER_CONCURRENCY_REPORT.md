@@ -1,48 +1,57 @@
-# Michi Micro Server — R1.7.3.2 Concurrency, Home TOCTOU & Rollback Security Report
+# Michi Micro Server — R1.7.3.2 Concurrency, SQLite 517 & Linearization Report
 
-- **Objetivo (Fases C, D y E):** Cerrar todas las ventanas TOCTOU entre SQLite (`home_members`/`home_revocations`), verificación Ed25519, revocación/re-enrolación/cancelación concurrente, lock envenenado y publicación en RAM de sesiones Home (`michi_home_*`), y declarar con precisión el límite estructural ante restauración externa de `/config`.
-- **Commits de cierre:** `64d831a1425ae7dfeb70c2094a0172502c9984f9` + **`cb10dc36c67da7e3058f7a5b623facec877bb714`**.
-
----
-
-## 1. Vulnerabilidades Cerradas
-
-1. **TOCTOU Revocación / Re-enrolación vs Emisión de Sesión (`64d831a142`):**
-   - Protocolo sin locks globales en I/O: generación monotónica por miembro (`member_auth_generation`) + piso de serial en RAM (`member_min_serial`) + revalidación DB pre-publicación + publicación atómica CAS (`try_record_home_session_checked`) + verificación espejo en `lookup_home_session`.
-2. **Cast Numérico Inseguro (`64d831a142`):**
-   - `u64::try_from(member_rec.serial)` evita wraparound para `u64 > i64::MAX` y falla cerrado (`503 MEMBERSHIP_STORE_CORRUPT`) ante filas corruptas `< 0`.
-3. **Lock Envenenado Fail-Closed (`cb10dc36c6`):**
-   - `AirCatProducerSecurityState::is_lock_poisoned()` y `is_member_revoked_in_memory()` (`unwrap_or(true)`) garantizan fallo cerrado; `check_home_member_authorization` comprueba `is_lock_poisoned()` antes de consultar SQLite y devuelve `HomeMemberAuthorizationState::Indeterminate` (`503 REVOCATION_STORE_UNAVAILABLE`).
-4. **Cancelación de Futuro HTTP entre `COMMIT` y Expiración RAM (`cb10dc36c6`):**
-   - `MemberSessionInvalidationGuard` (RAII síncrono, cero locks retenidos a través de `.await`) en `home_enrollment_approve_handler` y `home_members_direct_enroll_handler` garantiza que, si el handler Axum es cancelado justo tras el `COMMIT` SQLite y antes de llegar a `advance_member_serial_and_expire`, `Drop` ejecuta `expire_home_sessions_for_member` de forma inmediata y sin deadlock.
-5. **Convergencia de Semántica de Error con Mobile `62a4e6d0` (`cb10dc36c6`):**
-   - En `home_auth_session_handler`, cuando `try_record_home_session_checked` retorna `HomeSessionPublishError::StaleGeneration`:
-     - Si el miembro fue revocado → `403 MEMBER_REVOKED`.
-     - Si `body.membership.serial < member_min_serial` → `403 MEMBERSHIP_STALE` (Mobile `HomeSessionAuthority.kt` borra el certificado local superado y exige nuevo QR).
-     - Si `body.membership.serial >= member_min_serial` (bump transitorio de generación sin reemplazo de serial) → **`503 SESSION_STORE_UNAVAILABLE`** (Mobile conserva el certificado vigente y entra en `BACKOFF`/reintento sin destruir la membresía).
+- **Commit funcional congelado (`FROZEN_CANDIDATE`):** `d8b9aaafa64b78b347ea49a86d1515c9db75d760`
+- **CI remoto verificado:** Run `46766172279` (`23/23 PASS`), recuperando el fallo histórico de SQLite `517` registrado en Run `46703467209` (job `142843084097`, `8/9` convergencia).
 
 ---
 
-## 2. Límite Estructural Honesto ante Restauración Externa de Backups (Fase D)
+## 1. Causa Raíz Demostrada de SQLite 517 (`SQLITE_BUSY_SNAPSHOT`)
 
-- En un contenedor ZimaOS de volumen único (`/config`), cualquier archivo o base de datos almacenado dentro de `/config` se restaura simultáneamente cuando el operador ejecuta `--mode full-with-config` o restaura externamente el directorio `/config` completo.
-- Sin un almacén monotónico externo fuera del volumen (fuera del alcance de ZimaOS single-volume y Michi Link `v1+r1.7.2+ml006-locked`), es **estructuralmente imposible** garantizar persistencia anti-rollback frente a la sobreescritura arbitraria de `/config` por un backup antiguo.
-- **Política operativa implementada (`scripts/zimaos_rollback_r1731_docker_run.sh`):**
-  1. **`--mode container-only` es el rollback seguro por defecto** siempre que `/config/michi.db` esté íntegro: preserva todas las revocaciones Home, cambios de rol y seriales monotónicos ocurridos tras el upgrade (verificado en contenedor vivo).
-  2. **`--mode full-with-config` queda restringido a corrupción confirmada de SQLite**, imprime advertencia explícita de seguridad y obliga a auditar/re-aplicar revocaciones Home inmediatamente tras restaurar.
+En WAL mode (`max_connections = 5`, `busy_timeout = 30s`, `synchronous = FULL`), `persist_home_revocation_transaction` ejecutaba:
+1. `let mut tx = pool.begin().await?;` (`BEGIN DEFERRED`).
+2. `SELECT id, version, signature FROM home_revocations ...` → fija snapshot WAL S1.
+3. Concurrentemente, otra conexión (`POST /api/v1/auth/session` vía `touch_home_member_last_seen`, o aprobación/enrolación/outbox) ejecuta `UPDATE home_members SET last_seen_at = ?` y confirma snapshot WAL S2.
+4. `persist_home_revocation_transaction` intenta ejecutar `INSERT`/`UPDATE` en `home_revocations` → SQLite detecta intento de ascenso a escritor sobre snapshot obsoleto S1 y aborta **de inmediato** con código extendido **`517` (`SQLITE_BUSY_SNAPSHOT`)** sin esperar `busy_timeout`.
+
+### Evidencia Antes vs Después
+- **Antes (B1 determinista, `b1_deterministic_repro_sqlite_517_deferred_snapshot_upgrade`):** Reproducción 100 % determinista en 0.10 s: `sqlite extended code=Some("517"), message=database is locked`.
+- **Antes (B2 escritores concurrentes, `b2_persist_home_revocation_under_concurrent_writers` pre-fix):** **31/40 revocaciones fallaron** en 0.07 s con `(code: 517) database is locked`.
+- **Después (`d8b9aaafa6`):**
+  - `b2_persist_home_revocation_under_concurrent_writers`: **40/40 PASS** (0 fallos).
+  - `sqlite_517_revocation_concurrency_tests`: **7/7 PASS** en 0.32 s.
+  - `interop_r1_7_3_2_convergence_tests`: **11/11 PASS** en 3 corridas paralelas consecutivas (`5.52s`, `5.68s`, `6.06s`) + 1 corrida serial diagnóstica (`--test-threads=1`, `26.88s`) + CI GitHub Actions Run `46766172279` (`PASS`).
 
 ---
 
-## 3. Matriz de Pruebas Deterministas Ejecutadas (`interop_r1_7_3_2_convergence_tests.rs`, 9/9 PASS)
+## 2. Corrección Estructural Implementada
 
-| # | Escenario | Técnica | Resultado |
-|---|---|---|---|
-| 1 | Revocación durante autenticación | `tokio::sync::Barrier` + 10 carreras HTTP concurrentes | **PASS** (`Err(Revoked)`, token jamás usable) |
-| 2 | Re-enrolación / degradación de roles durante emisión | `Barrier` entre lectura de gen y `advance_member_serial_and_expire` | **PASS** (`403 MEMBERSHIP_STALE`) |
-| 3 | Bump transitorio de generación con serial vigente | `expire_home_sessions_for_member` concurrente sin subir serial | **PASS** (`503 SESSION_STORE_UNAVAILABLE`, preserva cert Mobile) |
-| 4 | Cancelación de futuro HTTP tras `COMMIT` SQLite | `MemberSessionInvalidationGuard` drop sin disarm | **PASS** (expira sesiones RAM síncronamente) |
-| 5 | Dos aprobaciones concurrentes del mismo `request_id` | `tokio::join!` + `Barrier` (`BEGIN IMMEDIATE`) | **PASS** (1× `200 OK`, 1× `409 CONFLICT`) |
-| 6 | Dos emisiones simultáneas de sesión | `tokio::join!` + `Barrier` (R15-09) | **PASS** (exactamente 1 sesión activa) |
-| 7 | Serial anterior / duplicado / superior / `> i64::MAX` / corrupto `< 0` | Casos límite directos sobre SQLite y RAM | **PASS** (`403` / `200` / `200` / `200` / `503 MEMBERSHIP_STORE_CORRUPT`) |
-| 8 | Registro `home_members` inexistente (`None`) y DB cerrada | Modelo Root Authority + `state.db.close().await` | **PASS** (`200 OK` / `503 *_STORE_UNAVAILABLE`) |
-| 9 | Reinicio durante transición + rollback seguro `--mode container-only` | Nuevo `AppState` + prueba real Docker con SQLite vivo | **PASS** (`403 MEMBERSHIP_STALE` / `403 MEMBER_REVOKED`) |
+1. **Transacciones SQLx gestionadas con `BEGIN IMMEDIATE`:** `pool.begin_with("BEGIN IMMEDIATE").await` adquiere el lock `RESERVED` antes de cualquier `SELECT` (honrando `busy_timeout` y evitando `SQLITE_BUSY_SNAPSHOT`) y garantiza rollback automático si Tokio cancela el futuro HTTP. Aplicado en: `persist_home_revocation_transaction`, `persist_or_issue_home_revocation_transaction`, `create_home_enrollment_request_db`, `approve_home_enrollment_atomic_db`, `direct_enroll_home_member_atomic_db`, `persist_paired_receiver_transaction` y `upsert_env_admin`.
+2. **Reintentos acotados y clasificados:** Solo sobre códigos transitorios (`5`, `261`, `517`, `773`, `6`, `262`, `PoolTimedOut`), siempre reintentando la transacción completa con snapshot nuevo, máximo `8` intentos / presupuesto `5000 ms`, backoff exponencial (`10ms..500ms`) + jitter, cero locks RAM retenidos durante esperas. Nunca reintenta `DbError::InvalidData`, errores de integridad o corrupción.
+3. **Unidad atómica de revocación (sin nuevas migraciones):** `home_revocations` + `home_members.revoked = 1` + rechazo de `home_enrollment_requests` (`status = 'rejected'`) + `revocation_outbox` confirmados en una sola transacción `BEGIN IMMEDIATE`.
+4. **Idempotencia, no-equivocación y preservación ACK:**
+   - `version < existing.version` → `Err(DbError::InvalidData)`.
+   - `version == existing.version` con firma y payload idénticos → idempotente `Ok(())`, preservando `status = 'acknowledged'` y `acknowledged_at` en `revocation_outbox`.
+   - `version == existing.version` con firma o payload distintos → `Err(DbError::InvalidData)` (cero sobrescritura).
+   - `version > existing.version` → actualización monotónica + re-encolado de `revocation_outbox`.
+   - En `revoke_device` administrativo (`persist_or_issue_home_revocation_transaction`): preserva `version = 1` canónico de Michi Link v1 en duplicados, garantizando que `load_persisted_revocations()` siempre verifique con `TrustState::Ready` tras reinicio.
+
+---
+
+## 3. Linearización, Cancelación Segura y Fail-Closed (Fase D)
+
+1. **Punto de linearización de revocación:**
+   - *(1) Solicitada* (`home_revoke_handler` arma `HomeRevocationCancelGuard`) → *(2) En ejecución* (`BEGIN IMMEDIATE` en SQLite) → *(3) Persistida* (`tx.commit()` atómico en las 4 tablas) → *(4) Aplicada a autoridad RAM* (`aircat_security.revoke_member` + `token_store.revoke_all_by_device`, desarmando el guard) → *(5) Confirmada al administrador* (`200 OK`).
+   - Toda operación nueva posterior al commit/aplicación RAM es rechazada; las sesiones SSE/WSS/AirCat activas se cortan conforme al contrato.
+2. **Cancelación con commit incierto (D2 & D3):**
+   - `HomeRevocationCancelGuard`: si el futuro HTTP se cancela antes de desarmar, `Drop` ejecuta síncronamente `expire_home_sessions_for_member` y lanza una reconciliación no bloqueante contra `is_home_device_revoked_db` (si SQLite confirmó, aplica `revoke_member` + purga tokens; si SQLite hizo rollback, no bloquea falsamente a un miembro no revocado).
+   - `MemberSessionInvalidationGuard`: armada incluso desde dentro de la closure `sign_membership` antes del `COMMIT`; en `Drop` expira sesiones RAM síncronamente y reconcilia el piso de serial `member_min_serial` desde `get_home_member_by_id` en SQLite (sin elevar falsamente el piso si hubo rollback).
+3. **Indisponibilidad fail-closed (C5 & D4):** SQLite cerrado o lock agotado devuelve `503 REVOCATION_STORE_UNAVAILABLE` con header `Retry-After: 1` (nunca `400`, nunca falso `200`), manteniendo compatibilidad con el backoff no destructivo de Mobile (`HomeSessionAuthority.kt`).
+
+---
+
+## 4. Campaña Stress Controlada (Fase E2)
+
+- **Escenario:** `r1732_stability_lock_e2_controlled_revocation_auth_stress_120_iterations` sobre SQLite WAL real en archivo temporal, combinando autenticación Home, revocación, revocación duplicada y escritores `touch_home_member_last_seen`.
+- **Niveles y semillas reproducibles:** `40 × c=2` (`0x000A_11CE_0001`), `40 × c=4` (`0x000B_0B00_0002`), `40 × c=8` (`0x000C_0FFE_0003`) = **120 iteraciones por corrida** (`480` iteraciones acumuladas en 4 corridas completas: 3 paralelas + 1 serial).
+- **Métricas observadas (Run 1 paralelo):** `iterations=120`, `passes=120`, `failures=0`, `exhausted=0`, `sqlite_retries=0`, `p50=10 ms`, `p95=22 ms`, `max=43 ms`.
+- **Nota honesta (§8 E2):** 120 iteraciones sin fallos no constituyen demostración matemática de imposibilidad; la garantía proviene de combinar eliminación estructural del ascenso de snapshot diferido (`BEGIN IMMEDIATE`), reintento acotado verificado con bloqueo externo real (`e1_transient_sqlite_busy_retry_and_closed_pool_classification`, `retries_delta >= 1`), pruebas deterministas con barreras y la campaña estadística.

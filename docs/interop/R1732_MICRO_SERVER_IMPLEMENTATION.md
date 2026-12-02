@@ -1,49 +1,30 @@
-# Michi Micro Server — R1.7.3.2 Final Closure Implementation Summary
+# Michi Micro Server — R1.7.3.2 Stability Lock Implementation Summary
 
 - **Rama:** `fix/r173-pairing-recovery` (Draft PR #27 → `refactor/killcritic-interop-r1`)
-- **Línea de commits R1.7.3.2:**
-  - `64d831a1425ae7dfeb70c2094a0172502c9984f9` — Convergencia inicial R1.7.3.2 (CI Run `46543780800`: **23/23 PASS**, 3 publish skipped).
-  - `6c65f7ca92061f7615176e0b687d33bc0f4efdd9` — Evidencia documental intermedia.
-  - **`cb10dc36c67da7e3058f7a5b623facec877bb714`** — Cierre definitivo R1.7.3.2 de defectos residuales (9 archivos, `+893 / -142`, **cero cambios estéticos WebUI/CSS/HTML/Quiet Hi-Fi**).
-- **Alcance estricto:** Exclusivamente interoperabilidad, concurrencia, seguridad TLS/WSS/SSE, compatibilidad Mobile `62a4e6d0`/`b5c9af5f`, y entrega OCI canónica AMD64.
+- **Commit funcional congelado (`FROZEN_CANDIDATE`):** `d8b9aaafa64b78b347ea49a86d1515c9db75d760`
+- **Cadena funcional R1.7.3.2:** `64d831a142` (convergencia base) → `cb10dc36c6` (endurecimiento WS/Home/eventos) → **`d8b9aaafa6`** (Stability Lock: cierre SQLite 517, atomicidad/idempotencia revocaciones, guards RAII y arnés reproducible Fases G/H/I).
+- **Alcance estricto (§2):** 0 cambios CSS, HTML, JS, branding, iconografía, Quiet Hi-Fi, `r1731_webui_visual_only.patch`, Mobile o Michi Link; 0 migraciones SQLite nuevas.
 
 ---
 
-## 1. Cambios Implementados en `64d831a142` (Convergencia Base R1.7.3.2)
+## 1. Archivos Modificados en `d8b9aaafa64b78b347ea49a86d1515c9db75d760`
 
-1. **[crates/michi-api/static/app.js](../../crates/michi-api/static/app.js):** `createLiveRefreshCoordinator` acumulando categorías (`pairing`, `home_enrollment`, `all`), corrección de loaders reales (`loadPairingSessions`, `loadEcosystemDevices`, `refreshHomeEnrollmentRequests`, `refreshHomeRoster`, `loadHomeTrustInfo`) y fencing por secuencia monotónica (`_pairingSessionsReqSeq`, `_homeEnrollmentsReqSeq`).
-2. **[crates/michi-api/src/aircat_producer_security.rs](../../crates/michi-api/src/aircat_producer_security.rs):** `HomeSessionRecord { client_michi_id, expires_at_ms, membership_serial, auth_generation }`, `member_auth_generation`, `member_min_serial`, `advance_member_serial_and_expire` y publicación atómica `try_record_home_session_checked`.
-3. **[crates/michi-api/src/routes/v1/aircat.rs](../../crates/michi-api/src/routes/v1/aircat.rs):** `validate_persisted_member_anti_rollback` con `u64::try_from(member_rec.serial)` (`503 MEMBERSHIP_STORE_CORRUPT` si `< 0`), revalidación DB pre-publicación y publicación CAS en RAM.
-4. **[crates/michi-api/src/routes/v1/receivers.rs](../../crates/michi-api/src/routes/v1/receivers.rs):** `home_revoke_handler` invoca `revoke_member` inmediatamente tras persistir la revocación.
-5. **[crates/michi-api/src/routes/v1/events.rs](../../crates/michi-api/src/routes/v1/events.rs)** y **[crates/michi-api/src/ws.rs](../../crates/michi-api/src/ws.rs):** Validación `Origin` anti-CSWSH, semáforo `MAX_UNAUTH_WS_HANDSHAKES = 32` (`429 WS_UNAUTH_LIMIT`), timeout `10s` (`AUTH_TIMEOUT`) y `.abort()` de tareas hermanas.
-6. **[crates/michi-api/Cargo.toml](../../crates/michi-api/Cargo.toml)** y **[crates/michi-api/src/lib.rs](../../crates/michi-api/src/lib.rs):** `build_outbound_ws_tls_connector` con raíces WebPKI + CA privada PEM opcional (`MICHI_SYNC_CA_CERT_PATH` / `MICHI_TLS_CA_CERT_PATH`) con validación X.509 estricta.
-7. **[crates/michi-api/src/routes/v1/pair.rs](../../crates/michi-api/src/routes/v1/pair.rs):** Decisión contractual `QrClaimBody` (ignora `client_device_id`, `device_id` autoritativo del servidor).
-8. **[scripts/zimaos_upgrade_r1731_docker_run.sh](../../scripts/zimaos_upgrade_r1731_docker_run.sh):** Lectura de `release_series` del manifiesto y verificación HTTPS SSE `200 text/event-stream`.
-
----
-
-## 2. Cierre Definitivo de Defectos Residuales en `cb10dc36c6` (Fases C–G)
-
-1. **Fase C — Poisoned Lock Fail-Closed + Cancelación RAII en Handlers Home:**
-   - **[crates/michi-api/src/aircat_producer_security.rs](../../crates/michi-api/src/aircat_producer_security.rs):** Añadido `is_lock_poisoned()` y endurecido `is_member_revoked_in_memory()` para fallar cerrado (`unwrap_or(true)`) ante mutex envenenado.
-   - **[crates/michi-api/src/routes/v1/aircat.rs](../../crates/michi-api/src/routes/v1/aircat.rs):**
-     - `check_home_member_authorization` comprueba `is_lock_poisoned()` primero y devuelve `HomeMemberAuthorizationState::Indeterminate` (`503 REVOCATION_STORE_UNAVAILABLE`).
-     - Añadido `MemberSessionInvalidationGuard` (RAII síncrono, cero locks a través de `.await`) en `home_enrollment_approve_handler` y `home_members_direct_enroll_handler` para garantizar `expire_home_sessions_for_member` incluso si el futuro HTTP se cancela entre `COMMIT` SQLite y `advance_member_serial_and_expire`.
-2. **Fase E — Convergencia de Códigos de Error con Mobile `62a4e6d0` (`HomeSessionAuthority.kt`):**
-   - **[crates/michi-api/src/routes/v1/aircat.rs](../../crates/michi-api/src/routes/v1/aircat.rs):** En `home_auth_session_handler`, cuando `try_record_home_session_checked` retorna `HomeSessionPublishError::StaleGeneration`:
-     - Devuelve `403 MEMBER_REVOKED` si el miembro está revocado en RAM.
-     - Devuelve `403 MEMBERSHIP_STALE` **únicamente** si `body.membership.serial < member_min_serial` (certificado realmente superado; Mobile borra el certificado local y pide nuevo QR).
-     - Devuelve **`503 SESSION_STORE_UNAVAILABLE`** si ocurrió un bump transitorio de generación mientras `body.membership.serial >= member_min_serial` (Mobile mantiene el certificado válido y entra en backoff/reintento sin forzar re-enrolación destructiva).
-3. **Fase F — Endurecimiento Residual de WebSocket CSWSH, Esquema, Múltiples Headers y Cero Fallback a Cookie:**
-   - **[crates/michi-api/src/auth.rs](../../crates/michi-api/src/auth.rs):** Añadidos `has_authorization_header`, `extract_bearer_token_from_headers` y `extract_cookie_token`. `extract_token_from_headers` **nunca** cae a `Cookie: michi_web_session` si existe cualquier header `Authorization` (ni válido ni malformado).
-   - **[crates/michi-api/src/routes/v1/events.rs](../../crates/michi-api/src/routes/v1/events.rs)** y **[crates/michi-api/src/ws.rs](../../crates/michi-api/src/ws.rs):**
-     - `validate_ws_cookie_origin_strict(headers, is_https, has_verified_bearer)`: exime verificación de `Origin` **únicamente** cuando `has_verified_bearer == true` (nunca con `Authorization: Bearer invalido`), exige coherencia de esquema (`https://` sobre TLS, `http://` sobre HTTP), rechaza múltiples headers `Origin` o `Host`, rechaza `Host` malformado (`@`, `/`, `?`, `#`, `\`, espacios) y soporta IPv4, DNS e IPv6 con corchetes (`[::1]:19443`).
-     - Tanto `events_handler` como `ws_handler` rechazan `Authorization` inválido/malformado con `401 INVALID_TOKEN` sin degradar a cookie.
-     - En `handle_events_socket`, un único `tokio::time::timeout(ws_first_frame_auth_timeout(), ...)` cubre tanto la recepción de la primera trama como `is_event_token_still_valid()`.
-4. **Fase G — Anti-Starvation y Guard Post-Logout en Eventos WebUI (Cero Cambios Visuales):**
-   - **[crates/michi-api/static/app.js](../../crates/michi-api/static/app.js):** Añadido `maxWaitMs` (1000 ms por defecto + reloj `now` inyectable) a `createLiveRefreshCoordinator` para evitar inanición bajo ráfagas continuas, más `_authEpoch` incrementado en `teardownProtected()` (logout) y `submitAuth()` (login/cambio de usuario) junto con `_liveRefreshCoordinator.reset()` y revalidación de `reqSeq`, `authEpoch` y `canPerformProtectedAction()` tras cada `await` en `loadPairingSessions()` y `refreshHomeEnrollmentRequests()`.
-5. **Fase D — Política Explícita de Rollback Seguro:**
-   - **[scripts/zimaos_rollback_r1731_docker_run.sh](../../scripts/zimaos_rollback_r1731_docker_run.sh):** Aviso explícito de seguridad en `--mode full-with-config` advirtiendo la posible reversión de revocaciones Home/roles/seriales y recomendando `--mode container-only` siempre que SQLite esté íntegro.
-6. **Pruebas ampliadas:**
-   - `crates/michi-api/tests/interop_r1_7_3_2_convergence_tests.rs`: **9/9 PASS** (+2 pruebas integrales para Fases C/E/F: `r1732_fase_c_e_transient_generation_bump_and_raii_cancellation_guard` y `r1732_fase_f_ws_bearer_no_cookie_fallback_scheme_coherence_and_multi_headers`).
-   - `tests/e2e/test_r1732_live_refresh_debounce.mjs`: **14/14 PASS** (+4 pruebas deterministas: `maxWaitMs` anti-starvation, guard post-logout contra fuga de PIN, fencing `_authEpoch` en cambio de usuario, reset en logout).
+1. **[crates/michi-db/src/lib.rs](../../crates/michi-db/src/lib.rs):**
+   - Clasificación SQLite (`sqlite_extended_error_code`, `is_sqlite_transient_busy_error`, `is_db_error_transient_storage`) y contador de observabilidad `sqlite_write_retry_count()`.
+   - Reintento acotado (`SQLITE_WRITE_MAX_ATTEMPTS = 8`, `SQLITE_WRITE_MAX_BUDGET_MS = 5000`, backoff exponencial + jitter) sobre transacciones `pool.begin_with("BEGIN IMMEDIATE")`.
+   - `persist_home_revocation_transaction`: atómica sobre las 4 tablas (`home_revocations`, `home_members`, `home_enrollment_requests`, `revocation_outbox`), idempotente con preservación de `status = 'acknowledged'`, rechazo de equivocación misma versión (`DbError::InvalidData`) y actualización monotónica en versiones superiores.
+   - `persist_or_issue_home_revocation_transaction`: emisión o reutilización idempotente v1 atómica para `revoke_device` administrativo.
+   - `is_home_device_revoked_db`: consulta rápida para reconciliación post-cancelación.
+   - Migración de `create_home_enrollment_request_db`, `approve_home_enrollment_atomic_db`, `direct_enroll_home_member_atomic_db`, `persist_paired_receiver_transaction`, `touch_home_member_last_seen` y `upsert_env_admin` a transacciones SQLx gestionadas `BEGIN IMMEDIATE` + reintento transitorio acotado.
+2. **[crates/michi-receivers/src/session_manager.rs](../../crates/michi-receivers/src/session_manager.rs)** y **[crates/michi-receivers/src/lib.rs](../../crates/michi-receivers/src/lib.rs):**
+   - Tipo estructurado `RevokeDeviceError { NotConfigured, InvalidRequest, Conflict, TransientStorage }`.
+   - `revoke_device`: captura authority y targets sin retener locks async durante DB/reintentos, ejecuta `persist_or_issue_home_revocation_transaction` y reconstruye `HomeDeviceRevocationDto` desde el registro persistido.
+3. **[crates/michi-api/src/routes/v1/receivers.rs](../../crates/michi-api/src/routes/v1/receivers.rs):**
+   - `HomeRevocationCancelGuard` RAII en `home_revoke_handler` (expiración RAM síncrona + reconciliación durable contra SQLite ante cancelación).
+   - Mapeo HTTP preciso: `503 REVOCATION_STORE_UNAVAILABLE` + `Retry-After: 1` para `TransientStorage`/`NotConfigured`, `409 REVOCATION_FAILED` para `Conflict`, `400 REVOCATION_FAILED` para `InvalidRequest`.
+4. **[crates/michi-api/src/routes/v1/aircat.rs](../../crates/michi-api/src/routes/v1/aircat.rs):**
+   - `MemberSessionInvalidationGuard` endurecido con handle compartido armado desde dentro de `sign_membership` antes del `COMMIT` y reconciliación durable del piso de serial `member_min_serial` desde SQLite en `Drop`.
+5. **Nuevas pruebas y arnés reproducible de laboratorios:**
+   - [crates/michi-db/tests/sqlite_517_revocation_concurrency_tests.rs](../../crates/michi-db/tests/sqlite_517_revocation_concurrency_tests.rs) — 7 pruebas deterministas de reproducción `517`, atomicidad, idempotencia/ACK/equivocación, carrera con aprobación, bloqueo externo + retry y pool cerrado.
+   - [crates/michi-api/tests/interop_r1_7_3_2_convergence_tests.rs](../../crates/michi-api/tests/interop_r1_7_3_2_convergence_tests.rs) — 2 nuevas pruebas HTTP (`r1732_stability_lock_e1_http_revocation_matrix_cancel_unavailable_and_restart` y `r1732_stability_lock_e2_controlled_revocation_auth_stress_120_iterations`), elevando la suite a `11/11`.
+   - [scripts/r1732_opencode_lab_harness.py](../../scripts/r1732_opencode_lab_harness.py) — arnés reproducible `--mode verify` y `--mode serve` para Fases G (Control con `scripts/receiver_sim.py`), H (AirCat FLAC/MP3 adversarial) e I (SSE/reconexión/rotación/revocación/restart).

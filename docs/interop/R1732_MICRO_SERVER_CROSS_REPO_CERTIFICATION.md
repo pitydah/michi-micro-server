@@ -1,49 +1,57 @@
-# Michi Micro Server — R1.7.3.2 Final Closure Cross-Repo Certification Report
+# Michi Micro Server — R1.7.3.2 Cross-Repo Certification & Joint Freeze Status
 
-- **Fecha de ejecución:** 2026-12-01 UTC (2026-12-01 14:05–14:26 -03)
-- **Entorno de ejecución:** Contenedor Docker aislado (`--network host`) en Linux x86_64 (`PC`), CA privada de laboratorio (EC P-256, SAN `IP:127.0.0.1,DNS:localhost`, pin SPKI real). **ZimaOS físico (`192.168.31.69`) y Android físico (`26dfb91d`) NO tocados (`NOT_RUN`).**
+- **Fecha de actualización:** `2026-12-01 UTC`
+- **Candidato congelado de Micro Server:** `d8b9aaafa64b78b347ea49a86d1515c9db75d760` (`FROZEN_CANDIDATE`, CI Run `46766172279` **23/23 PASS**, imagen `michi-micro-server:r1.7.3.2-d8b9aaafa6`)
+- **Regla §19 (Congelamiento y Separación de Responsabilidades):** Durante `R1.7.3.2 STABILITY LOCK KILLCRITIC` **no se repitió la suite Gradle de Mobile** sobre un árbol mutable ni se modificó `pitydah/michi-music-mobile`. La **certificación conjunta final** entre Mobile definitivo y el candidato congelado `d8b9aaafa6` corresponde a **OpenCode** utilizando `docs/interop/R1732_SERVER_FREEZE_HANDOFF.json` y `scripts/r1732_opencode_lab_harness.py`.
 
 ---
 
 ## 1. Matriz de Procedencia Exacta
 
-| Componente | Identificador / SHA Completo | Notas de procedencia |
+| Componente | Identificador / SHA Completo | Estado / Notas de Procedencia |
 |---|---|---|
-| **Micro Server (código + binario OCI)** | `cb10dc36c67da7e3058f7a5b623facec877bb714` | Rama `fix/r173-pairing-recovery`; verificado en vivo vía `GET /api/v1/server/info` (`commit == cb10dc36c67da7e3058f7a5b623facec877bb714`). |
-| **Imagen Docker OCI (`linux/amd64`)** | `michi-micro-server:r1.7.3.2-cb10dc36c6` | `canonical: true`, `dirty_reasons: []`, `image_id` / `oci_manifest_or_index_digest`: `sha256:d6704f689479c19f60219596ea721ae576ce21f591b4e8a8c4057a02ac6971c7`; `oci_config_digest`: `sha256:96db400b72011f6eff2f0b863253b54d9188c96ad5dab3f9417c4db3c5a87e99`; `published_repo_digest`: `null` (`published_to_ghcr: false`). |
-| **Tarball OCI SHA-256** | `811b648862378f891162151f63f314d8f9f889c28437ff40ff6c4daccf8a1f90` | `target/release-evidence/michi-micro-server-r1.7.3.2-cb10dc36c6-amd64.tar` (`224,867,328` bytes). |
-| **Mobile Definitivo (solo lectura)** | HEAD `c01631d9ec088e4a21534214fa0a93b4b3255d40`, código funcional `b5c9af5f2dd4f2914c15d400b38df9e1322f0c9b` | PR #33 `fix/lote07-pairing-recovery` (commits `62a4e6d0` + `b5c9af5f`, CI código Run `46544195795` 9/9 PASS, CI docs Run `46548541776` 9/9 PASS). Nota transparente: durante la ejecución Gradle del 2026-12-01 14:05–14:07 -03, el checkout local de solo lectura `/home/cristian/michi-music-mobile` tenía cambios concurrentes no commiteados de OpenCode sobre `c01631d9` (que ampliaron `M71HomeLabTest` con AirCat FLAC + Control + SSE y `R1732PinLabTest` con PIN erróneo + 429); Micro Server jamás modificó Mobile. |
-| **APK Mobile Definitivo (`app-normal-debug-labca.apk`)** | `09bdb91f4f23b09ea7b29d0d5035790702d7a25838e3d58ffb26d63624ed52d3` (`org.michimusic.mobile.debug`, `versionCode 841`) | Artefacto definitivo publicado por OpenCode para el baseline `c01631d9`/`b5c9af5f`. **NO ejecutado en emulador ni en teléfono físico (`NOT_RUN`).** *(Reemplaza completamente al APK previo `versionCode 839`.)* |
+| **Micro Server (candidato congelado)** | `d8b9aaafa64b78b347ea49a86d1515c9db75d760` | Rama `fix/r173-pairing-recovery` (Draft PR #27 → `refactor/killcritic-interop-r1`); CI Run `46766172279` **23/23 PASS** (3 publish skipped). |
+| **Imagen Docker OCI (`linux/amd64`)** | `michi-micro-server:r1.7.3.2-d8b9aaafa6` | `canonical: true`, `dirty_reasons: []`, `image_id` / `oci_manifest_or_index_digest`: `sha256:48568dbed57a1b3c60e3e70a3635078a092808c008b3cd0dac05a2dd139e48ac`, `oci_config_digest`: `sha256:263cb279e108b66c60838c4011328900f82eb428877c5826edb3262c98161a75`, `published_repo_digest`: `null` (`published_to_ghcr: false`). |
+| **Tarball OCI SHA-256** | `0e2cdc674e7f3bf28f70ef9363443fd4f8f7fe8ed44f75630cbe00c3f6d10754` | `target/release-evidence/michi-micro-server-r1.7.3.2-d8b9aaafa6-amd64.tar` (`224,925,696` bytes). |
+| **Mobile Último Estado Conocido (solo lectura)** | HEAD `9aefe0371ff5b23ad5d0f82ee0b869879f0321cb`, funcional `a3bced8a02d5fbf587665e6b89e10339e776ca69` | PR #33 `fix/lote07-pairing-recovery`; CI código Run `46746783142` (`9/9 PASS`), CI docs Run `46757233378` (`9/9 PASS`). **Checkout local intacto, cero escrituras desde Micro Server.** |
+| **APK Mobile Último Conocido (`app-normal-debug-labca.apk`)** | `5ff682d3b0160b3ee4aa35ac510f4532a0e9f6b2c04d28eb7d40188e757d41a1` (`org.michimusic.mobile.debug`, `versionCode 843`) | **NO ejecutado en emulador ni en dispositivo físico (`NOT_RUN`).** *(Supera al APK previo `versionCode 841`, también `NOT_RUN`.)* |
 | **Michi Link Canónico (solo lectura)** | `c21692c8a47e6d141df8d3a26fed619a1cc531ff` | Contrato `v1+r1.7.2+ml006-locked` (intacto). |
 
 ---
 
-## 2. Resultados Reales de Certificación Cruzada (Cliente Kotlin de Producción ↔ Contenedor Docker `cb10dc36c6`)
+## 2. Verificación Ejecutada sobre el Candidato Congelado `d8b9aaafa6`
 
-### 2.1 Suite Oficial de Laboratorio Mobile (Gradle JVM / Robolectric — NO ejecución de APK)
-
-Ejecutada contra el contenedor Docker vivo `michi-micro-server:r1.7.3.2-cb10dc36c6` con TLS real + CA privada + SPKI pin real + verificación estricta de `commit == cb10dc36c67da7e3058f7a5b623facec877bb714`:
-
-| Test Real de Mobile | Comando Exacto | JUnit XML (`tests / skipped / failures`) | Tiempo | Flujo Verificado en Vivo |
-|---|---|---|---|---|
-| `org.michimusic.link.M71LabMicroTest` | `./gradlew :michi-link-client:testDebugUnitTest --tests "org.michimusic.link.M71LabMicroTest" --rerun-tasks` | **1 / 0 / 0 (PASS)** | `0.786s` | `GET /api/v1/server/info` (SHA exacto `cb10dc36c6...`), QR legacy `{michi:"v1",url,code}`, `POST /api/v1/pair/qr/:code/claim` (`client_device_id` ignorado, `device_id` autoritativo servidor), `GET /api/v1/playback/state`. |
-| `org.michimusic.mobile.devices.home.M71HomeLabTest` | `./gradlew :app:testNormalDebugUnitTest --tests "org.michimusic.mobile.devices.home.M71HomeLabTest" --rerun-tasks` | **1 / 0 / 0 (PASS)** | `4.993s` | `HomeEnrollmentCoordinator` real + Ed25519 + OkHttp SPKI pin: enrollment → approve → auth → **AirCat manifest + signed grant + replay refusal + `AirCatSignedGrantSecurity.verify` (firma/nonce/pin) + descarga FLAC bit-exacta SHA-256** → **Michi Control** (`getPlaybackState`, `NO_OUTPUT_SELECTED` honesto en `play_track` sin salida pareada, `setVolume(35)` convergido, `stop`) → **SSE live** (`CONNECTED` → `scan_start`/`scan_done` → revocación admin cerrando el stream SSE en vivo) → rechazo inmediato post-revocación en AirCat y `getPlaybackState`. |
-| `org.michimusic.mobile.sync.R1732PinLabTest` | `./gradlew :app:testNormalDebugUnitTest --tests "org.michimusic.mobile.sync.R1732PinLabTest" --rerun-tasks` | **1 / 0 / 0 (PASS)** | `0.438s` | `GET /api/v1/server/info` (SHA exacto `cb10dc36c6...`), `POST /api/v1/pair/start` (`ED25519_CHALLENGE`), rechazo de PIN erróneo (`PAIRING_PIN_MISMATCH`), `pairConfirm` con PIN real admin HTTPS, rechazo de replay single-use y `429 RateLimited(retryAfterSeconds = 60)`. |
-
-### 2.2 Verificación Complementaria en Contenedor Docker Vivo (`cb10dc36c6`)
-
-1. **Upgrade en vivo + Matriz WSS/CSWSH:** Upgrade `r1.7.3.2-64d831a142` → `r1.7.3.2-cb10dc36c6` preservando `michi_id`, `michi_home_id` y `tls_spki_sha256`; WSS same-origin HTTPS `101`, cross-origin `403 CSWSH_ORIGIN_MISMATCH`, `http://` sobre HTTPS `403 CSWSH_ORIGIN_MISMATCH`, cookie válida + Bearer inválido + cross-origin `401` (cero fallback a cookie) — **PASS**.
-2. **AirCat FLAC Original + Range Resume `206` + Mutaciones de Cola + Rollback Seguro `--mode container-only`:**
-   - 2 archivos FLAC reales escaneados, Home enrollment/auth Ed25519, AirCat full download (`200`, `39,039 B`, SHA-256 bit-exacto), AirCat Range resume (`206 Partial Content`, `Content-Range: bytes 4096-39038/39039`, `34,943 B` exactos), replay refusal en `/api/v1/aircat/authorize`.
-   - Cola Michi Control: `POST /api/v1/queue/items` (2 pistas, `queue_version=1`) → `DELETE /api/v1/queue/items/{id}` (`queue_version=2`, 1 pista).
-   - Revocación Home → rechazo inmediato (`401`) en AirCat y Queue → rollback seguro **`--mode container-only`** → SQLite `/config/michi.db` preserva `home_revocations` y el miembro revocado continúa rechazado con `403 MEMBER_REVOKED` — **PASS**.
+1. **Laboratorios reproducibles de servidor sobre imagen congelada (`scripts/r1732_opencode_lab_harness.py --mode verify --image michi-micro-server:r1.7.3.2-d8b9aaafa6`):** **100% PASS**
+   - **Fase G (Michi Control con salida real `scripts/receiver_sim.py`):** `play`, `seek`, `pause`, `resume`, `next`, `volume=62`, `queue` (`v1 -> v2`), `stop` + eventos SSE sin `NO_OUTPUT_SELECTED`.
+   - **Fase H (AirCat adversarial):** `FLAC` (`3,402,072` B) y `MP3` (`1,002,357` B) SHA-256 bit-exacto (`transcoding=false`), aborto + Range `206` resume, replay refusal, expired intent `422`, active-transfer revocation refusal, TOCTOU file mismatch `409`.
+   - **Fase I (SSE y resiliencia):** evento real, corte TCP + reconexión, rotación de token R15-09 cerrando SSE previo, revocación viva cerrando SSE + rechazo de reconexión, `docker restart` + resync preservando identidad y revocaciones.
+2. **Certificación conjunta Mobile ↔ `d8b9aaafa6` (OpenCode):** **`READY_FOR_OPENCODE_CERTIFICATION` (pendiente de ejecución por OpenCode)**.
+   - OpenCode puede levantar el entorno completo de laboratorio (Micro Server `d8b9aaafa6` + CA privada + fixture FLAC/MP3 + `receiver_sim.py` pareado + miembro Home enrolado) con un único comando:
+     ```bash
+     python3 scripts/r1732_opencode_lab_harness.py --mode serve --image michi-micro-server:r1.7.3.2-d8b9aaafa6
+     ```
 
 ---
 
-## 3. Separación Honesta de Niveles de Verificación
+## 3. Registro Histórico (Corrida Previa sobre `cb10dc36c6` — Superado)
+
+Con fines de trazabilidad histórica (sin sustituir la certificación final contra `d8b9aaafa6`), el 2026-12-01 14:05–14:07 -03 se ejecutó la suite Gradle JVM/Robolectric contra la imagen histórica `michi-micro-server:r1.7.3.2-cb10dc36c6` (anterior al parche SQLite `517`):
+
+| Test Real de Mobile (Corrida Histórica contra `cb10dc36c6`) | JUnit XML (`tests / skipped / failures`) | Tiempo |
+|---|---|---|
+| `org.michimusic.link.M71LabMicroTest` | `1 / 0 / 0 (PASS)` | `0.786s` |
+| `org.michimusic.mobile.devices.home.M71HomeLabTest` | `1 / 0 / 0 (PASS)` | `4.993s` |
+| `org.michimusic.mobile.sync.R1732PinLabTest` | `1 / 0 / 0 (PASS)` | `0.438s` |
+
+*(Esa corrida histórica corrió sobre `/home/cristian/michi-music-mobile` en `HEAD c01631d9` mientras OpenCode iteraba hacia `9aefe037`/`a3bced8a`; no sustituye la corrida conjunta definitiva de OpenCode contra el candidato congelado `d8b9aaafa6`.)*
+
+---
+
+## 4. Separación Honesta de Niveles de Verificación
 
 | Nivel | Estado | Evidencia / Motivo |
 |---|---|---|
-| **Cliente Kotlin de producción en Gradle JVM/Robolectric ↔ Contenedor Docker `cb10dc36c6`** | **PASS (`3/3`, `skipped=0`)** | `M71LabMicroTest`, `M71HomeLabTest`, `R1732PinLabTest` ejecutados con TLS/SPKI/FLAC/SSE reales. |
-| **APK Android (`versionCode 841`) en emulador Android** | **`NOT_RUN`** | No se ejecutó emulador Android en este entorno; jamás se presenta Gradle JVM como ejecución de APK. |
-| **Certificación física ZimaOS (`192.168.31.69`) + Android (`26dfb91d`, APK `841`)** | **`NOT_RUN` (`0%`)** | Teléfono no conectado (`BLOCKED_HARDWARE`) y despliegue físico prohibido sin ejecución explícita del operador. |
+| **Laboratorios en vivo sobre imagen congelada `d8b9aaafa6` (Control + AirCat + SSE + Upgrade/Rollback)** | **PASS (100%)** | `scripts/r1732_opencode_lab_harness.py --mode verify` + Fases F/O sobre `michi-micro-server:r1.7.3.2-d8b9aaafa6`. |
+| **Certificación conjunta Mobile (`9aefe037` / `a3bced8a`) ↔ `d8b9aaafa6`** | **`PENDING_OPENCODE`** | Asignada a OpenCode contra el candidato congelado usando `docs/interop/R1732_SERVER_FREEZE_HANDOFF.json` (§19). |
+| **APK Android (`versionCode 841` o `versionCode 843`) en emulador Android** | **`NOT_RUN`** | No se ejecutó emulador Android en este entorno; jamás se presenta Gradle JVM ni pruebas de servidor como ejecución de APK. |
+| **Certificación física ZimaOS (`192.168.31.69`) + Android (`26dfb91d`)** | **`NOT_RUN` (`0%`)** | Hardware físico no conectado (`BLOCKED_HARDWARE`) y despliegue físico prohibido sin ejecución explícita del operador. |
