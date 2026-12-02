@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
 """
 Michi Micro Server — R1.7.3.2 Reproducible Interoperability Laboratory Harness
-(Fases G: Michi Control, H: AirCat Adversarial, I: SSE & Reconnection)
+Version: r1.7.3.2-freeze-guard-v2
+(Fases E: Lab Isolation & CA Clarity, F: AirCat Adversarial, G: Michi Control & Handoff,
+ H: SSE & Persistent-Identity Recovery)
 
 Usage:
-  Verify all labs against a Docker image (isolated ports & temp volumes):
-    python3 scripts/r1732_opencode_lab_harness.py --mode verify --image <IMAGE_TAG>
+  Verify all labs against the frozen Docker image (isolated ports & temp volumes):
+    python3 scripts/r1732_opencode_lab_harness.py --mode verify --image michi-micro-server:r1.7.3.2-d8b9aaafa6
 
-  Serve an isolated lab container + paired receiver_sim.py for OpenCode / Mobile:
-    python3 scripts/r1732_opencode_lab_harness.py --mode serve --image <IMAGE_TAG> --env-out /tmp/michi-r1732-lab.json
+  Serve an isolated lab container + dual paired receiver_sim.py + transparent TLS-passthrough
+  throttler/dropper + loopback lab control API for OpenCode / Mobile:
+    python3 scripts/r1732_opencode_lab_harness.py --mode serve \
+      --image michi-micro-server:r1.7.3.2-d8b9aaafa6 \
+      --env-out /tmp/michi-r1732-lab.json
 
 Notes:
-  - Uses isolated ports (default HTTP 19390, HTTPS 19743, Receiver Sim 19680) and
-    temporary directories so it NEVER touches ZimaOS (192.168.31.69) or any live volumes.
+  - Uses isolated ports (default HTTP 19390, HTTPS 19743, TLS-passthrough proxy 19744,
+    Primary Receiver Sim 19680, Secondary Hi-Fi Receiver Sim 19681, Loopback Lab Control 19689)
+    and isolated temporary directories so it NEVER touches ZimaOS (192.168.31.69),
+    `$HOME/MICHI-R172-TLS/ca.crt`, or any live volumes.
   - Generates ephemeral per-run admin credentials and private EC P-256 lab CA/cert;
     ZERO secrets are hardcoded or committed to git.
+  - Explicitly labels the ephemeral lab CA as `EPHEMERAL_LAB_ONLY_NOT_FOR_ZIMAOS` and points
+    OpenCode to `docs/interop/R1732_ZIMAOS_TLS_TRUST_HANDOFF.json` for physical ZimaOS trust.
+  - Transparent TLS-passthrough proxy forwards raw encrypted TCP bytes without terminating TLS
+    so end-to-end TLS + CA + SPKI pinning remain 100% identical to direct connections while
+    enabling deterministic bandwidth shaping and external TCP drop simulation.
   - Michi Control Lab uses the REAL production `michi-playback` decode/queue/PCM
-    streaming pipeline targeting the canonical contract simulator `scripts/receiver_sim.py`
-    (no audio engine bypasses, no disabling of `NO_OUTPUT_SELECTED`).
+    streaming pipeline targeting canonical `scripts/receiver_sim.py` outputs (`standard` + `hifi`).
 """
 
 import argparse
@@ -40,6 +51,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
 
 try:
     import blake3
@@ -50,8 +63,19 @@ except ImportError as exc:
     sys.exit(2)
 
 
+LAB_FIXTURE_VERSION = "r1.7.3.2-freeze-guard-v2"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RECEIVER_SIM_SCRIPT = os.path.join(REPO_ROOT, "scripts", "receiver_sim.py")
+PHYSICAL_ZIMAOS_CA_REF = {
+    "handoff_manifest": "docs/interop/R1732_ZIMAOS_TLS_TRUST_HANDOFF.json",
+    "physical_endpoint": "https://192.168.31.69:19443",
+    "physical_ca_path_cachyos": os.path.expanduser("~/MICHI-R172-TLS/ca.crt"),
+    "physical_ca_path_zimaos": "/DATA/AppData/michi-r172-artifacts/ca.crt",
+    "physical_ca_subject": "CN=Michi Lab Root CA",
+    "physical_ca_pem_sha256": "43f51795d079d28788a7e597acbfdfb5c29f118b14d041f83ce86daeec931438",
+    "physical_ca_der_sha256": "3d595303a8183e11d4f6e17f7c7086075bd99b2c226bce8ee0477cc16310d8a4",
+    "warning": "Do NOT reuse this ephemeral lab CA for physical ZimaOS; build a dedicated ZimaOS debug APK embedding the physical CA above.",
+}
 
 
 def b64u(data: bytes) -> str:
@@ -119,6 +143,269 @@ class LabHttpsClient:
             return err.code, rhdrs, parsed
 
 
+class TransparentTlsPassthroughProxy:
+    """Pure-lab TCP passthrough proxy forwarding raw encrypted TLS bytes without
+    terminating TLS. Preserves end-to-end server certificate, CA, and SPKI pin while
+    supporting deterministic bandwidth throttling and mid-stream TCP drop injection."""
+
+    def __init__(self, listen_host: str, listen_port: int, target_host: str, target_port: int, throttle_kbps: int = 0):
+        self.listen_host = listen_host
+        self.listen_port = listen_port
+        self.target_host = target_host
+        self.target_port = target_port
+        self._lock = threading.Lock()
+        self._throttle_kbps = max(0, int(throttle_kbps))
+        self._active_sockets: set[socket.socket] = set()
+        self._bytes_server_to_client = 0
+        self._stop_event = threading.Event()
+        self._server_sock: socket.socket | None = None
+        self._accept_thread: threading.Thread | None = None
+
+    def set_throttle_kbps(self, kbps: int):
+        with self._lock:
+            self._throttle_kbps = max(0, int(kbps))
+
+    def get_stats(self) -> dict:
+        with self._lock:
+            return {
+                "listen": f"{self.listen_host}:{self.listen_port}",
+                "target": f"{self.target_host}:{self.target_port}",
+                "throttle_kbps": self._throttle_kbps,
+                "active_sockets": len(self._active_sockets),
+                "bytes_server_to_client": self._bytes_server_to_client,
+            }
+
+    def drop_all_connections(self) -> int:
+        with self._lock:
+            socks = list(self._active_sockets)
+        dropped = 0
+        for sock in socks:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock.close()
+                dropped += 1
+            except Exception:
+                pass
+        return dropped
+
+    def start(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((self.listen_host, self.listen_port))
+        srv.listen(64)
+        srv.settimeout(0.5)
+        self._server_sock = srv
+        self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._accept_thread.start()
+
+    def stop(self):
+        self._stop_event.set()
+        self.drop_all_connections()
+        if self._server_sock is not None:
+            try:
+                self._server_sock.close()
+            except Exception:
+                pass
+
+    def _register(self, s: socket.socket):
+        with self._lock:
+            self._active_sockets.add(s)
+
+    def _unregister(self, s: socket.socket):
+        with self._lock:
+            self._active_sockets.discard(s)
+
+    def _accept_loop(self):
+        assert self._server_sock is not None
+        while not self._stop_event.is_set():
+            try:
+                client_sock, _ = self._server_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_conn, args=(client_sock,), daemon=True).start()
+
+    def _pipe(self, src: socket.socket, dst: socket.socket, throttle: bool):
+        try:
+            while not self._stop_event.is_set():
+                with self._lock:
+                    kbps = self._throttle_kbps if throttle else 0
+                chunk_size = 16384 if kbps > 0 else 65536
+                data = src.recv(chunk_size)
+                if not data:
+                    break
+                dst.sendall(data)
+                if throttle:
+                    with self._lock:
+                        self._bytes_server_to_client += len(data)
+                        cur_kbps = self._throttle_kbps
+                    if cur_kbps > 0:
+                        time.sleep(len(data) / (cur_kbps * 1024.0))
+        except Exception:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except Exception:
+                pass
+
+    def _handle_conn(self, client_sock: socket.socket):
+        upstream = None
+        try:
+            upstream = socket.create_connection((self.target_host, self.target_port), timeout=10)
+            self._register(client_sock)
+            self._register(upstream)
+            t1 = threading.Thread(target=self._pipe, args=(client_sock, upstream, False), daemon=True)
+            t2 = threading.Thread(target=self._pipe, args=(upstream, client_sock, True), daemon=True)
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+        except Exception:
+            pass
+        finally:
+            for s in (client_sock, upstream):
+                if s is not None:
+                    self._unregister(s)
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+
+
+class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+
+
+def start_lab_control_server(
+    control_port: int,
+    proxy: TransparentTlsPassthroughProxy,
+    audio: dict,
+    cname: str,
+    ca_crt: str,
+    https_port: int,
+    sim_primary_port: int,
+    sim_secondary_port: int,
+) -> ThreadingHTTPServer:
+    """Loopback-only lab orchestrator HTTP control API (NEVER part of production Micro Server)."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def _send_json(self, code: int, payload: dict):
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length <= 0:
+                return {}
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+
+        def do_GET(self):
+            if self.path == "/lab/status":
+                self._send_json(
+                    200,
+                    {
+                        "lab_fixture_version": LAB_FIXTURE_VERSION,
+                        "container_name": cname,
+                        "proxy": proxy.get_stats(),
+                        "flac_path": audio["flac"]["path"],
+                        "flac_sha256": audio["flac"]["sha256"],
+                        "mp3_path": audio["mp3"]["path"],
+                        "mp3_sha256": audio["mp3"]["sha256"],
+                    },
+                )
+                return
+            self._send_json(404, {"error": "unknown lab control route"})
+
+        def do_POST(self):
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json(400, {"error": f"invalid json: {exc}"})
+                return
+
+            if self.path == "/lab/tcp/drop":
+                dropped = proxy.drop_all_connections()
+                self._send_json(200, {"status": "dropped", "sockets_closed": dropped})
+                return
+
+            if self.path == "/lab/tcp/throttle":
+                kbps = int(body.get("kbps", 0))
+                proxy.set_throttle_kbps(kbps)
+                self._send_json(200, {"status": "updated", "throttle_kbps": kbps})
+                return
+
+            if self.path == "/lab/fixture/corrupt-flac":
+                with open(audio["flac"]["path"], "ab") as fh:
+                    fh.write(b"LAB_TOCTOU_MUTATION")
+                self._send_json(200, {"status": "corrupted", "path": audio["flac"]["path"]})
+                return
+
+            if self.path == "/lab/fixture/restore":
+                with open(audio["flac"]["path"], "wb") as fh:
+                    fh.write(audio["flac"]["bytes"])
+                with open(audio["mp3"]["path"], "wb") as fh:
+                    fh.write(audio["mp3"]["bytes"])
+                self._send_json(
+                    200,
+                    {
+                        "status": "restored",
+                        "flac_sha256": audio["flac"]["sha256"],
+                        "mp3_sha256": audio["mp3"]["sha256"],
+                    },
+                )
+                return
+
+            if self.path == "/lab/receiver/fault":
+                target = body.get("target", "primary")
+                mode = body.get("mode", "reset")
+                port = sim_primary_port if target == "primary" else sim_secondary_port
+                if mode == "reset":
+                    req_url = f"http://127.0.0.1:{port}/api/v1/receiver/fault/reset"
+                    payload = b"{}"
+                elif mode == "offline":
+                    req_url = f"http://127.0.0.1:{port}/api/v1/receiver/fault/offline"
+                    payload = json.dumps({"offline": True}).encode("utf-8")
+                elif mode == "latency":
+                    req_url = f"http://127.0.0.1:{port}/api/v1/receiver/fault/latency"
+                    payload = json.dumps({"latency_ms": int(body.get("latency_ms", 250))}).encode("utf-8")
+                elif mode == "network_drop":
+                    req_url = f"http://127.0.0.1:{port}/api/v1/receiver/fault/network_drop"
+                    payload = json.dumps({"drop_count": int(body.get("drop_count", 1))}).encode("utf-8")
+                else:
+                    self._send_json(400, {"error": f"unsupported mode: {mode}"})
+                    return
+                req = urllib.request.Request(req_url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    resp_text = r.read().decode("utf-8", errors="replace")
+                    self._send_json(200, {"status": "applied", "target": target, "mode": mode, "receiver_response": resp_text})
+                return
+
+            if self.path == "/lab/server/restart":
+                proxy.drop_all_connections()
+                run_cmd(["docker", "restart", cname])
+                wait_for_ready(ca_crt, https_port, cname=cname, timeout_s=30)
+                self._send_json(200, {"status": "restarted_and_ready", "container_name": cname})
+                return
+
+            self._send_json(404, {"error": "unknown lab control route"})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", control_port), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
 def detect_lan_ip() -> str | None:
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -132,14 +419,19 @@ def detect_lan_ip() -> str | None:
     return None
 
 
-def generate_lab_ca_and_cert(work_dir: str, cfg_dir: str) -> tuple[str, str]:
+def generate_lab_ca_and_cert(work_dir: str, cfg_dir: str) -> tuple[str, str, str, str]:
+    # Hard safety invariant: NEVER touch or overwrite the physical ZimaOS CA directory.
+    protected_zimaos_dir = os.path.realpath(os.path.expanduser("~/MICHI-R172-TLS"))
+    if os.path.realpath(work_dir).startswith(protected_zimaos_dir) or os.path.realpath(cfg_dir).startswith(protected_zimaos_dir):
+        raise RuntimeError(f"Refusing to write ephemeral lab CA inside protected ZimaOS TLS dir: {protected_zimaos_dir}")
+
     ca_key = os.path.join(work_dir, "ca.key")
     ca_crt = os.path.join(work_dir, "ca.crt")
     srv_key = os.path.join(cfg_dir, "tls.key")
     srv_csr = os.path.join(work_dir, "server.csr")
     srv_crt = os.path.join(cfg_dir, "tls.crt")
     ext_cfg = os.path.join(work_dir, "ext.cnf")
-    san_entries = ["IP:127.0.0.1", "DNS:localhost"]
+    san_entries = ["IP:127.0.0.1", "DNS:localhost", "IP:10.0.2.2"]
     lan_ip = detect_lan_ip()
     if lan_ip:
         san_entries.append(f"IP:{lan_ip}")
@@ -167,6 +459,11 @@ def generate_lab_ca_and_cert(work_dir: str, cfg_dir: str) -> tuple[str, str]:
     )
     os.chmod(srv_key, 0o644)
 
+    ca_pem_bytes = open(ca_crt, "rb").read()
+    ca_pem_sha256 = hashlib.sha256(ca_pem_bytes).hexdigest()
+    ca_der_bytes = subprocess.check_output(["openssl", "x509", "-in", ca_crt, "-outform", "DER"])
+    ca_der_sha256 = hashlib.sha256(ca_der_bytes).hexdigest()
+
     # Compute SPKI SHA-256 pin (same format as Michi Link / OkHttp CertificatePinner)
     pub_der = subprocess.check_output(
         ["openssl", "x509", "-in", srv_crt, "-pubkey", "-noout"]
@@ -175,19 +472,19 @@ def generate_lab_ca_and_cert(work_dir: str, cfg_dir: str) -> tuple[str, str]:
         ["openssl", "pkey", "-pubin", "-outform", "DER"], input=pub_der
     )
     spki_pin = "sha256/" + base64.b64encode(hashlib.sha256(spki_der).digest()).decode("ascii")
-    return ca_crt, spki_pin
+    return ca_crt, spki_pin, ca_pem_sha256, ca_der_sha256
 
 
-def generate_synthetic_audio(music_dir: str) -> dict:
+def generate_synthetic_audio(music_dir: str, duration_secs: int = 25) -> dict:
     """Generate synthetic, non-sensitive FLAC and MP3 files large enough to exercise
     Range resume, mid-stream abort, and active-transfer revocation."""
     flac_path = os.path.join(music_dir, "01_lab_synth_aircat.flac")
     mp3_path = os.path.join(music_dir, "02_lab_synth_control.mp3")
-    # 25s stereo 48kHz complex harmonic tone -> ~1.5-2.5 MiB FLAC & ~1.0 MiB MP3
+    dur = max(10, int(duration_secs))
     run_cmd(
         [
             "ffmpeg", "-y", "-f", "lavfi",
-            "-i", "aevalsrc=0.4*sin(2*PI*440*t)+0.25*sin(2*PI*660*t)+0.15*sin(2*PI*880*t)|0.4*sin(2*PI*554*t)+0.2*sin(2*PI*740*t):s=48000:d=25",
+            "-i", f"aevalsrc=0.4*sin(2*PI*440*t)+0.25*sin(2*PI*660*t)+0.15*sin(2*PI*880*t)|0.4*sin(2*PI*554*t)+0.2*sin(2*PI*740*t):s=48000:d={dur}",
             "-metadata", "title=Lab Synth FLAC",
             "-metadata", "artist=Michi Lab",
             "-metadata", "album=R1732 Stability",
@@ -197,7 +494,7 @@ def generate_synthetic_audio(music_dir: str) -> dict:
     run_cmd(
         [
             "ffmpeg", "-y", "-f", "lavfi",
-            "-i", "aevalsrc=0.4*sin(2*PI*523*t)+0.25*sin(2*PI*784*t)|0.4*sin(2*PI*659*t)+0.2*sin(2*PI*988*t):s=48000:d=25",
+            "-i", f"aevalsrc=0.4*sin(2*PI*523*t)+0.25*sin(2*PI*784*t)|0.4*sin(2*PI*659*t)+0.2*sin(2*PI*988*t):s=48000:d={dur}",
             "-metadata", "title=Lab Synth MP3",
             "-metadata", "artist=Michi Lab",
             "-metadata", "album=R1732 Stability",
@@ -260,17 +557,16 @@ def enroll_and_auth_home_member(
         "/api/v1/home/enrollment/request",
         {
             "home_id": home_id,
+            "challenge_id": ch["challenge_id"],
             "client_michi_id": client_mid,
             "client_public_key": pk_b64,
             "device_name": device_name,
             "device_type": "mobile",
             "requested_roles": roles,
-            "challenge_id": ch["challenge_id"],
             "client_signature": b64u(sk.sign(pop)),
         },
     )
     assert st == 202, f"enrollment request failed: {st} {ereq}"
-
     st, _, appr = client.req(
         "POST",
         f"/api/v1/home/enrollment/{ereq['request_id']}/approve",
@@ -319,7 +615,7 @@ def enroll_and_auth_home_member(
     }
 
 
-def pair_receiver_simulator(client: LabHttpsClient, admin_hdr: dict, sim_port: int) -> str:
+def pair_receiver_simulator(client: LabHttpsClient, admin_hdr: dict, sim_port: int, select_output: bool = True) -> str:
     sim_url = f"http://127.0.0.1:{sim_port}"
     st, _, start = client.req(
         "POST",
@@ -349,16 +645,19 @@ def pair_receiver_simulator(client: LabHttpsClient, admin_hdr: dict, sim_port: i
         if not resolved_id:
             st_l, _, rlist = client.req("GET", "/api/v1/receivers", headers=admin_hdr)
             assert st_l == 200 and rlist.get("receivers"), f"receivers list empty after auth: {rlist}"
-            resolved_id = rlist["receivers"][0]["id"]
+            # Match by base_url if multiple receivers exist
+            matched = [r["id"] for r in rlist["receivers"] if r.get("base_url") == sim_url]
+            resolved_id = matched[0] if matched else rlist["receivers"][-1]["id"]
     assert resolved_id, f"receiver_id missing after pairing: {start}"
 
-    st, _, out_sel = client.req(
-        "POST",
-        "/api/v1/playback/output",
-        {"kind": "receiver", "id": resolved_id},
-        headers=admin_hdr,
-    )
-    assert st == 200, f"playback/output selection failed: {st} {out_sel}"
+    if select_output:
+        st, _, out_sel = client.req(
+            "POST",
+            "/api/v1/playback/output",
+            {"kind": "receiver", "id": resolved_id},
+            headers=admin_hdr,
+        )
+        assert st == 200, f"playback/output selection failed: {st} {out_sel}"
     return resolved_id
 
 
@@ -387,14 +686,28 @@ def wait_for_ready(ca_crt: str, https_port: int, cname: str | None = None, timeo
     raise RuntimeError(f"Container did not become ready on HTTPS :{https_port} within {timeout_s}s{extra}")
 
 
+def lab_control_post(control_port: int, path: str, body: dict | None = None) -> dict:
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{control_port}{path}",
+        data=json.dumps(body or {}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=35) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
 def verify_all_labs(
     client: LabHttpsClient,
+    proxy_client: LabHttpsClient,
     admin_hdr: dict,
-    admin_creds: tuple[str, str],
     ca_crt: str,
     https_port: int,
+    proxy_port: int,
+    control_port: int,
     cname: str,
-    sim_port: int,
+    sim_primary_port: int,
+    sim_secondary_port: int,
     audio: dict,
 ):
     st, _, info = client.req("GET", "/api/v1/server/info")
@@ -411,12 +724,14 @@ def verify_all_labs(
         time.sleep(0.4)
     assert stats.get("tracks", 0) >= 2, f"Expected >=2 scanned tracks, got {stats}"
 
-    # Pair receiver_sim.py and select as real playback output target
-    receiver_id = pair_receiver_simulator(client, admin_hdr, sim_port)
-    print(f"[FASE G] Paired & selected receiver output: id={receiver_id} (real michi-playback -> receiver_sim.py)")
+    # Pair BOTH canonical receiver simulators: primary (standard) + secondary (hifi)
+    receiver_primary_id = pair_receiver_simulator(client, admin_hdr, sim_primary_port, select_output=True)
+    receiver_secondary_id = pair_receiver_simulator(client, admin_hdr, sim_secondary_port, select_output=False)
+    print(f"[FASE G] Paired dual outputs: primary={receiver_primary_id} (selected), secondary={receiver_secondary_id}")
 
-    # Enroll two Home members: one for Control+AirCat+Revocation, one persistent for SSE/Restart
+    # Enroll Home members for isolated Control, AirCat, Proxy-Revoke, and SSE/Persist flows
     m_ctrl = enroll_and_auth_home_member(client, admin_hdr, server_mid, home_id, "Lab Control+AirCat Client")
+    m_midrev = enroll_and_auth_home_member(client, admin_hdr, server_mid, home_id, "Lab MidStream Revoke Client")
     m_sse = enroll_and_auth_home_member(client, admin_hdr, server_mid, home_id, "Lab SSE Client")
     m_persist = enroll_and_auth_home_member(client, admin_hdr, server_mid, home_id, "Lab Persistent Client")
     ctrl_hdr = {"Authorization": f"Bearer {m_ctrl['token']}"}
@@ -430,7 +745,7 @@ def verify_all_labs(
     mp3_id = t_mp3.get("remote_track_id") or t_mp3["track_id"]
 
     # =========================================================================
-    # FASE G: MICHI CONTROL LAB (Real playback pipeline + receiver_sim output)
+    # FASE G: MICHI CONTROL + HANDOFF + DUAL OUTPUT SWITCH + RECEIVER FAULT
     # =========================================================================
     sse_ctrl_events = []
     sse_c_conn, sse_c_resp = open_sse_stream("127.0.0.1", https_port, ca_crt, m_persist["token"])
@@ -467,7 +782,6 @@ def verify_all_labs(
     )
     assert st == 200, f"play failed (expected 200 with selected receiver): {st} {play_res}"
 
-    # Poll playback state until playing & real decoder has decoded bytes
     pstate = {}
     for _ in range(30):
         st, _, pstate = client.req("GET", "/api/v1/playback/state", headers=ctrl_hdr)
@@ -476,12 +790,11 @@ def verify_all_labs(
         time.sleep(0.2)
     assert pstate.get("playing") is True and pstate.get("track_id") == flac_id, f"playback did not start: {pstate}"
 
-    # Seek to 5000ms
+    # Seek, Pause, Resume, Next, Volume, Queue Mutation
     st, _, _ = client.req("POST", "/api/v1/playback/control", {"command": "seek", "position_ms": 5000}, headers=ctrl_hdr)
-    assert st == 200, f"seek failed: {st}"
+    assert st == 200
     time.sleep(0.3)
 
-    # Pause
     st, _, _ = client.req("POST", "/api/v1/playback/control", {"command": "pause"}, headers=ctrl_hdr)
     assert st == 200
     for _ in range(20):
@@ -491,7 +804,6 @@ def verify_all_labs(
         time.sleep(0.15)
     assert pstate.get("state") == "paused", f"pause did not converge: {pstate}"
 
-    # Resume
     st, _, _ = client.req("POST", "/api/v1/playback/control", {"command": "resume"}, headers=ctrl_hdr)
     assert st == 200
     for _ in range(20):
@@ -499,9 +811,8 @@ def verify_all_labs(
         if pstate.get("playing") is True:
             break
         time.sleep(0.15)
-    assert pstate.get("playing") is True, f"resume did not converge: {pstate}"
+    assert pstate.get("playing") is True
 
-    # Switch track -> next (MP3)
     st, _, _ = client.req("POST", "/api/v1/playback/control", {"command": "next"}, headers=ctrl_hdr)
     assert st == 200
     for _ in range(25):
@@ -509,19 +820,56 @@ def verify_all_labs(
         if pstate.get("track_id") == mp3_id:
             break
         time.sleep(0.2)
-    assert pstate.get("track_id") == mp3_id, f"next track did not switch to mp3: {pstate}"
+    assert pstate.get("track_id") == mp3_id
 
-    # Volume control
     st, _, _ = client.req("POST", "/api/v1/playback/control", {"command": "set_volume", "volume": 62}, headers=ctrl_hdr)
     assert st == 200
     st, _, pstate = client.req("GET", "/api/v1/playback/state", headers=ctrl_hdr)
-    assert pstate.get("volume") == 62, f"volume mismatch: {pstate}"
+    assert pstate.get("volume") == 62
 
-    # Queue mutation (delete first item)
     st, _, _ = client.req("DELETE", f"/api/v1/queue/items/{q1['items'][0]['id']}", headers=ctrl_hdr)
     assert st in (200, 204)
     st, _, q2 = client.req("GET", "/api/v1/queue", headers=ctrl_hdr)
     assert st == 200 and q2["queue_version"] > q_ver_1 and len(q2["items"]) == 1
+
+    # G2: Output switching (primary -> secondary Hi-Fi) + POST /api/v1/playback/handoff
+    st_sw, _, sw_body = client.req(
+        "POST", "/api/v1/playback/output", {"kind": "receiver", "id": receiver_secondary_id}, headers=admin_hdr
+    )
+    assert st_sw == 200, f"output switch to secondary failed: {st_sw} {sw_body}"
+
+    st_ho, _, ho_body = client.req(
+        "POST",
+        "/api/v1/playback/handoff",
+        {
+            "track_id": flac_id,
+            "position_ms": 4200,
+            "playing": True,
+            "volume": 0.55,
+            "from_device": "lab-mobile-origin",
+        },
+        headers=ctrl_hdr,
+    )
+    assert st_ho == 200 and ho_body.get("status") == "handoff_accepted" and ho_body.get("track_id") == flac_id, (
+        f"playback handoff failed: {st_ho} {ho_body}"
+    )
+    ho_state = {}
+    for _ in range(25):
+        st, _, ho_state = client.req("GET", "/api/v1/playback/state", headers=ctrl_hdr)
+        if st == 200 and ho_state.get("track_id") == flac_id and ho_state.get("playing") is True:
+            break
+        time.sleep(0.2)
+    assert ho_state.get("track_id") == flac_id and ho_state.get("playing") is True and ho_state.get("volume") == 55, (
+        f"handoff state did not converge: {ho_state}"
+    )
+
+    # G3: Receiver offline fault + reconnect recovery + switch back to primary
+    lab_control_post(control_port, "/lab/receiver/fault", {"target": "secondary", "mode": "offline"})
+    lab_control_post(control_port, "/lab/receiver/fault", {"target": "secondary", "mode": "reset"})
+    st_sw2, _, _ = client.req(
+        "POST", "/api/v1/playback/output", {"kind": "receiver", "id": receiver_primary_id}, headers=admin_hdr
+    )
+    assert st_sw2 == 200
 
     # Stop
     st, _, _ = client.req("POST", "/api/v1/playback/control", {"command": "stop"}, headers=ctrl_hdr)
@@ -531,14 +879,17 @@ def verify_all_labs(
         if pstate.get("state") == "stopped":
             break
         time.sleep(0.15)
-    assert pstate.get("state") == "stopped", f"stop did not converge: {pstate}"
+    assert pstate.get("state") == "stopped"
     sse_c_conn.close()
     assert len(sse_ctrl_events) > 0, "Expected real SSE events during Michi Control sequence"
-    print(f"[FASE G PASS] Control verified: play/seek/pause/resume/next/volume(62)/queue(v{q_ver_1}->v{q2['queue_version']})/stop + {len(sse_ctrl_events)} SSE lines")
+    print(
+        f"[FASE G PASS] Control + Handoff + Dual Output verified: play/seek/pause/resume/next/volume(62->55)/"
+        f"queue(v{q_ver_1}->v{q2['queue_version']})/handoff(accepted)/output-switch/fault-reset/stop + {len(sse_ctrl_events)} SSE lines"
+    )
 
     # =========================================================================
-    # FASE H: AIRCAT ADVERSARIAL LAB (FLAC + MP3, Range 206, Abort, Expiry,
-    #         Replay, File TOCTOU 409, Active-Transfer Revocation)
+    # FASE F/H: AIRCAT ADVERSARIAL LAB (incl. Transparent TLS Proxy Throttle,
+    #           Deterministic TCP Drop, Range 206 Resume, Mid-Stream Revocation)
     # =========================================================================
     def authorize_tracks(member, tracks_meta, expires_offset_ms=300_000, nonce=None):
         tid = str(uuid.uuid4())
@@ -615,70 +966,110 @@ def verify_all_labs(
             headers={**ctrl_hdr, "X-Michi-AirCat-Grant": grant_b64},
             raw=True,
         )
-        assert st_d == 200 and data == expected, f"AirCat {label} full download mismatch: st={st_d} len={len(data)} vs {len(expected)}"
+        assert st_d == 200 and data == expected, f"AirCat {label} full download mismatch"
 
-    # H4: Client mid-transfer abort / interruption + Range 206 resume recovery
+    # H4: Transparent TLS-passthrough throttled transfer + deterministic external TCP drop + Range 206 resume
+    lab_control_post(control_port, "/lab/tcp/throttle", {"kbps": 256})
     ctx = ssl.create_default_context(cafile=ca_crt)
-    abort_conn = http.client.HTTPSConnection("127.0.0.1", https_port, context=ctx, timeout=15)
-    abort_conn.request(
+    pconn = http.client.HTTPSConnection("127.0.0.1", proxy_port, context=ctx, timeout=15)
+    pconn.request(
         "GET",
         f"/api/v1/aircat/download/{flac_id}",
         headers={**ctrl_hdr, "X-Michi-AirCat-Grant": grant_b64},
     )
-    abort_resp = abort_conn.getresponse()
-    assert abort_resp.status == 200
-    prefix = abort_resp.read(65536)
-    assert len(prefix) == 65536
-    abort_conn.close()  # Abrupt mid-transfer client abort!
+    presp = pconn.getresponse()
+    assert presp.status == 200
+    prefix = presp.read(131072)  # 128 KiB received deterministically
+    assert len(prefix) == 131072
+    # Trigger deterministic external TCP cut via harness control API
+    drop_res = lab_control_post(control_port, "/lab/tcp/drop")
+    assert drop_res.get("sockets_closed", 0) >= 1
+    pconn.close()
+    lab_control_post(control_port, "/lab/tcp/throttle", {"kbps": 0})
 
-    st_r, rhdrs, suffix = client.req(
+    st_r, rhdrs, suffix = proxy_client.req(
         "GET",
         f"/api/v1/aircat/download/{flac_id}",
         headers={**ctrl_hdr, "X-Michi-AirCat-Grant": grant_b64, "Range": f"bytes={len(prefix)}-"},
         raw=True,
     )
     assert st_r == 206 and rhdrs.get("content-range", "").startswith(f"bytes {len(prefix)}-")
-    assert prefix + suffix == audio["flac"]["bytes"], "Aborted + Range 206 resumed bytes did not reconstruct exact original FLAC!"
+    assert prefix + suffix == audio["flac"]["bytes"], "Proxy-dropped + Range 206 resumed bytes mismatch!"
 
-    # H5: Active-transfer revocation (revoke m_ctrl while streaming chunks -> next request refused immediately)
-    st_rev, _, _ = client.req(
-        "POST", "/api/v1/home/revoke", {"device_michi_id": m_ctrl["client_mid"], "reason": "aircat-active-revoke"}, headers=admin_hdr
+    # H5: True mid-stream active-transfer revocation on throttled proxy stream
+    st_mr, mr_grant, _ = authorize_tracks(m_midrev, [(t_flac, audio["flac"]["size"], audio["flac"]["sha256"])])
+    assert st_mr == 200
+    mr_grant_b64 = b64u(json.dumps(mr_grant, separators=(",", ":")).encode("utf-8"))
+    mr_hdr = {"Authorization": f"Bearer {m_midrev['token']}"}
+
+    lab_control_post(control_port, "/lab/tcp/throttle", {"kbps": 192})
+    mconn = http.client.HTTPSConnection("127.0.0.1", proxy_port, context=ctx, timeout=15)
+    mconn.request("GET", f"/api/v1/aircat/download/{flac_id}", headers={**mr_hdr, "X-Michi-AirCat-Grant": mr_grant_b64})
+    mresp = mconn.getresponse()
+    assert mresp.status == 200
+    first_chunk = mresp.read(65536)
+    assert len(first_chunk) == 65536
+    # Revoke member while download is actively streaming through throttled TCP!
+    st_rev_mid, _, _ = client.req(
+        "POST", "/api/v1/home/revoke", {"device_michi_id": m_midrev["client_mid"], "reason": "aircat-midstream-revoke"}, headers=admin_hdr
     )
-    assert st_rev == 200
+    assert st_rev_mid == 200
+    received_total = len(first_chunk)
+    stream_aborted_early = False
+    try:
+        while True:
+            blk = mresp.read(65536)
+            if not blk:
+                break
+            received_total += len(blk)
+    except Exception:
+        stream_aborted_early = True
+    mconn.close()
+    lab_control_post(control_port, "/lab/tcp/throttle", {"kbps": 0})
+    if received_total < audio["flac"]["size"]:
+        stream_aborted_early = True
+    assert stream_aborted_early, f"Expected mid-stream revocation to cut stream before full {audio['flac']['size']}B, got {received_total}B"
+    # Post-revocation resume attempt MUST be refused immediately
     st_after_ac, _, _ = client.req(
         "GET",
         f"/api/v1/aircat/download/{flac_id}",
-        headers={**ctrl_hdr, "X-Michi-AirCat-Grant": grant_b64, "Range": "bytes=0-4095"},
+        headers={**mr_hdr, "X-Michi-AirCat-Grant": mr_grant_b64, "Range": f"bytes={received_total}-"},
         raw=True,
     )
-    assert st_after_ac in (401, 403), f"post-revocation AirCat chunk must be refused, got {st_after_ac}"
-    st_after_ctrl, _, _ = client.req("GET", "/api/v1/playback/state", headers=ctrl_hdr)
-    assert st_after_ctrl in (401, 403), f"post-revocation Control must be refused, got {st_after_ctrl}"
+    assert st_after_ac in (401, 403), f"post-revocation Range resume must fail, got {st_after_ac}"
 
-    # H6: File modification TOCTOU (modify MP3 on disk after grant -> 409 FILE_REVISION_CHANGED)
-    # Authorize with persistent member first, then mutate MP3 file in mounted /music (writable in lab)
-    st_p_ok, p_grant, _ = authorize_tracks(m_persist, [(t_mp3, audio["mp3"]["size"], audio["mp3"]["sha256"])])
+    # Also revoke m_ctrl and confirm Control refusal
+    st_rev, _, _ = client.req(
+        "POST", "/api/v1/home/revoke", {"device_michi_id": m_ctrl["client_mid"], "reason": "ctrl-revoke"}, headers=admin_hdr
+    )
+    assert st_rev == 200
+    st_after_ctrl, _, _ = client.req("GET", "/api/v1/playback/state", headers=ctrl_hdr)
+    assert st_after_ctrl in (401, 403)
+
+    # H6: File modification TOCTOU via harness control API + clean restore
+    st_p_ok, p_grant, _ = authorize_tracks(m_persist, [(t_flac, audio["flac"]["size"], audio["flac"]["sha256"])])
     assert st_p_ok == 200
     p_grant_b64 = b64u(json.dumps(p_grant, separators=(",", ":")).encode("utf-8"))
-    with open(audio["mp3"]["path"], "ab") as fh:
-        fh.write(b"TAMPERED_TOCTOU_BYTES")
+    lab_control_post(control_port, "/lab/fixture/corrupt-flac")
     st_toctou, _, toctou_body = client.req(
         "GET",
-        f"/api/v1/aircat/download/{mp3_id}",
+        f"/api/v1/aircat/download/{flac_id}",
         headers={"Authorization": f"Bearer {m_persist['token']}", "X-Michi-AirCat-Grant": p_grant_b64},
     )
     assert st_toctou == 409, f"modified original file must return 409 FILE_REVISION_CHANGED, got {st_toctou} {toctou_body}"
-    # Restore original MP3 bytes for cleanup cleanliness
-    with open(audio["mp3"]["path"], "wb") as fh:
-        fh.write(audio["mp3"]["bytes"])
-    print(f"[FASE H PASS] AirCat verified: FLAC({audio['flac']['size']}B)+MP3({audio['mp3']['size']}B) SHA256 exact, abort+Range206 resume, replay refusal, expired refusal, active revoke refusal, TOCTOU 409")
+    lab_control_post(control_port, "/lab/fixture/restore")
+    assert hashlib.sha256(open(audio["flac"]["path"], "rb").read()).hexdigest() == audio["flac"]["sha256"]
+    print(
+        f"[FASE F/H PASS] AirCat adversarial verified: FLAC({audio['flac']['size']}B)+MP3({audio['mp3']['size']}B) exact, "
+        f"proxy TCP-drop+Range206 resume, true mid-stream revoke cut ({received_total}B < {audio['flac']['size']}B)+resume refusal, "
+        f"replay refusal, expired refusal, TOCTOU 409+restore"
+    )
 
     # =========================================================================
-    # FASE I: SSE & RECONNECTION LAB (Real Event, TCP Drop+Reconnect,
-    #         Credential Rotation R15-09, Live Revocation Close, Restart+Resync)
+    # FASE H/I: SSE & RECOVERY LAB (Real Event, Proxy TCP Drop+Reconnect,
+    #           R15-09 Rotation, Live Revocation, Docker Restart+Resync)
     # =========================================================================
-    # I1: Authenticated SSE + real event delivery
-    c1, r1 = open_sse_stream("127.0.0.1", https_port, ca_crt, m_sse["token"])
+    c1, r1 = open_sse_stream("127.0.0.1", proxy_port, ca_crt, m_sse["token"])
     assert r1.status == 200 and "text/event-stream" in r1.getheader("Content-Type", "")
     ev1 = []
     th1 = threading.Thread(target=read_sse_bg, args=(r1, ev1), daemon=True)
@@ -690,12 +1081,13 @@ def verify_all_labs(
         time.sleep(0.1)
     assert len(ev1) > 0, "Expected real SSE scan event"
 
-    # I2: Simulated TCP interruption + clean reconnect
+    # Deterministic external TCP drop via proxy + clean reconnect
+    lab_control_post(control_port, "/lab/tcp/drop")
     c1.close()
     c2, r2 = open_sse_stream("127.0.0.1", https_port, ca_crt, m_sse["token"])
     assert r2.status == 200
 
-    # I3: Credential renewal (R15-09 single-session rotation closes old SSE, new token connects)
+    # Credential renewal (R15-09 single-session rotation closes old SSE)
     new_tok = m_sse["mint_session"]()
     assert new_tok != m_sse["token"]
     m_sse["token"] = new_tok
@@ -707,9 +1099,9 @@ def verify_all_labs(
             closed_after_rot = True
             break
     c2.close()
-    assert closed_after_rot, "Old SSE connection must close promptly after R15-09 token rotation"
+    assert closed_after_rot, "Old SSE must close promptly after R15-09 rotation"
 
-    # I4: New rotated token connects -> admin revokes m_sse -> SSE closes promptly & reconnect refused!
+    # Live revocation closes SSE + refuses reconnect
     c3, r3 = open_sse_stream("127.0.0.1", https_port, ca_crt, m_sse["token"])
     assert r3.status == 200
     st_rev2, _, _ = client.req(
@@ -724,39 +1116,58 @@ def verify_all_labs(
             closed_after_rev = True
             break
     c3.close()
-    assert closed_after_rev, "Active SSE stream must close promptly upon live member revocation"
+    assert closed_after_rev, "Active SSE stream must close promptly upon live revocation"
 
     c4, r4 = open_sse_stream("127.0.0.1", https_port, ca_crt, m_sse["token"])
-    assert r4.status in (401, 403), f"Revoked SSE reconnect must fail, got {r4.status}"
+    assert r4.status in (401, 403)
     c4.close()
 
-    # I5: Server restart + resync (persistent identity, revocations preserved, valid member reconnects SSE)
-    run_cmd(["docker", "restart", cname])
-    wait_for_ready(ca_crt, https_port, timeout_s=30)
+    # Docker restart via lab control API preserving persistent identity & revocations
+    lab_control_post(control_port, "/lab/server/restart")
     st_i2, _, info2 = client.req("GET", "/api/v1/server/info")
     assert st_i2 == 200 and info2["michi_id"] == server_mid and info2["michi_home_id"] == home_id
-    # Re-auth persistent non-revoked member & reconnect SSE cleanly
     persisted_tok = m_persist["mint_session"]()
     c5, r5 = open_sse_stream("127.0.0.1", https_port, ca_crt, persisted_tok)
     assert r5.status == 200
     c5.close()
-    # Revoked member still rejected after restart
     st_rev_ch, _, _ = client.req(
         "POST",
         "/api/v1/auth/challenge",
         {"home_id": home_id, "client_michi_id": m_sse["client_mid"], "client_public_key": m_sse["pk_b64"]},
     )
     assert st_rev_ch == 403, f"revoked member must remain 403 after restart, got {st_rev_ch}"
-    print("[FASE I PASS] SSE verified: auth+real event, TCP drop+reconnect, R15-09 rotation close, live revocation close+refusal, docker restart+resync")
+    print("[FASE H/I PASS] SSE verified: auth+real event, proxy TCP drop+reconnect, R15-09 rotation close, live revocation close+refusal, docker restart+resync preserving identity")
+
+
+def start_receiver_sim(device_type: str, port: int) -> subprocess.Popen:
+    proc = subprocess.Popen(
+        [sys.executable, RECEIVER_SIM_SCRIPT, "--type", device_type, "--port", str(port)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    for _ in range(30):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/server/info", timeout=2) as r:
+                if r.status == 200:
+                    return proc
+        except Exception:
+            time.sleep(0.2)
+    proc.terminate()
+    raise RuntimeError(f"receiver_sim.py ({device_type}) failed to start on port {port}")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="R1.7.3.2 Reproducible OpenCode Interop Lab Harness")
+    parser = argparse.ArgumentParser(description="R1.7.3.2 Reproducible OpenCode Interop Lab Harness (v2)")
     parser.add_argument("--mode", choices=["verify", "serve"], required=True)
     parser.add_argument("--image", required=True, help="Docker image tag to test/serve")
     parser.add_argument("--http-port", type=int, default=19390)
     parser.add_argument("--https-port", type=int, default=19743)
-    parser.add_argument("--receiver-sim-port", type=int, default=19680)
+    parser.add_argument("--proxy-port", type=int, default=19744, help="Transparent TLS-passthrough proxy port")
+    parser.add_argument("--throttle-kbps", type=int, default=0, help="Initial proxy bandwidth cap in KiB/s (0=unlimited)")
+    parser.add_argument("--control-port", type=int, default=19689, help="Loopback-only lab control API port")
+    parser.add_argument("--receiver-sim-port", type=int, default=19680, help="Primary standard receiver_sim.py port")
+    parser.add_argument("--receiver-sim-hifi-port", type=int, default=19681, help="Secondary hifi receiver_sim.py port")
+    parser.add_argument("--aircat-duration-secs", type=int, default=25, help="Synthetic audio duration seconds (default 25s -> ~3.4 MiB FLAC)")
     parser.add_argument("--container-name", default="michi-r1732-interop-lab")
     parser.add_argument("--env-out", default=None, help="Output JSON path for --mode serve")
     args = parser.parse_args()
@@ -771,15 +1182,27 @@ def main():
     admin_user = "labadmin"
     admin_pass = "Lab-" + secrets.token_urlsafe(18)
     jwt_secret = secrets.token_hex(32)
-    sim_proc = None
+    sim_primary = None
+    sim_secondary = None
+    proxy = None
+    control_srv = None
 
     def cleanup():
-        if sim_proc is not None and sim_proc.poll() is None:
-            sim_proc.terminate()
+        if control_srv is not None:
             try:
-                sim_proc.wait(timeout=5)
+                control_srv.shutdown()
+                control_srv.server_close()
             except Exception:
-                sim_proc.kill()
+                pass
+        if proxy is not None:
+            proxy.stop()
+        for proc in (sim_primary, sim_secondary):
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    proc.kill()
         subprocess.run(["docker", "rm", "-f", args.container_name], capture_output=True)
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -792,27 +1215,13 @@ def main():
             fh.write(bytes.fromhex("c66a870d78788b4028cf21153c6a2b38efb5b0c92bcc4cfae58cc87e1f1f0377"))
         os.chmod(lab_home_key_path, 0o644)
 
-        ca_crt, spki_pin = generate_lab_ca_and_cert(work_dir, cfg_dir)
-        audio = generate_synthetic_audio(music_dir)
+        ca_crt, spki_pin, ca_pem_sha256, ca_der_sha256 = generate_lab_ca_and_cert(work_dir, cfg_dir)
+        audio = generate_synthetic_audio(music_dir, duration_secs=args.aircat_duration_secs)
 
-        sim_proc = subprocess.Popen(
-            [sys.executable, RECEIVER_SIM_SCRIPT, "--type", "standard", "--port", str(args.receiver_sim_port)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        for _ in range(30):
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{args.receiver_sim_port}/api/v1/server/info", timeout=2) as r:
-                    if r.status == 200:
-                        break
-            except Exception:
-                time.sleep(0.2)
-        else:
-            raise RuntimeError("receiver_sim.py failed to start")
+        sim_primary = start_receiver_sim("standard", args.receiver_sim_port)
+        sim_secondary = start_receiver_sim("hifi", args.receiver_sim_hifi_port)
 
         subprocess.run(["docker", "rm", "-f", args.container_name], capture_output=True)
-        # Note: /music is mounted rw ONLY in this isolated lab so Fase H6 can test file TOCTOU 409
-        # without touching host files outside temp work_dir.
         run_cmd(
             [
                 "docker", "run", "-d", "--name", args.container_name,
@@ -833,7 +1242,23 @@ def main():
         )
         wait_for_ready(ca_crt, args.https_port, cname=args.container_name, timeout_s=30)
 
+        proxy = TransparentTlsPassthroughProxy(
+            "0.0.0.0", args.proxy_port, "127.0.0.1", args.https_port, throttle_kbps=args.throttle_kbps
+        )
+        proxy.start()
+        control_srv = start_lab_control_server(
+            control_port=args.control_port,
+            proxy=proxy,
+            audio=audio,
+            cname=args.container_name,
+            ca_crt=ca_crt,
+            https_port=args.https_port,
+            sim_primary_port=args.receiver_sim_port,
+            sim_secondary_port=args.receiver_sim_hifi_port,
+        )
+
         client = LabHttpsClient("127.0.0.1", args.https_port, ca_crt)
+        proxy_client = LabHttpsClient("127.0.0.1", args.proxy_port, ca_crt)
         st, _, login = client.req("POST", "/api/auth/login", {"username": admin_user, "password": admin_pass})
         assert st == 200, f"admin login failed: {st} {login}"
         admin_hdr = {"Authorization": f"Bearer {login['token']}"}
@@ -841,33 +1266,64 @@ def main():
         if args.mode == "verify":
             verify_all_labs(
                 client=client,
+                proxy_client=proxy_client,
                 admin_hdr=admin_hdr,
-                admin_creds=(admin_user, admin_pass),
                 ca_crt=ca_crt,
                 https_port=args.https_port,
+                proxy_port=args.proxy_port,
+                control_port=args.control_port,
                 cname=args.container_name,
-                sim_port=args.receiver_sim_port,
+                sim_primary_port=args.receiver_sim_port,
+                sim_secondary_port=args.receiver_sim_hifi_port,
                 audio=audio,
             )
-            print("ALL LABS (FASE G CONTROL + FASE H AIRCAT + FASE I SSE) PASSED 100%!")
+            print("ALL LABS (FASE G CONTROL+HANDOFF+DUAL-OUTPUT + FASE F/H AIRCAT ADVERSARIAL + FASE H/I SSE) PASSED 100%!")
         else:
-            receiver_id = pair_receiver_simulator(client, admin_hdr, args.receiver_sim_port)
+            receiver_primary_id = pair_receiver_simulator(client, admin_hdr, args.receiver_sim_port, select_output=True)
+            receiver_secondary_id = pair_receiver_simulator(client, admin_hdr, args.receiver_sim_hifi_port, select_output=False)
+            # Wait for both tracks to be scanned before advertising ready
+            for _ in range(40):
+                st_s, _, stats = client.req("GET", "/api/library/stats", headers=admin_hdr)
+                if st_s == 200 and stats.get("tracks", 0) >= 2:
+                    break
+                time.sleep(0.3)
             st, _, info = client.req("GET", "/api/v1/server/info")
             assert st == 200
             st_qr, _, home_qr = client.req("POST", "/api/v1/aircat/enrollment-qr", {}, headers=admin_hdr)
             env_payload = {
+                "lab_fixture_version": LAB_FIXTURE_VERSION,
                 "image": args.image,
                 "commit": info.get("commit"),
+                "container_name": args.container_name,
                 "http_url": f"http://127.0.0.1:{args.http_port}",
                 "https_url": f"https://127.0.0.1:{args.https_port}",
+                "https_proxy_url": f"https://127.0.0.1:{args.proxy_port}",
+                "lab_control_url": f"http://127.0.0.1:{args.control_port}",
+                "lab_control_routes": [
+                    "GET /lab/status",
+                    "POST /lab/tcp/drop",
+                    "POST /lab/tcp/throttle {\"kbps\": 256}",
+                    "POST /lab/fixture/corrupt-flac",
+                    "POST /lab/fixture/restore",
+                    "POST /lab/receiver/fault {\"target\": \"primary|secondary\", \"mode\": \"offline|reset|latency\"}",
+                    "POST /lab/server/restart",
+                ],
+                "ca_scope": "EPHEMERAL_LAB_ONLY_NOT_FOR_ZIMAOS",
                 "ca_cert_path": ca_crt,
+                "ca_pem_sha256": ca_pem_sha256,
+                "ca_der_sha256": ca_der_sha256,
                 "tls_spki_sha256": spki_pin,
+                "physical_zimaos_ca_reference": PHYSICAL_ZIMAOS_CA_REF,
                 "michi_id": info.get("michi_id"),
                 "michi_home_id": info.get("michi_home_id"),
-                "receiver_output_id": receiver_id,
+                "receiver_output_id": receiver_primary_id,
+                "receiver_secondary_output_id": receiver_secondary_id,
                 "receiver_sim_url": f"http://127.0.0.1:{args.receiver_sim_port}",
+                "receiver_sim_hifi_url": f"http://127.0.0.1:{args.receiver_sim_hifi_port}",
                 "music_dir": music_dir,
+                "flac_size_bytes": audio["flac"]["size"],
                 "flac_sha256": audio["flac"]["sha256"],
+                "mp3_size_bytes": audio["mp3"]["size"],
                 "mp3_sha256": audio["mp3"]["sha256"],
                 "home_qr_status": st_qr,
                 "home_qr": home_qr if st_qr == 200 else None,
@@ -879,7 +1335,7 @@ def main():
                 with open(args.env_out, "w", encoding="utf-8") as fh:
                     json.dump(env_payload, fh, indent=2)
                 os.chmod(args.env_out, 0o600)
-                print(f"Lab ready. Runtime descriptor written (0600) to {args.env_out}. Press Ctrl+C to stop.")
+                print(f"Lab ready ({LAB_FIXTURE_VERSION}). Runtime descriptor written (0600) to {args.env_out}. Press Ctrl+C to stop.")
             else:
                 print(json.dumps(env_payload, indent=2))
             stop_ev = threading.Event()
