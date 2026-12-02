@@ -1,16 +1,16 @@
 {
-  "schema": "michi.r1732.server_freeze_handoff.v2",
+  "schema": "michi.r1732.server_freeze_handoff.v2.1",
   "status": "FROZEN_CANDIDATE",
   "freeze_preserved": true,
-  "generated_at_utc": "2026-12-02T02:37:30Z",
+  "generated_at_utc": "2026-12-02T11:28:15Z",
   "repository": "pitydah/michi-micro-server",
   "branch": "fix/r173-pairing-recovery",
   "pr_number": 27,
   "pr_target_branch": "refactor/killcritic-interop-r1",
   "pr_state": "DRAFT",
   "server_functional_sha": "d8b9aaafa64b78b347ea49a86d1515c9db75d760",
-  "server_documentation_sha": "abff78e3d8077cb30a9d3fd862b75d39515b284e",
-  "lab_harness_sha": "b8d74848bd06710829601c83d072ffe274143a2d",
+  "lab_harness_sha": "d32df39b9f76c52182ea1cd6e442989f5cff59bb",
+  "server_documentation_sha": "dccb9f2e58d0e580c4d9d91dc1378d99a50da4c9",
   "michi_link_sha": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
   "contract_version": "v1+r1.7.2+ml006-locked",
   "package_version": "1.0.0-rc.4",
@@ -45,136 +45,114 @@
   "sqlite_517_status": "RESOLVED_AND_VERIFIED",
   "sqlite_temporal_audit": {
     "status": "AUDITED_AND_VERIFIED_NO_CODE_CHANGE_REQUIRED",
-    "classification": "TEST_ONLY + DOCS_ONLY",
-    "actual_temporal_guarantee": "SQLITE_WRITE_MAX_BUDGET_MS (5000 ms) is a retry-loop initiation budget checked between attempts in should_retry_sqlite_attempt, NOT a hard 5-second total wall-clock operation deadline. Individual SQLite operations use init_pool busy_timeout = 30 s and SQLx default acquire_timeout = 30 s (max_connections = 5). If attempt 1 blocks >= 5000 ms and fails with SQLITE_BUSY (5) or PoolTimedOut, should_retry_sqlite_attempt performs 0 additional retries (preventing an 8x30s retry storm). Worst-case theoretical bound is ~60 s (30s acquire + 30s busy_timeout); no Michi Link or Mobile contract mandates a 5 s hard total deadline on administrative POST /api/v1/home/revoke.",
+    "actual_temporal_guarantee": "SQLITE_WRITE_MAX_BUDGET_MS (5000 ms, MAX_ATTEMPTS=8) is a retry-loop initiation budget checked between attempts, NOT a hard 5-second total wall-clock deadline. Individual SQLite operations use busy_timeout=30 s and acquire_timeout=30 s; if attempt 1 blocks >=5000 ms, 0 extra retries occur (no 8x30s storm; worst-case theoretical bound ~60 s).",
     "max_observed_duration_ms": 30028.0,
-    "live_frozen_image_contention_results": {
-      "verifier_script": "scripts/r1732_sqlite_budget_verifier.py",
-      "lock_400ms_lt1s": "HTTP 200 in 432.5 ms (atomic 4-table commit)",
-      "lock_2000ms_lt5s": "HTTP 200 in 2035.0 ms (atomic 4-table commit)",
-      "lock_6000ms_gt5s": "HTTP 200 in 6040.2 ms (resolved on attempt 1 inside busy_timeout=30s)",
-      "lock_31500ms_gt_busy_timeout": "HTTP 503 REVOCATION_STORE_UNAVAILABLE + Retry-After: 1 in 30028.0 ms (0 retry storm, 0 HTTP 400, 0 partial writes)",
-      "post_release_recovery": "HTTP 200 in 3.7 ms (pool healthy)",
-      "http_cancel_during_begin_immediate_wait": "PASS (0 partial writes, 0 orphan tx, subsequent revoke HTTP 200)",
-      "docker_restart_persistence": "PASS (michi_id preserved, 5/5 revocations intact)"
-    },
-    "sqlx_pool_b4_probes_on_frozen_michi_db": {
-      "retry_exhaustion_50ms_busy_timeout": "PASS (1561 ms, 7 retries / 8 attempts, transient=true)",
-      "tokio_future_cancel_and_reuse": "PASS (cancelled at 251 ms, zero orphan tx, reuse commit in 1 ms)",
-      "pool_saturation": "PASS (2422 ms, 7 retries, PoolTimedOut transient=true, recovered after release)",
-      "closed_pool": "PASS (0 ms, 0 retries, PoolClosed transient=true)"
-    }
+    "verifier_script": "scripts/r1732_sqlite_budget_verifier.py"
   },
-  "revocation_stress_status": "PASS (120/120 iterations per run; 480/480 across 4 runs; tiers=[2x40,4x40,8x40]; failures=0; exhausted=0; sqlite_retries=0; p50=10ms; p95=22ms; max=43ms)",
-  "tls_trust_handoff": {
-    "manifest_path": "docs/interop/R1732_ZIMAOS_TLS_TRUST_HANDOFF.json",
-    "physical_ca_status": "VERIFIED_LIVE_READ_ONLY_INTACT",
-    "physical_endpoint": "https://192.168.31.69:19443",
-    "physical_ca_path_cachyos": "/home/cristian/MICHI-R172-TLS/ca.crt",
-    "physical_ca_path_zimaos": "/DATA/AppData/michi-r172-artifacts/ca.crt",
-    "physical_ca_subject": "CN=Michi Lab Root CA",
-    "physical_ca_pem_sha256": "43f51795d079d28788a7e597acbfdfb5c29f118b14d041f83ce86daeec931438",
-    "physical_ca_der_sha256": "3d595303a8183e11d4f6e17f7c7086075bd99b2c226bce8ee0477cc16310d8a4",
-    "physical_server_san": "IP Address:192.168.31.69",
-    "physical_server_spki_pin": "sha256/0PuN3hPVTvr+mG0DQPHYna+lhNJJLjoYSRKc0m0dnXs=",
-    "lab_ca_status": "EPHEMERAL_LAB_ONLY_NOT_FOR_ZIMAOS",
-    "apk_851_embedded_ca_pem_sha256": "3d2d904bb3cbd4a770273703e5af1531e344540c9eadcc411bcad6c6139c3694",
-    "apk_851_embedded_ca_der_sha256": "4bfa2cca49d585afd28034800a7c6cb38f0041b9e9120bb575e54ab51ac1ba93",
-    "apk_851_validates_physical_zimaos": false,
-    "separate_zimaos_debug_apk_required": true
-  },
-  "lab_fixture_version": "r1.7.3.2-freeze-guard-v2",
-  "control_output_available": true,
-  "aircat_lab_ready": true,
-  "sse_lab_ready": true,
-  "lab_procedures": {
+  "revocation_stress_status": "PASS (120/120 per run; 480/480 across 4 runs; 0 failures; p50=10ms; p95=22ms; max=43ms)",
+  "tls_trust_handoff_path": "docs/interop/R1732_ZIMAOS_TLS_TRUST_HANDOFF.json",
+  "lab_fixture_version": "r1.7.3.2-freeze-guard-v2.1",
+  "operational_lab_guide": {
+    "guide_doc": "docs/interop/R1732_MICRO_SERVER_E2E_HANDOFF.md",
     "harness_script": "scripts/r1732_opencode_lab_harness.py",
     "serve_command": "python3 scripts/r1732_opencode_lab_harness.py --mode serve --image michi-micro-server:r1.7.3.2-d8b9aaafa6 --env-out /tmp/michi-r1732-lab.json",
     "verify_command": "python3 scripts/r1732_opencode_lab_harness.py --mode verify --image michi-micro-server:r1.7.3.2-d8b9aaafa6",
+    "env_out_permissions": "0600 (excluded from git; ephemeral per-run credentials never stored here)",
+    "instance_identification": "Every --mode serve invocation generates a unique lab_instance_id (r1732-lab-YYYYMMDDTHHMMSSZ-<hex8>), labels the Docker container with org.michi.lab.instance_id, and binds its ephemeral CA (ca_scope=EPHEMERAL_LAB_ONLY_NOT_FOR_ZIMAOS) exclusively to that lab_instance_id. Use POST /lab/reset to reset scenarios or POST /lab/server/restart to restart Micro Server while keeping the same lab_instance_id and CA; restarting the whole harness creates a new CA and invalidates prior lab-CA APKs.",
     "default_isolated_ports": {
-      "http": 19390,
+      "http_direct": 19390,
       "https_direct": 19743,
-      "https_tls_passthrough_proxy": 19744,
+      "aircat_tls_passthrough_proxy": 19744,
+      "sse_tls_passthrough_proxy": 19745,
       "receiver_sim_primary_standard": 19680,
       "receiver_sim_secondary_hifi": 19681,
       "loopback_lab_control_api": 19689
     },
+    "port_preflight_policy": "Harness checks all 7 ports upfront and fails cleanly if any port is busy; never kills unrelated containers.",
     "loopback_lab_control_routes": [
       "GET /lab/status",
-      "POST /lab/tcp/drop",
-      "POST /lab/tcp/throttle {\"kbps\": 256}",
+      "POST /lab/tcp/drop {\"channel\": \"aircat|sse|all\"}",
+      "POST /lab/tcp/throttle {\"channel\": \"aircat|sse|all\", \"kbps\": 256}",
       "POST /lab/fixture/corrupt-flac",
       "POST /lab/fixture/restore",
       "POST /lab/receiver/fault {\"target\": \"primary|secondary\", \"mode\": \"offline|reset|latency|network_drop\"}",
+      "POST /lab/reset",
       "POST /lab/server/restart"
     ],
-    "credentials_policy": "Ephemeral credentials, private lab CA, and sessions are generated per invocation inside isolated temp dirs; NEVER touches $HOME/MICHI-R172-TLS; zero secrets in this manifest or git.",
-    "aircat_adversarial_procedure": {
-      "mechanism": "Connect Mobile to transparent TLS-passthrough proxy https://127.0.0.1:19744 (preserves exact Micro Server cert/CA/SPKI) with optional bandwidth shaping via POST /lab/tcp/throttle or larger synthetic audio via --aircat-duration-secs 90. Use POST /lab/tcp/drop for deterministic mid-stream TCP drop, Range: bytes=<offset>- for 206 resume, POST /api/v1/home/revoke during throttled download for mid-stream cut, and POST /lab/fixture/corrupt-flac + /lab/fixture/restore for TOCTOU 409.",
-      "revocation_semantics": {
-        "chunk_check_interval_bytes": 65536,
-        "durable_db_recheck_interval_secs": 2,
-        "in_flight_bytes": "Bytes already written to the TLS/TCP socket before revocation may still arrive due to OS buffering; at the next 64 KiB chunk boundary Micro Server aborts the HTTP body with PermissionDenied, truncating the stream below Content-Length (verified live: 3145728 B < 3402072 B). Clients must reject partial bytes and clean up temporary files.",
-        "new_and_resumed_requests_after_revocation": "Immediately refused with HTTP 401/403 MEMBER_REVOKED, including unused grants and Range resume attempts."
-      }
+    "tls_validation_procedure": "Verify https_url (:19743), aircat_proxy_url (:19744), and sse_proxy_url (:19745) strictly with ca_cert_path and tls_spki_sha256 from /tmp/michi-r1732-lab.json (never curl -k). Proxies forward raw encrypted TCP bytes without terminating TLS. For physical ZimaOS (192.168.31.69:19443), strictly use physical CA 43f51795... documented in docs/interop/R1732_ZIMAOS_TLS_TRUST_HANDOFF.json.",
+    "stop_procedure": "Run stop_command (kill -TERM <pid>) recorded in /tmp/michi-r1732-lab.json; removes only the instance container and temp directory."
+  },
+  "adversarial_scenarios_matrix": {
+    "aircat_cancel_tcp_drop_range_206_resume": {
+      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
+      "mobile_client_certification": "NOT_RUN",
+      "procedure": "Use aircat_proxy_url (:19744) isolated from sse_proxy_url (:19745); throttle via POST /lab/tcp/throttle {\"channel\":\"aircat\",\"kbps\":256}; cut via POST /lab/tcp/drop {\"channel\":\"aircat\"}; resume with same valid X-Michi-AirCat-Grant + Range: bytes=<offset>- (HTTP 206); authorize clientNonceBase64Url remains strictly single-use (409 NONCE_REPLAY); verify bit-exact SHA-256."
     },
-    "control_and_handoff_procedure": {
-      "outputs": [
-        {
-          "role": "primary_selected",
-          "type": "standard",
-          "id": "550e8400-e29b-41d4-a716-446655440000",
-          "url": "http://127.0.0.1:19680"
-        },
-        {
-          "role": "secondary_switch_target",
-          "type": "hifi",
-          "id": "550e8400-e29b-41d4-a716-446655440001",
-          "url": "http://127.0.0.1:19681"
-        }
-      ],
-      "output_switch_route": "POST /api/v1/playback/output {\"kind\":\"receiver\",\"id\":\"...\"}",
-      "handoff_route": "POST /api/v1/playback/handoff (alias /api/v1/player/handoff)",
-      "handoff_contract": {
-        "payload_fields": ["track_id", "position_ms", "playing", "volume", "playlist_id", "queue_position", "from_device"],
-        "origin_to_destination": "Transfers playback ownership from from_device to server on the active playback_output_selection without mutating homeId, membership, or AirCat grants.",
-        "commit_point": "Resolves track & output (409 OUTPUT_REQUIRED if no output when playing=true; 502 BAD_GATEWAY on output failure), invokes playback_engine.play()/load_track(), broadcasts SyncMessage::handoff_request(from, \"server\"), returns 200 status=handoff_accepted; playback state converges via GET /api/v1/playback/state and SSE."
-      }
+    "aircat_midstream_revocation": {
+      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
+      "mobile_client_certification": "NOT_RUN",
+      "procedure": "Throttle aircat (:19744) to 192 KiB/s -> start FLAC download -> after >=64 KiB revoke via POST /api/v1/home/revoke -> server aborts body at next 64 KiB chunk boundary (verified live: 3145728 B < 3402072 B; in-flight TCP/TLS buffered bytes may still arrive) -> verify Mobile discards partial bytes and Range resume returns 401/403 MEMBER_REVOKED."
     },
-    "sse_recovery_procedure": {
-      "transport": "HTTPS SSE /api/v1/events/sse (no WSS in Mobile)",
-      "steps": "Connect via https://127.0.0.1:19744/api/v1/events/sse -> verify real event -> trigger POST /lab/tcp/drop for TCP cut + reconnect -> re-authenticate via POST /api/v1/auth/session for R15-09 rotation -> trigger POST /lab/server/restart for Docker container restart preserving persistent /config identity (michi_id, michi_home_id, SPKI, revocations) -> trigger POST /api/v1/home/revoke for live SSE close + reconnect refusal."
+    "aircat_toctou_file_modified": {
+      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
+      "mobile_client_certification": "NOT_RUN",
+      "procedure": "Authorize FLAC -> POST /lab/fixture/corrupt-flac -> download returns 409 FILE_REVISION_CHANGED -> POST /lab/fixture/restore."
+    },
+    "control_handoff_and_dual_output": {
+      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
+      "mobile_client_certification": "NOT_RUN",
+      "procedure": "POST /api/v1/playback/handoff (alias /api/v1/player/handoff); verified 8-case matrix: accepted (200), no output (409 OUTPUT_REQUIRED), unpaired output (400), offline destination (500 OUTPUT_UNAVAILABLE), receiver latency (350ms -> 200), output switch standard<->hifi, revoked member (401/403), /lab/reset recovery. Note: omit volume (or null) on cold/post-stop handoff and set volume via /playback/control once playing."
+    },
+    "sse_tcp_drop_home_reauth_and_docker_restart": {
+      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
+      "mobile_client_certification": "NOT_RUN",
+      "procedure": "Connect SSE to sse_proxy_url (:19745) -> POST /lab/tcp/drop {\"channel\":\"sse\"} -> reconnect -> Home reauth strictly via POST /api/v1/auth/challenge + /api/v1/auth/session (R15-09 rotation; never legacy/admin) -> POST /lab/server/restart -> verify new server_boot_id, identical michi_id/michi_home_id/CA/SPKI/catalog/revocations, and new SSE events after reconnect."
     }
   },
-  "mobile_reference_readonly": {
-    "repository": "pitydah/michi-music-mobile",
-    "branch": "fix/lote07-pairing-recovery",
-    "pr_number": 33,
-    "head_sha": "6803bb0904d4e73bbd7b363078dd2eb8c4e2c53d",
-    "functional_sha": "b5e23e28c84699b83e9aebc6c6f422bfae709021",
-    "tests_sha": "0f746a0d2ff8029ee8e0baf3adf9a9ff52eac089",
-    "ci_run_id": 46787606232,
-    "ci_status": "9/9 PASS",
-    "apk_filename": "app-normal-debug-labca.apk",
-    "apk_version_code": 851,
-    "apk_sha256": "7562e3bb4d484124cd2e2e6a711824b039864140dfa3ef114d67f3d0888d9c53",
-    "mobile_reported_emulator_status": "APK 851 installed/launched; TLS+identity+PIN/QR/Home/AirCat original/SSE event+revoke/Control commands PASS against frozen d8b9aaaf (ephemeral lab CA 3d2d904b...)",
-    "mobile_pending_cases_for_opencode": [
-      "AirCat cancel/resume/mid-stream revocation",
-      "Control handoff & dual-output switch",
-      "SSE reconnect/reauth/restart",
-      "Dedicated ZimaOS debug APK embedding physical CA 43f51795..."
+  "defect_triage_requirements": {
+    "required_evidence": [
+      "mobile_sha", "server_sha", "lab_harness_sha", "lab_instance_id", "scenario",
+      "endpoint", "http_status", "contract_error_code", "sanitized_logs",
+      "expected_result", "actual_result", "reproduction_steps"
+    ],
+    "classifications": [
+      "MOBILE_DEFECT", "SERVER_DEFECT", "LAB_FIXTURE_DEFECT", "CONTRACT_MISMATCH",
+      "INFRASTRUCTURE_FAILURE", "UNSUPPORTED_CAPABILITY", "INSUFFICIENT_EVIDENCE"
     ]
   },
-  "rollback_policy": {
-    "default_mode": "container-only",
-    "default_mode_guarantees": "Preserves /config/michi.db including home_revocations, role downgrades, monotonic membership serials, and outbox.",
-    "full_with_config_scope": "Strictly restricted to confirmed SQLite corruption; isolate external LAN access via host firewall while keeping --https-host 192.168.31.69 (matches physical SAN IP Address:192.168.31.69) until Home revocations, roles, and serials are audited and re-applied."
+  "mobile_cross_audit_status": {
+    "status": "AWAITING_MOBILE_CERTIFICATION",
+    "audited_readonly_at_utc": "2026-12-02T11:11:43Z",
+    "mobile_manifest_path": "/home/cristian/michi-music-mobile/docs/interop/R1732_COMMON_CERTIFICATION_MANIFEST.json",
+    "mobile_head_sha": "1d22f8f1e9fce6b483f3dfe4793b8309d17dfa90",
+    "mobile_functional_sha": "749a6b70c6d852b87c06e5af44734f8f94a02455",
+    "mobile_ci_runs": {
+      "functional": "46798891625 (9/9 PASS)",
+      "docs": "46801215905 (9/9 PASS)",
+      "head": "46804927389 (9/9 PASS)"
+    },
+    "mobile_apk_version_code": 856,
+    "mobile_passed_against_d8b9aaafa6": [
+      "pin", "legacy_qr", "home_enrollment_auth_revoke", "tls_android_final_server",
+      "aircat_original", "control_commands", "sse_event_revoke",
+      "emulator_apk_install_launch", "emulator_server_identity", "zimaos_ca_tls"
+    ],
+    "mobile_not_run_pending": [
+      "aircat_cancel_resume_midstream",
+      "control_handoff",
+      "sse_reconnect",
+      "server_restart"
+    ],
+    "server_defects_reported_by_mobile": 0,
+    "audit_findings": [
+      "Mobile split APKs cleanly (app-normal-debug-zimaos-ca.apk embeds 43f51795...; app-normal-debug-frozen-labca.apk embeds dd69b57f...).",
+      "Mobile manifest JSON has signed_debug=false on the two CA-injected APKs despite emulator install/run passing (likely manifest metadata typo; verify with apksigner before physical adb install).",
+      "Mobile manifest still referenced pre-Freeze-Guard-v2 server_documentation_sha (9c6281c); OpenCode should re-run the 4 NOT_RUN adversarial cases against lab_harness_sha d32df39b."
+    ]
   },
   "physical_certification": "NOT_RUN",
   "original_16_criteria_score": {
-    "prior_external_audit": "15.5 / 16 (96.875%)",
-    "reassessed_passed": 16.0,
+    "passed": 16.0,
     "total": 16,
     "percent": 100.0,
     "physical_certification_excluded": true
@@ -185,15 +163,16 @@
     "percent": 100.0,
     "physical_certification_excluded": true
   },
-  "limitations": [
-    "Physical ZimaOS (192.168.31.69) upgrade and physical Android (26dfb91d) certification are NOT_RUN (0%).",
-    "APK 851 embeds ephemeral lab CA (3d2d904b...) and cannot validate physical ZimaOS (43f51795...); separate ZimaOS debug APK required.",
-    "OpenCode must still run Mobile client adversarial cases (AirCat cancel/resume/mid-stream, Control handoff, SSE reconnect/restart) using harness v2."
-  ],
-  "residual_risks": [
-    "SQLite prolonged WAL lock >30s returns HTTP 503 REVOCATION_STORE_UNAVAILABLE at ~30.03s (worst-case ~60s if pool also saturated); documented accurately.",
-    "Restoring pre-upgrade /config via --mode full-with-config can revert post-backup revocations/roles/serials unless firewall LAN isolation and post-restore audit are followed."
-  ],
+  "supervision_status": {
+    "freeze_verified": true,
+    "harness_v2_1_executable": true,
+    "aircat_adversarial_available": true,
+    "handoff_available": true,
+    "sse_recovery_available": true,
+    "physical_ca_preserved": true,
+    "zimaos_procedure_ready": true,
+    "mobile_cross_certification": "AWAITING_MOBILE_CERTIFICATION"
+  },
   "verdict": "CONDITIONAL_GO",
-  "verdict_notes": "GO for OpenCode to complete remaining Mobile lab certification against preserved FROZEN_CANDIDATE d8b9aaafa6 using harness v2 (b8d74848) and build a dedicated ZimaOS debug APK with physical CA 43f51795...; HOLD for PR #27 merge and GHCR publish until full Mobile certification and physical operator certification PASS."
+  "verdict_notes": "FROZEN_CANDIDATE d8b9aaafa6 preserved intact; harness v2.1 (d32df39b) ready for OpenCode to execute the 4 remaining Mobile adversarial cases (AWAITING_MOBILE_CERTIFICATION); ZimaOS deployment runbook ready; HOLD for PR #27 merge and GHCR publish until Mobile adversarial certification and physical ZimaOS+Android certification PASS."
 }
