@@ -108,6 +108,8 @@ pub struct AppState {
     pub pairing_display: Arc<RwLock<Option<String>>>,
     /// Testability observer mapping session_id -> PIN for safe concurrent pairing.
     pub pairing_sessions_display: Arc<RwLock<HashMap<String, String>>>,
+    /// Bounded, lifecycle-aware administrative pairing display store (R1.7.3).
+    pub pairing_session_store: Arc<RwLock<routes::v1::pair::PairingSessionDisplayStore>>,
     /// Real autonomous playback engine handle.
     pub playback_engine: michi_playback::PlaybackEngineHandle,
     /// Playback projection coordinator for authorative single-writer persistence.
@@ -143,6 +145,9 @@ pub struct AppState {
     pub server_membership: michi_identity::DeviceMembershipDto,
     /// On-demand, bounded original-file snapshot and anti-replay state.
     pub aircat_security: Arc<aircat_producer_security::AirCatProducerSecurityState>,
+    /// Bounded server-issued Home enrollment QR nonces (`nonce_base64_url -> expires_at_millis`)
+    /// so `POST /api/v1/aircat/enrollment-qr/svg` enforces nonce provenance, not only syntax (S731-07).
+    pub issued_enrollment_qr_nonces: Arc<std::sync::Mutex<HashMap<String, i64>>>,
     /// Real HTTPS/TLS configuration and RFC 7469 SPKI SHA-256 pin when TLS is active.
     pub aircat_tls: Arc<RwLock<Option<AirCatTlsInfo>>>,
     /// True ONLY once the real tokio-rustls HTTPS listener is bound and serving.
@@ -1577,6 +1582,9 @@ impl AppState {
         let pairing_registry = Arc::new(michi_identity::PairingRegistry::new());
         let pairing_display = Arc::new(RwLock::new(None));
         let pairing_sessions_display = Arc::new(RwLock::new(HashMap::new()));
+        let pairing_session_store = Arc::new(RwLock::new(
+            routes::v1::pair::PairingSessionDisplayStore::new(),
+        ));
 
         let cred_key_path = config.config_path.join("receiver_credentials.key");
         let receiver_credential_store = Arc::new(
@@ -1785,6 +1793,7 @@ impl AppState {
             pairing_registry,
             pairing_display,
             pairing_sessions_display,
+            pairing_session_store,
             playback_engine,
             playback_projection: playback_projector,
             playback_projection_health,
@@ -1802,6 +1811,7 @@ impl AppState {
             home_root_authority,
             server_membership,
             aircat_security: Arc::new(aircat_producer_security::AirCatProducerSecurityState::new()),
+            issued_enrollment_qr_nonces: Arc::new(std::sync::Mutex::new(HashMap::new())),
             aircat_tls,
             aircat_tls_listener_ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             queue_coordinator: Arc::new(playback_queue::ActiveQueueCoordinator::new()),
@@ -2461,6 +2471,60 @@ pub async fn init_admin_user(config: &Config, db: &SqlitePool) -> Result<Option<
     Err(err_msg)
 }
 
+/// Builds a strict `rustls` WebSocket TLS connector for outbound `wss://` peer connections.
+///
+/// Always includes Mozilla WebPKI root certificates (`webpki_roots`) and, when an operator
+/// explicitly configures a private lab/Home CA PEM file (`extra_ca_pem_path` or
+/// `MICHI_SYNC_CA_CERT_PATH` / `MICHI_TLS_CA_CERT_PATH`), loads those CA certificates into
+/// the trust store. Never disables certificate verification or hostname validation.
+pub fn build_outbound_ws_tls_connector(
+    extra_ca_pem_path: Option<&std::path::Path>,
+) -> Result<tokio_tungstenite::Connector, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    let env_ca = std::env::var("MICHI_SYNC_CA_CERT_PATH")
+        .ok()
+        .or_else(|| std::env::var("MICHI_TLS_CA_CERT_PATH").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let effective_ca = extra_ca_pem_path.or(env_ca.as_deref());
+
+    if let Some(ca_path) = effective_ca {
+        let pem_bytes = std::fs::read(ca_path).map_err(|e| {
+            format!(
+                "failed to read outbound TLS CA '{}': {e}",
+                ca_path.display()
+            )
+        })?;
+        let mut reader = std::io::Cursor::new(pem_bytes);
+        let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+            rustls_pemfile::certs(&mut reader)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("failed to parse outbound TLS CA PEM: {e}"))?;
+        if certs.is_empty() {
+            return Err(format!(
+                "outbound TLS CA '{}' contained no valid PEM certificates",
+                ca_path.display()
+            ));
+        }
+        let (added, _ignored) = root_store.add_parsable_certificates(certs);
+        if added == 0 {
+            return Err(format!(
+                "outbound TLS CA '{}' contained zero usable trust anchors",
+                ca_path.display()
+            ));
+        }
+    }
+
+    let client_cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    Ok(tokio_tungstenite::Connector::Rustls(Arc::new(client_cfg)))
+}
+
 pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
     let peers = state.config.sync_peers.clone();
     let sync_name = state.config.sync_name.clone();
@@ -2494,7 +2558,15 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
                     let peer_dm = dm.clone();
 
                     tokio::spawn(async move {
-                        let url = format!("ws://{peer}/api/sync");
+                        let url = if peer.starts_with("wss://") || peer.starts_with("ws://") {
+                            format!("{}/api/sync", peer.trim_end_matches('/'))
+                        } else if let Some(rest) = peer.strip_prefix("https://") {
+                            format!("wss://{}/api/sync", rest.trim_end_matches('/'))
+                        } else if let Some(rest) = peer.strip_prefix("http://") {
+                            format!("ws://{}/api/sync", rest.trim_end_matches('/'))
+                        } else {
+                            format!("ws://{peer}/api/sync")
+                        };
                         let mut attempt = 0u64;
 
                         loop {
@@ -2509,7 +2581,28 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
                                         return;
                                     }
                                     info!("connecting to sync peer: {} (attempt {})", url, attempt + 1);
-                                    match tokio_tungstenite::connect_async(&url).await {
+                                    let ws_connect_res = if url.starts_with("wss://") {
+                                        match build_outbound_ws_tls_connector(None) {
+                                            Ok(connector) => {
+                                                tokio_tungstenite::connect_async_tls_with_config(
+                                                    &url,
+                                                    None,
+                                                    false,
+                                                    Some(connector),
+                                                )
+                                                .await
+                                            }
+                                            Err(e) => {
+                                                tracing::error!("outbound sync TLS config failed for {url}: {e}");
+                                                Err(tokio_tungstenite::tungstenite::Error::Io(
+                                                    std::io::Error::new(std::io::ErrorKind::InvalidInput, e),
+                                                ))
+                                            }
+                                        }
+                                    } else {
+                                        tokio_tungstenite::connect_async(&url).await
+                                    };
+                                    match ws_connect_res {
                                         Ok((ws_stream, _)) => {
                                             info!("connected to sync peer: {}", peer);
                                             attempt = 0;
@@ -2642,6 +2735,14 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
 fn v1_link_routes() -> Router<AppState> {
     let api_v1 = Router::new()
         .route(
+            "/api/v1/pair/sessions",
+            get(routes::v1::pair::list_pairing_sessions_handler),
+        )
+        .route(
+            "/api/v1/pair/sessions/:session_id/cancel",
+            post(routes::v1::pair::cancel_pairing_session_handler),
+        )
+        .route(
             "/api/v1/pair/qr",
             post(routes::v1::pair::qr_generate_handler),
         )
@@ -2709,6 +2810,11 @@ fn v1_link_routes() -> Router<AppState> {
         .route(
             "/api/v1/aircat/enrollment-qr",
             get(routes::v1::aircat::aircat_enrollment_qr_handler),
+        )
+        .route(
+            "/api/v1/aircat/enrollment-qr/svg",
+            post(routes::v1::aircat::aircat_enrollment_qr_svg_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
         )
         .route(
             "/api/v1/aircat/status",
@@ -3364,8 +3470,14 @@ fn v1_public_routes() -> Router<AppState> {
             get(routes::v1::pair::qr_svg_handler),
         )
         .route(
+            "/api/v1/pair/start",
+            post(routes::v1::pair::link_pair_start)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
             "/api/v1/pair/confirm",
-            post(routes::v1::pair::link_pair_confirm),
+            post(routes::v1::pair::link_pair_confirm)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
         )
         .route(
             "/api/v1/token/refresh",
@@ -3375,10 +3487,6 @@ fn v1_public_routes() -> Router<AppState> {
 
 fn v1_link_routes_with_auth(state: AppState) -> Router<AppState> {
     v1_link_routes()
-        .route(
-            "/api/v1/pair/start",
-            post(routes::v1::pair::link_pair_start),
-        )
         .route("/api/v1/events", get(routes::v1::events::events_handler))
         .route(
             "/api/v1/events/sse",

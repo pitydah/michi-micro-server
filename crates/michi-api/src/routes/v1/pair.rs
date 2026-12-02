@@ -1,10 +1,11 @@
 use axum::{
     extract::{Path, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
     Json,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -17,6 +18,419 @@ use michi_link::{
     DeviceEntry, TokenType,
 };
 
+/// Maximum number of active pending pairing sessions admitted concurrently (fail-closed).
+/// Active sessions are NEVER silently evicted to admit new sessions (S731-03).
+pub const MAX_PAIRING_DISPLAY_ENTRIES: usize = 64;
+/// Maximum number of resolved UI display history records retained in RAM (purely observability;
+/// evicting resolved history NEVER weakens authorization because confirm uses the active allowlist).
+pub const MAX_RESOLVED_PAIRING_HISTORY: usize = 64;
+/// Retention window (seconds) for resolved (confirmed/cancelled/expired/exhausted/failed) display entries.
+pub const RESOLVED_PAIRING_TOMBSTONE_SECS: i64 = 120;
+/// Maximum number of unexpired `challenge_nonce` values retained for `POST /api/v1/pair/start`
+/// anti-replay protection (fail-closed if saturated with unexpired entries; S731-04).
+pub const MAX_SEEN_CHALLENGE_NONCES: usize = 4096;
+/// Retention window (seconds) for `challenge_nonce` anti-replay tracking (strictly >= 5m session TTL).
+pub const CHALLENGE_NONCE_TTL_SECS: i64 = 600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingSessionDisplayStatus {
+    Pending,
+    Confirming,
+    Confirmed,
+    Cancelled,
+    Expired,
+    Exhausted,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingPairingSessionRecord {
+    pub session_id: Uuid,
+    pub device_name: String,
+    pub device_type: String,
+    pub roles: Vec<String>,
+    pub client_michi_id: String,
+    pub source_ip: String,
+    pub pin: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub attempts_remaining: u8,
+    pub status: PairingSessionDisplayStatus,
+    pub resolved_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Authoritative, bounded, fail-closed coordinator for `SERVER_CODE` pairing sessions (R1.7.3.1).
+///
+/// Security invariants:
+/// - `active` is the **mandatory allowlist** for live pending sessions (hard cap
+///   `MAX_PAIRING_DISPLAY_ENTRIES = 64`). When full of unexpired pending sessions, new starts
+///   are rejected fail-closed (`429 RATE_LIMITED`) rather than evicting live sessions.
+/// - Cancellation removes the session from `active`, wipes its PIN in RAM, AND immediately
+///   purges it from `PairingRegistry`. It does NOT rely on a finite `cancelled_until` blacklist,
+///   so cancellation is permanently irreversible under arbitrary load or eviction pressure (S731-01).
+/// - `resolved` is strictly a bounded UI observability ring (`MAX_RESOLVED_PAIRING_HISTORY = 64`)
+///   with all PINs wiped (`""`). Evicting a resolved display entry NEVER reactivates a session.
+/// - `seen_challenge_nonces` provides bounded fail-closed replay protection for `pair/start` (S731-04).
+/// - All transitions between `start`, `cancel`, `confirm`, and `cleanup_expired` serialize on
+///   this store's write lock (never held across async SQLite or network I/O; S731-02).
+#[derive(Debug, Default)]
+pub struct PairingSessionDisplayStore {
+    active: HashMap<Uuid, PendingPairingSessionRecord>,
+    /// Client Ed25519 public key (base64url) for each active session, used to immediately
+    /// purge cancelled sessions from `PairingRegistry` without modifying `vendor/michi-link`.
+    active_pubkeys: HashMap<Uuid, String>,
+    resolved: HashMap<Uuid, PendingPairingSessionRecord>,
+    seen_challenge_nonces: HashMap<String, chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartAdmissionError {
+    NonceReplayed,
+    NonceStoreSaturated,
+    ActiveCapacityFull,
+}
+
+impl PairingSessionDisplayStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn push_resolved(&mut self, mut rec: PendingPairingSessionRecord) {
+        rec.pin.clear();
+        while self.resolved.len() >= MAX_RESOLVED_PAIRING_HISTORY {
+            // Never evict an in-flight `Confirming` guard while SQLite persistence is active.
+            let evict_id = self
+                .resolved
+                .values()
+                .filter(|r| r.status != PairingSessionDisplayStatus::Confirming)
+                .min_by_key(|r| r.resolved_at.unwrap_or(r.created_at))
+                .map(|r| r.session_id);
+            match evict_id {
+                Some(id) => {
+                    self.resolved.remove(&id);
+                }
+                None => break,
+            }
+        }
+        self.resolved.insert(rec.session_id, rec);
+    }
+
+    pub fn cleanup_expired(&mut self, now: chrono::DateTime<chrono::Utc>) -> Vec<Uuid> {
+        let mut newly_expired = Vec::new();
+        let expired_ids: Vec<Uuid> = self
+            .active
+            .iter()
+            .filter(|(_, rec)| rec.expires_at <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired_ids {
+            if let Some(mut rec) = self.active.remove(&id) {
+                self.active_pubkeys.remove(&id);
+                rec.pin.clear();
+                rec.status = PairingSessionDisplayStatus::Expired;
+                rec.resolved_at = Some(now);
+                self.push_resolved(rec);
+                newly_expired.push(id);
+            }
+        }
+        let tombstone_cutoff = now - chrono::Duration::seconds(RESOLVED_PAIRING_TOMBSTONE_SECS);
+        self.resolved.retain(|_, rec| {
+            // Keep in-flight Confirming entries until SQLite finishes.
+            if rec.status == PairingSessionDisplayStatus::Confirming {
+                return true;
+            }
+            rec.resolved_at
+                .map(|t| t > tombstone_cutoff)
+                .unwrap_or(false)
+        });
+        self.seen_challenge_nonces.retain(|_, exp| *exp > now);
+        newly_expired
+    }
+
+    /// Check anti-replay and active capacity fail-closed BEFORE invoking `PairingRegistry::start_server`.
+    pub fn check_start_admission(
+        &mut self,
+        challenge_nonce: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), StartAdmissionError> {
+        self.cleanup_expired(now);
+        if self.seen_challenge_nonces.contains_key(challenge_nonce) {
+            return Err(StartAdmissionError::NonceReplayed);
+        }
+        if self.seen_challenge_nonces.len() >= MAX_SEEN_CHALLENGE_NONCES {
+            return Err(StartAdmissionError::NonceStoreSaturated);
+        }
+        if self.active.len() >= MAX_PAIRING_DISPLAY_ENTRIES {
+            return Err(StartAdmissionError::ActiveCapacityFull);
+        }
+        Ok(())
+    }
+
+    /// Admit a newly created `PairingRegistry` session into the authoritative active allowlist
+    /// and record its `challenge_nonce` for replay protection.
+    pub fn admit_pending_with_nonce(
+        &mut self,
+        record: PendingPairingSessionRecord,
+        client_public_key: String,
+        challenge_nonce: String,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        let session_id = record.session_id;
+        self.active.insert(session_id, record);
+        self.active_pubkeys.insert(session_id, client_public_key);
+        self.seen_challenge_nonces.insert(
+            challenge_nonce,
+            now + chrono::Duration::seconds(CHALLENGE_NONCE_TTL_SECS),
+        );
+    }
+
+    /// Direct insertion helper preserved for unit/regression tests that inject expired records.
+    /// Live unexpired sessions are never silently evicted; expired records move directly to
+    /// bounded `resolved` history with wiped PINs.
+    pub fn insert_pending(&mut self, mut record: PendingPairingSessionRecord) {
+        let now = chrono::Utc::now();
+        self.cleanup_expired(now);
+        if record.expires_at <= now {
+            record.pin.clear();
+            record.status = PairingSessionDisplayStatus::Expired;
+            record.resolved_at = Some(now);
+            self.push_resolved(record);
+            return;
+        }
+        if self.active.len() >= MAX_PAIRING_DISPLAY_ENTRIES {
+            // Fail-closed: never silently evict an active pending session.
+            return;
+        }
+        self.active.insert(record.session_id, record);
+    }
+
+    pub fn resolved_status(&self, session_id: &Uuid) -> Option<PairingSessionDisplayStatus> {
+        self.resolved.get(session_id).map(|r| r.status)
+    }
+
+    pub fn is_active(&self, session_id: &Uuid) -> bool {
+        self.active.contains_key(session_id)
+    }
+
+    pub fn record_failed_attempt(&mut self, session_id: &Uuid, exhausted: bool) -> Option<String> {
+        let now = chrono::Utc::now();
+        let should_exhaust = if let Some(rec) = self.active.get_mut(session_id) {
+            rec.attempts_remaining = rec.attempts_remaining.saturating_sub(1);
+            exhausted || rec.attempts_remaining == 0
+        } else {
+            return None;
+        };
+        if should_exhaust {
+            if let Some(mut rec) = self.active.remove(session_id) {
+                self.active_pubkeys.remove(session_id);
+                let old_pin = std::mem::take(&mut rec.pin);
+                rec.status = PairingSessionDisplayStatus::Exhausted;
+                rec.resolved_at = Some(now);
+                self.push_resolved(rec);
+                return Some(old_pin);
+            }
+        }
+        None
+    }
+
+    pub fn mark_expired(&mut self, session_id: &Uuid) -> Option<String> {
+        let now = chrono::Utc::now();
+        if let Some(mut rec) = self.active.remove(session_id) {
+            self.active_pubkeys.remove(session_id);
+            let old_pin = std::mem::take(&mut rec.pin);
+            rec.status = PairingSessionDisplayStatus::Expired;
+            rec.resolved_at = Some(now);
+            self.push_resolved(rec);
+            return Some(old_pin);
+        }
+        None
+    }
+
+    /// Atomically transition an active session into `Confirming` right after
+    /// `PairingRegistry::confirm` succeeds (linearization point for confirm, BEFORE SQLite I/O).
+    pub fn mark_confirming(&mut self, session_id: &Uuid) -> Option<String> {
+        let now = chrono::Utc::now();
+        if let Some(mut rec) = self.active.remove(session_id) {
+            self.active_pubkeys.remove(session_id);
+            let old_pin = std::mem::take(&mut rec.pin);
+            rec.status = PairingSessionDisplayStatus::Confirming;
+            rec.resolved_at = Some(now);
+            self.push_resolved(rec);
+            return Some(old_pin);
+        }
+        None
+    }
+
+    /// Finalize a `Confirming` session after SQLite persistence succeeds (`Confirmed`)
+    /// or fails (`Failed` — session remains permanently unusable with zero orphan tokens).
+    pub fn finalize_confirm(&mut self, session_id: &Uuid, succeeded: bool) {
+        let now = chrono::Utc::now();
+        if let Some(rec) = self.resolved.get_mut(session_id) {
+            rec.pin.clear();
+            rec.status = if succeeded {
+                PairingSessionDisplayStatus::Confirmed
+            } else {
+                PairingSessionDisplayStatus::Failed
+            };
+            rec.resolved_at = Some(now);
+        }
+    }
+
+    /// Atomically cancel a pending session: removes it from `active`, wipes its PIN,
+    /// returns `(wiped_pin, client_michi_id, client_public_key, source_ip)` so the caller
+    /// purges `PairingRegistry` while still holding the coordinator lock, and records
+    /// `Cancelled` in bounded `resolved` UI history.
+    pub fn cancel_session(
+        &mut self,
+        session_id: &Uuid,
+    ) -> Result<(String, String, Option<String>, String), PairingSessionDisplayStatus> {
+        let now = chrono::Utc::now();
+        self.cleanup_expired(now);
+        if let Some(mut rec) = self.active.remove(session_id) {
+            let pubkey = self.active_pubkeys.remove(session_id);
+            let old_pin = std::mem::take(&mut rec.pin);
+            let client_michi_id = rec.client_michi_id.clone();
+            let source_ip = rec.source_ip.clone();
+            rec.status = PairingSessionDisplayStatus::Cancelled;
+            rec.resolved_at = Some(now);
+            self.push_resolved(rec);
+            return Ok((old_pin, client_michi_id, pubkey, source_ip));
+        }
+        if let Some(rec) = self.resolved.get(session_id) {
+            return Err(rec.status);
+        }
+        Err(PairingSessionDisplayStatus::Expired)
+    }
+
+    pub fn list_snapshot(
+        &mut self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<PendingPairingSessionRecord> {
+        self.cleanup_expired(now);
+        let mut items: Vec<PendingPairingSessionRecord> = self
+            .active
+            .values()
+            .chain(self.resolved.values())
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            let a_pending = a.status == PairingSessionDisplayStatus::Pending;
+            let b_pending = b.status == PairingSessionDisplayStatus::Pending;
+            b_pending
+                .cmp(&a_pending)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        });
+        items
+    }
+
+    pub fn active_pending_count(&self) -> usize {
+        self.active.len()
+    }
+
+    pub fn contains_pending_pin(&self, pin: &str) -> bool {
+        self.active.values().any(|r| r.pin == pin)
+    }
+
+    pub fn record_count(&self) -> usize {
+        self.active.len() + self.resolved.len()
+    }
+
+    pub fn seen_nonce_count(&self) -> usize {
+        self.seen_challenge_nonces.len()
+    }
+}
+
+/// Immediately purges a cancelled session from the vendored `PairingRegistry` by submitting
+/// a guaranteed-invalid non-numeric PIN (`"______"`) until `PairingRegistry::confirm` removes
+/// the session and zeroes its secrets (`attempts_remaining == 0`).
+///
+/// Called strictly while holding the `pairing_session_store` write lock so no concurrent
+/// confirm can interleave. Requires zero changes to `vendor/michi-link`.
+fn purge_session_from_registry(
+    registry: &michi_identity::PairingRegistry,
+    session_id: Uuid,
+    client_michi_id: &str,
+    client_public_key: Option<&str>,
+    source_ip: &str,
+) {
+    let Some(public_key) = client_public_key.filter(|k| !k.is_empty()) else {
+        return;
+    };
+    let dummy = PairConfirmRequest {
+        session_id,
+        pin: "______".to_string(),
+        michi_id: client_michi_id.to_string(),
+        public_key: public_key.to_string(),
+    };
+    for _ in 0..10 {
+        match registry.confirm(&dummy, source_ip) {
+            Err(IdentityError::PairingPinMismatch) => continue,
+            // PairingAttemptsExceeded => sessions.remove(&session_id) executed!
+            // PairingNotFound / PairingExpired / PairingAlreadyConsumed => already gone!
+            Err(_) | Ok(_) => break,
+        }
+    }
+}
+
+fn no_store_admin_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    headers
+}
+
+/// Synchronize expired sessions across `PairingRegistry`, `pairing_session_store`,
+/// and legacy test observer maps so obsolete PINs are never retained in RAM.
+pub async fn cleanup_expired_pairing_state(state: &AppState) {
+    let now = chrono::Utc::now();
+    let (expired_ids, current_display_still_pending) = {
+        let mut store = state.pairing_session_store.write().await;
+        let _ = state.pairing_registry.cleanup_expired();
+        let expired = store.cleanup_expired(now);
+        let current_pin = state.pairing_display.read().await.clone();
+        let still_valid = current_pin
+            .as_deref()
+            .map(|p| store.contains_pending_pin(p))
+            .unwrap_or(false);
+        (expired, still_valid)
+    };
+    if !expired_ids.is_empty() {
+        let mut legacy = state.pairing_sessions_display.write().await;
+        for id in expired_ids {
+            legacy.remove(&id.to_string());
+        }
+    }
+    if !current_display_still_pending {
+        *state.pairing_display.write().await = None;
+    }
+}
+
+async fn clear_legacy_observers_for_session(
+    state: &AppState,
+    session_id: Uuid,
+    wiped_pin: Option<&str>,
+) {
+    state
+        .pairing_sessions_display
+        .write()
+        .await
+        .remove(&session_id.to_string());
+    if let Some(old_pin) = wiped_pin.filter(|p| !p.is_empty()) {
+        let mut disp = state.pairing_display.write().await;
+        if disp.as_deref() == Some(old_pin) {
+            *disp = None;
+        }
+    }
+}
+
 fn v1_error_code(
     status: StatusCode,
     code: michi_link::MichiLinkErrorCode,
@@ -28,6 +442,39 @@ fn v1_error_code(
             "error": { "code": code.as_str(), "message": message, "details": {} }
         })),
     )
+}
+
+fn v1_error_code_resp(
+    status: StatusCode,
+    code: michi_link::MichiLinkErrorCode,
+    message: &str,
+) -> axum::response::Response {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return (
+            status,
+            headers,
+            Json(serde_json::json!({
+                "error": { "code": code.as_str(), "message": message, "details": {} }
+            })),
+        )
+            .into_response();
+    }
+    v1_error_code(status, code, message).into_response()
+}
+
+fn emit_pairing_session_event(state: &AppState, action: &str, session_id: Uuid) {
+    // Strictly metadata-only broadcast: NEVER include PINs, secrets, or tokens.
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "pairing_sessions_updated",
+            "event": "pairing",
+            "action": action,
+            "session_id": session_id,
+        })
+        .to_string(),
+    );
 }
 
 fn v1_error(
@@ -102,9 +549,8 @@ pub async fn link_pair_start(
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     Json(body): Json<PairStartRequest>,
-) -> Result<Json<PairStartResponse>, (StatusCode, Json<serde_json::Value>)> {
-    // Rate limit por IP: 10 intentos/minuto en pair/start (gate local, más
-    // tolerante que confirm para permitir reintentos legítimos).
+) -> Result<Json<PairStartResponse>, axum::response::Response> {
+    // Rate limit por IP: 10 intentos/minuto en pair/start (gate local).
     let client_ip = crate::extract_client_ip(connect_info, &headers, &state.config);
 
     {
@@ -121,7 +567,7 @@ pub async fn link_pair_start(
             *entry = (1, now);
         } else if *count >= 10 {
             tracing::warn!("Pairing start rate limit exceeded for IP: {}", client_ip);
-            return Err(v1_error_code(
+            return Err(v1_error_code_resp(
                 StatusCode::TOO_MANY_REQUESTS,
                 michi_link::MichiLinkErrorCode::RateLimited,
                 "Too many pairing attempts. Please wait 60 seconds.",
@@ -138,26 +584,117 @@ pub async fn link_pair_start(
         tracing::info!("pair/start from device: {}", device_id);
     }
 
-    // Contrato canónico v1-lite: valida el challenge Ed25519 sobre el nonce,
-    // la coherencia michi_id/public_key, el rate limit por source_key y crea
-    // una sesión RAM-only (PairingRegistry del crate vendored).
-    let (response, pin) = state
-        .pairing_registry
-        .start_server(&state.identity, &body, &client_ip)
-        .map_err(|e| pairing_error(&e))?;
+    let bounded_name: String = body.device_name.trim().chars().take(128).collect();
+    let bounded_type: String = body.device_type.trim().chars().take(64).collect();
+    let roles: Vec<String> = body
+        .roles
+        .iter()
+        .map(|r| {
+            serde_json::to_value(r)
+                .ok()
+                .and_then(|v| v.as_str().map(ToString::to_string))
+                .unwrap_or_else(|| format!("{r:?}"))
+        })
+        .collect();
 
-    // El PIN se muestra localmente en el servidor / observer in-memory y en el contrato canónico
-    // NUNCA viaja por la red (cumplimiento estricto con pair-start-response.schema.json).
+    // Linearization point for session start (pure in-memory, zero async I/O under lock):
+    // 1. Clean expired sessions across PairingRegistry and coordinator store.
+    // 2. Enforce challenge_nonce anti-replay & active session cap fail-closed (never evict active sessions).
+    // 3. Validate Ed25519 challenge + michi_id/public_key coherence in PairingRegistry::start_server.
+    // 4. Atomically insert session into active allowlist + seen_challenge_nonces.
+    let (response, pin, active_ids_snapshot) = {
+        let mut store = state.pairing_session_store.write().await;
+        let _ = state.pairing_registry.cleanup_expired();
+        let now = chrono::Utc::now();
+
+        match store.check_start_admission(&body.challenge_nonce, now) {
+            Ok(()) => {}
+            Err(StartAdmissionError::NonceReplayed) => {
+                return Err(v1_error_code_resp(
+                    StatusCode::BAD_REQUEST,
+                    michi_link::MichiLinkErrorCode::InvalidRequest,
+                    "challenge_nonce has already been used (replay rejected)",
+                ));
+            }
+            Err(StartAdmissionError::NonceStoreSaturated) => {
+                return Err(v1_error_code_resp(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    michi_link::MichiLinkErrorCode::RateLimited,
+                    "Too many pairing challenges in window. Please wait.",
+                ));
+            }
+            Err(StartAdmissionError::ActiveCapacityFull) => {
+                return Err(v1_error_code_resp(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    michi_link::MichiLinkErrorCode::RateLimited,
+                    "Maximum active pairing sessions reached. Wait for existing sessions to resolve or expire.",
+                ));
+            }
+        }
+
+        let (response, pin) = state
+            .pairing_registry
+            .start_server(&state.identity, &body, &client_ip)
+            .map_err(|e| {
+                let (st, j) = pairing_error(&e);
+                if st == StatusCode::TOO_MANY_REQUESTS {
+                    let mut h = HeaderMap::new();
+                    h.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+                    (st, h, j).into_response()
+                } else {
+                    (st, j).into_response()
+                }
+            })?;
+
+        let expires_at = chrono::DateTime::parse_from_rfc3339(&response.expires_at)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| now + chrono::Duration::minutes(5));
+
+        store.admit_pending_with_nonce(
+            PendingPairingSessionRecord {
+                session_id: response.session_id,
+                device_name: if bounded_name.is_empty() {
+                    "Unnamed Device".to_string()
+                } else {
+                    bounded_name
+                },
+                device_type: if bounded_type.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    bounded_type
+                },
+                roles,
+                client_michi_id: body.michi_id.clone(),
+                source_ip: client_ip,
+                pin: pin.clone(),
+                created_at: now,
+                expires_at,
+                attempts_remaining: response.attempts_remaining,
+                status: PairingSessionDisplayStatus::Pending,
+                resolved_at: None,
+            },
+            body.public_key.clone(),
+            body.challenge_nonce.clone(),
+            now,
+        );
+
+        let active_ids: std::collections::HashSet<String> =
+            store.active.keys().map(|id| id.to_string()).collect();
+        (response, pin, active_ids)
+    };
+
+    // Update legacy testability observers outside the coordinator lock.
     *state.pairing_display.write().await = Some(pin.clone());
-    state
-        .pairing_sessions_display
-        .write()
-        .await
-        .insert(response.session_id.to_string(), pin.clone());
+    {
+        let mut legacy = state.pairing_sessions_display.write().await;
+        legacy.retain(|k, _| active_ids_snapshot.contains(k));
+        legacy.insert(response.session_id.to_string(), pin);
+    }
+    emit_pairing_session_event(&state, "started", response.session_id);
     tracing::debug!(
         device = %body.device_name,
         session = %response.session_id,
-        "pairing PIN registered for local display"
+        "pairing session opened (PIN held for authorized HTTPS admin display only)"
     );
     Ok(Json(response))
 }
@@ -167,8 +704,8 @@ pub async fn link_pair_confirm(
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     Json(body): Json<PairConfirmRequest>,
-) -> Result<Json<PairConfirmResponse>, (StatusCode, Json<serde_json::Value>)> {
-    // Rate limit por IP: 5 intentos/minuto (gate local, se mantiene).
+) -> Result<Json<PairConfirmResponse>, axum::response::Response> {
+    // Rate limit por IP: 5 intentos/minuto (gate local).
     let client_ip = crate::extract_client_ip(connect_info, &headers, &state.config);
 
     {
@@ -185,7 +722,7 @@ pub async fn link_pair_confirm(
             *entry = (1, now);
         } else if *count >= 5 {
             tracing::warn!("Pairing rate limit exceeded for IP: {}", client_ip);
-            return Err(v1_error_code(
+            return Err(v1_error_code_resp(
                 StatusCode::TOO_MANY_REQUESTS,
                 michi_link::MichiLinkErrorCode::RateLimited,
                 "Too many pairing attempts. Please wait 60 seconds.",
@@ -201,12 +738,84 @@ pub async fn link_pair_confirm(
         tracing::info!("pair/confirm from device: {}", device_id);
     }
 
-    // Validación canónica: sesión existente, no expirada, PIN con comparación
-    // en tiempo constante, misma identidad cliente que en start.
-    let session = state
-        .pairing_registry
-        .confirm(&body, &client_ip)
-        .map_err(|e| pairing_error(&e))?;
+    // Linearization point for confirm vs cancel (S731-02):
+    // Acquire the coordinator write lock ONCE for the pure in-memory allowlist check,
+    // `PairingRegistry::confirm`, and atomic transition Active -> Confirming.
+    // The lock is STRICTLY dropped BEFORE any SQLite or token_store `.await`.
+    let (session, wiped_pin) = {
+        let mut store = state.pairing_session_store.write().await;
+        let _ = state.pairing_registry.cleanup_expired();
+        let now = chrono::Utc::now();
+        let _ = store.cleanup_expired(now);
+
+        if !store.is_active(&body.session_id) {
+            return Err(match store.resolved_status(&body.session_id) {
+                Some(PairingSessionDisplayStatus::Confirming)
+                | Some(PairingSessionDisplayStatus::Confirmed) => v1_error_code_resp(
+                    StatusCode::CONFLICT,
+                    michi_link::MichiLinkErrorCode::PairingAlreadyConsumed,
+                    "pairing already confirmed",
+                ),
+                Some(PairingSessionDisplayStatus::Expired) => v1_error_code_resp(
+                    StatusCode::GONE,
+                    michi_link::MichiLinkErrorCode::PairingExpired,
+                    "pairing session expired",
+                ),
+                Some(PairingSessionDisplayStatus::Exhausted) => v1_error_code_resp(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    michi_link::MichiLinkErrorCode::PairingAttemptsExceeded,
+                    "maximum pairing PIN attempts exceeded",
+                ),
+                Some(PairingSessionDisplayStatus::Cancelled) => v1_error_code_resp(
+                    StatusCode::NOT_FOUND,
+                    michi_link::MichiLinkErrorCode::PairingNotFound,
+                    "pairing session was cancelled by administrator",
+                ),
+                Some(PairingSessionDisplayStatus::Failed) | Some(_) | None => v1_error_code_resp(
+                    StatusCode::NOT_FOUND,
+                    michi_link::MichiLinkErrorCode::PairingNotFound,
+                    "pairing session not found or expired",
+                ),
+            });
+        }
+
+        match state.pairing_registry.confirm(&body, &client_ip) {
+            Ok(session) => {
+                let old_pin = store.mark_confirming(&body.session_id);
+                (session, old_pin)
+            }
+            Err(e) => {
+                let maybe_wiped_pin = match &e {
+                    IdentityError::PairingPinMismatch => {
+                        store.record_failed_attempt(&body.session_id, false);
+                        None
+                    }
+                    IdentityError::PairingAttemptsExceeded => {
+                        store.record_failed_attempt(&body.session_id, true)
+                    }
+                    IdentityError::PairingExpired => store.mark_expired(&body.session_id),
+                    _ => None,
+                };
+                drop(store);
+                if let Some(old_pin) = maybe_wiped_pin {
+                    clear_legacy_observers_for_session(&state, body.session_id, Some(&old_pin))
+                        .await;
+                    emit_pairing_session_event(&state, "resolved", body.session_id);
+                }
+                let (st, j) = pairing_error(&e);
+                return Err(if st == StatusCode::TOO_MANY_REQUESTS {
+                    let mut h = HeaderMap::new();
+                    h.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+                    (st, h, j).into_response()
+                } else {
+                    (st, j).into_response()
+                });
+            }
+        }
+    };
+
+    // Wipe legacy PIN observers immediately now that the session is consumed.
+    clear_legacy_observers_for_session(&state, body.session_id, wiped_pin.as_deref()).await;
 
     let device_token = generate_device_token();
     let refresh_token = generate_device_token();
@@ -239,9 +848,22 @@ pub async fn link_pair_confirm(
         revoked: false,
     };
 
-    michi_db::create_link_device(&state.db, &core_device)
-        .await
-        .map_err(|e| v1_internal_error(&e.to_string()))?;
+    // Persist to durable SQLite FIRST; if persistence fails, emit ZERO tokens into `token_store`
+    // and mark session `Failed` so no orphan tokens or partially authorized devices exist (S731-02).
+    if let Err(e) = michi_db::create_link_device(&state.db, &core_device).await {
+        tracing::error!(
+            session_id = %body.session_id,
+            error = %e,
+            "Failed to persist confirmed pairing device to SQLite; emitting zero tokens"
+        );
+        state
+            .pairing_session_store
+            .write()
+            .await
+            .finalize_confirm(&body.session_id, false);
+        emit_pairing_session_event(&state, "failed", body.session_id);
+        return Err(v1_internal_error(&e.to_string()).into_response());
+    }
 
     state
         .token_store
@@ -252,12 +874,12 @@ pub async fn link_pair_confirm(
         .store(&refresh_token, TokenType::Refresh, device_id)
         .await;
 
-    // Clear session display observer on successful confirm
     state
-        .pairing_sessions_display
+        .pairing_session_store
         .write()
         .await
-        .remove(&body.session_id.to_string());
+        .finalize_confirm(&body.session_id, true);
+    emit_pairing_session_event(&state, "confirmed", body.session_id);
 
     Ok(Json(PairConfirmResponse {
         token: device_token,
@@ -266,6 +888,134 @@ pub async fn link_pair_confirm(
         device_id: device_id.to_string(),
         server_id: state.server_id().to_string(),
     }))
+}
+
+/// GET /api/v1/pair/sessions (R1.7.3 — Admin HTTPS-only PIN management)
+///
+/// Displays pending `SERVER_CODE` pairing sessions and their 6-digit PINs strictly
+/// over an authenticated administrator HTTPS channel (never cleartext HTTP, never public,
+/// never cached). Resolved/expired sessions have their PIN wiped (`null`).
+pub async fn list_pairing_sessions_handler(
+    State(state): State<AppState>,
+    transport: crate::routes::v1::aircat::AirCatTransportInfo,
+    headers: HeaderMap,
+) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
+    crate::routes::v1::aircat::enforce_admin_https_transport(&state, &transport).await?;
+    let _admin =
+        crate::routes::v1::aircat::resolve_webui_or_bearer_caller(&state, &headers, true).await?;
+
+    cleanup_expired_pairing_state(&state).await;
+    let now = chrono::Utc::now();
+    let (records, active_count) = {
+        let mut store = state.pairing_session_store.write().await;
+        let snapshot = store.list_snapshot(now);
+        let active = store.active_pending_count();
+        (snapshot, active)
+    };
+
+    let sessions: Vec<serde_json::Value> = records
+        .into_iter()
+        .map(|rec| {
+            let expires_in_seconds = if rec.status == PairingSessionDisplayStatus::Pending {
+                (rec.expires_at - now).num_seconds().max(0)
+            } else {
+                0
+            };
+            let pin_value = if rec.status == PairingSessionDisplayStatus::Pending
+                && expires_in_seconds > 0
+                && !rec.pin.is_empty()
+            {
+                serde_json::Value::String(rec.pin)
+            } else {
+                serde_json::Value::Null
+            };
+            serde_json::json!({
+                "session_id": rec.session_id,
+                "device_name": rec.device_name,
+                "device_type": rec.device_type,
+                "roles": rec.roles,
+                "client_michi_id": rec.client_michi_id,
+                "source_ip": rec.source_ip,
+                "pin": pin_value,
+                "status": rec.status,
+                "attempts_remaining": rec.attempts_remaining,
+                "created_at": rec.created_at.to_rfc3339(),
+                "expires_at": rec.expires_at.to_rfc3339(),
+                "expires_in_seconds": expires_in_seconds,
+                "resolved_at": rec.resolved_at.map(|t| t.to_rfc3339()),
+            })
+        })
+        .collect();
+
+    Ok((
+        no_store_admin_headers(),
+        Json(serde_json::json!({
+            "strategy": "SERVER_CODE",
+            "tls_required_for_pin_display": true,
+            "active_count": active_count,
+            "max_tracked_sessions": MAX_PAIRING_DISPLAY_ENTRIES,
+            "sessions": sessions,
+        })),
+    ))
+}
+
+/// POST /api/v1/pair/sessions/:session_id/cancel (R1.7.3.1 — Atomic irreversible Admin HTTPS-only)
+///
+/// Atomically cancels a pending `SERVER_CODE` pairing session under the coordinator lock:
+/// removes it from the active allowlist, wipes its PIN from RAM, AND immediately purges
+/// the underlying session from `PairingRegistry`. If a concurrent confirm already won the
+/// linearization point (`Confirming` or `Confirmed`), returns `409 PAIRING_ALREADY_CONSUMED`
+/// rather than falsely claiming cancellation (S731-01 / S731-02).
+pub async fn cancel_pairing_session_handler(
+    State(state): State<AppState>,
+    transport: crate::routes::v1::aircat::AirCatTransportInfo,
+    headers: HeaderMap,
+    Path(session_id): Path<Uuid>,
+) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
+    crate::routes::v1::aircat::enforce_admin_https_transport(&state, &transport).await?;
+    let _admin =
+        crate::routes::v1::aircat::resolve_webui_or_bearer_caller(&state, &headers, true).await?;
+
+    let cancel_result = {
+        let mut store = state.pairing_session_store.write().await;
+        let _ = state.pairing_registry.cleanup_expired();
+        let res = store.cancel_session(&session_id);
+        if let Ok((ref _wiped_pin, ref client_michi_id, ref pubkey, ref source_ip)) = res {
+            purge_session_from_registry(
+                &state.pairing_registry,
+                session_id,
+                client_michi_id,
+                pubkey.as_deref(),
+                source_ip,
+            );
+        }
+        res
+    };
+
+    match cancel_result {
+        Ok((wiped_pin, _, _, _)) => {
+            clear_legacy_observers_for_session(&state, session_id, Some(&wiped_pin)).await;
+            emit_pairing_session_event(&state, "cancelled", session_id);
+            Ok((
+                no_store_admin_headers(),
+                Json(serde_json::json!({
+                    "session_id": session_id,
+                    "status": "cancelled",
+                })),
+            ))
+        }
+        Err(PairingSessionDisplayStatus::Confirming)
+        | Err(PairingSessionDisplayStatus::Confirmed) => Err(v1_error_code(
+            StatusCode::CONFLICT,
+            michi_link::MichiLinkErrorCode::PairingAlreadyConsumed,
+            "pairing session was already confirmed",
+        )),
+        Err(_) => Err(v1_error_code(
+            StatusCode::NOT_FOUND,
+            michi_link::MichiLinkErrorCode::PairingNotFound,
+            "pending pairing session not found or already resolved",
+        )),
+    }
 }
 
 pub async fn link_token_refresh(
@@ -829,6 +1579,8 @@ pub async fn qr_generate_handler(
     Ok(Json(serde_json::json!({
         "qr_code": qr_code,
         "qr_protocol": "legacy_server_code_v1",
+        "grants_home_or_aircat": false,
+        "mobile_home_scanner_compatible": false,
         "expires_at": expires_at.to_rfc3339(),
         "server_url": server_url,
         "svg_url": format!("/api/v1/pair/qr/{}/svg", qr_code),
@@ -935,8 +1687,14 @@ pub async fn qr_svg_handler(
         )
     })?;
 
-    // Generate QR code
-    let code = qrcode::QrCode::new(payload_str.as_bytes()).map_err(|_| {
+    // Generate clean, high-contrast QR SVG (EcLevel::H) with quiet zone so real
+    // camera scanners / decoders decode the exact legacy JSON payload reliably.
+    let svg = crate::routes::v1::aircat::render_qr_svg_high_contrast(
+        &payload_str,
+        "Legacy Michi Server Code QR",
+        qrcode::EcLevel::H,
+    )
+    .map_err(|_| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "QR_ERROR",
@@ -944,116 +1702,26 @@ pub async fn qr_svg_handler(
         )
     })?;
 
-    // Build QR SVG with premium styling
-    let modules = code.to_colors();
-    let size = code.width();
-    let cell_size = 5.0;
-    let qr_dim = size as f64 * cell_size;
-    let padding = 40.0;
-    let canvas = qr_dim + padding * 2.0;
-    let corner_radius = 6.0;
-    let center = padding + qr_dim / 2.0;
-    let logo_size = qr_dim * 0.28;
-
-    let mut svg = String::with_capacity(16000);
-    svg.push_str(&format!(
-        r#"<?xml version="1.0" standalone="yes"?><svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="{c}" height="{c}" viewBox="0 0 {c} {c}">"#,
-        c = canvas as u32
-    ));
-
-    // Background with rounded rect
-    svg.push_str(&format!(
-        r##"<rect x="0" y="0" width="{c}" height="{c}" rx="24" fill="#0D1120"/>"##,
-        c = canvas as u32
-    ));
-
-    // White QR background with rounded rect
-    svg.push_str(&format!(
-        r##"<rect x="{p}" y="{p}" width="{d}" height="{d}" rx="{cr}" fill="#ffffff"/>"##,
-        p = padding,
-        d = qr_dim,
-        cr = 12.0
-    ));
-
-    // Draw QR modules as circles with gradient
-    svg.push_str(r#"<defs><linearGradient id="qrGrad" x1="0%" y1="0%" x2="100%" y2="100%">"#);
-    svg.push_str(r##"<stop offset="0%" stop-color="#8B5CF6"/>"##);
-    svg.push_str(r##"<stop offset="100%" stop-color="#6D4AFF"/>"##);
-    svg.push_str("</linearGradient></defs>");
-
-    let radius = (cell_size - 0.4) / 2.0;
-    for y in 0..size {
-        for x in 0..size {
-            if modules[y * size + x] == qrcode::types::Color::Dark {
-                let cx = padding + x as f64 * cell_size + cell_size / 2.0;
-                let cy = padding + y as f64 * cell_size + cell_size / 2.0;
-                svg.push_str(&format!(
-                    r##"<circle cx="{cx}" cy="{cy}" r="{radius}" fill="url(#qrGrad)"/>"##
-                ));
-            }
-        }
-    }
-
-    // Corners: Finder patterns with rounded squares and inner circles
-    let finder_positions = [(0, 0), (size - 7, 0), (0, size - 7)];
-    for &(fx, fy) in &finder_positions {
-        let fx = padding + fx as f64 * cell_size;
-        let fy = padding + fy as f64 * cell_size;
-        let f_size = 7.0 * cell_size;
-        // Outer
-        svg.push_str(&format!(
-            r##"<rect x="{fx}" y="{fy}" width="{f_size}" height="{f_size}" rx="{corner_radius}" fill="url(#qrGrad)"/>"##
-        ));
-        // Inner
-        svg.push_str(&format!(
-            r##"<rect x="{x}" y="{y}" width="{s}" height="{s}" rx="{cr}" fill="#ffffff"/>"##,
-            x = fx + cell_size,
-            y = fy + cell_size,
-            s = 5.0 * cell_size,
-            cr = corner_radius - 1.0
-        ));
-        // Core
-        svg.push_str(&format!(
-            r##"<rect x="{x}" y="{y}" width="{s}" height="{s}" rx="3" fill="url(#qrGrad)"/>"##,
-            x = fx + 2.0 * cell_size,
-            y = fy + 2.0 * cell_size,
-            s = 3.0 * cell_size
-        ));
-    }
-
-    // Logo circle background (white circle with subtle border)
-    let white = "#ffffff";
-    let dark = "#0D1120";
-    svg.push_str(&format!(
-        r##"<circle cx="{cx}" cy="{cy}" r="{r}" fill="{w}" stroke="url(#qrGrad)" stroke-width="3"/>"##,
-        cx = center, cy = center, r = logo_size / 2.0 + 6.0, w = white
-    ));
-
-    // Logo: Michi cat silhouette
-    let logo_scale = logo_size / 100.0;
-    svg.push_str(&format!(
-        r##"<g transform="translate({cx}, {cy}) scale({s})">
-        <polygon points="-30,-35 -15,-55 0,-35" fill="url(#qrGrad)"/>
-        <polygon points="30,-35 15,-55 0,-35" fill="url(#qrGrad)"/>
-        <circle cx="0" cy="-10" r="25" fill="url(#qrGrad)"/>
-        <ellipse cx="-10" cy="-14" rx="5" ry="6" fill="{w}"/>
-        <ellipse cx="10" cy="-14" rx="5" ry="6" fill="{w}"/>
-        <ellipse cx="-10" cy="-14" rx="2.5" ry="4" fill="{d}"/>
-        <ellipse cx="10" cy="-14" rx="2.5" ry="4" fill="{d}"/>
-        <polygon points="0,-7 -3,-3 3,-3" fill="{w}" opacity="0.8"/>
-        <path d="M-6,-1 Q0,3 6,-1" fill="none" stroke="{w}" stroke-width="1.2" opacity="0.7"/>
-        <path d="M-20,5 Q-25,30 -15,45 L15,45 Q25,30 20,5" fill="url(#qrGrad)"/>
-        <path d="M-18,30 Q-40,20 -35,0 Q-32,-6 -28,-2" fill="none" stroke="url(#qrGrad)" stroke-width="5" stroke-linecap="round"/>
-      </g>"##,
-        cx = 0, cy = 0, s = logo_scale, w = white, d = dark
-    ));
-
-    svg.push_str("</svg>");
-
-    Ok(([(header::CONTENT_TYPE, "image/svg+xml")], svg).into_response())
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        svg,
+    )
+        .into_response())
 }
 
-#[derive(Deserialize)]
+/// Legacy QR claim request body (`POST /api/v1/pair/qr/:qr_code/claim`).
+///
+/// R1.7.3.2 Fase F contract note: Mobile's `QrClaimRequest` sends `client_device_id`,
+/// whereas the server's `device_id` MUST remain strictly server-authoritative (`Uuid::new_v4()`).
+/// Omitting `#[serde(deny_unknown_fields)]` intentionally ignores unknown client-supplied
+/// identity fields (including `client_device_id`) without allowing clients to dictate
+/// authoritative `device_id`, preserving full compatibility with Mobile LOTE 07.3.1+ while
+/// ML-007 coordinates optional `device_name`/`device_type` alignment in Michi Link.
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct QrClaimBody {
     pub device_name: Option<String>,
     pub device_type: Option<String>,
@@ -1066,7 +1734,9 @@ pub async fn qr_claim_handler(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let qr_str = qr_code.to_string();
 
-    let mut tx = state.db.begin().await.map_err(|e| {
+    // Use BEGIN IMMEDIATE so SQLite honors busy_timeout cleanly instead of failing
+    // with SQLITE_BUSY when upgrading a DEFERRED read transaction to a write lock.
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DB_ERROR",

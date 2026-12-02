@@ -44,6 +44,9 @@ const AIRCAT_CHUNK_BYTES: usize = 64 * 1024;
 const DB_REVOCATION_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_PENDING_HOME_ENROLLMENTS: i64 = 128;
 const ENROLLMENT_CLAIM_TTL_MS: i64 = 600_000;
+/// Maximum number of active (unexpired) Home enrollment QR nonces tracked in RAM for
+/// `POST /api/v1/aircat/enrollment-qr/svg` provenance validation (S731-07).
+pub const MAX_ISSUED_ENROLLMENT_QR_NONCES: usize = 128;
 static AIRCAT_HASH_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +66,13 @@ impl FromRequestParts<AppState> for AirCatTransportInfo {
             HomeTlsTransportPolicy::evaluate(state, &parts.headers, &parts.extensions).await;
         Ok(Self { verdict })
     }
+}
+
+pub(crate) async fn enforce_admin_https_transport(
+    state: &AppState,
+    transport: &AirCatTransportInfo,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    enforce_aircat_tls_transport(state, transport).await
 }
 
 async fn enforce_aircat_tls_transport(
@@ -218,12 +228,22 @@ pub enum HomeMemberAuthorizationState {
 }
 
 /// Checks whether a given device/member is active or revoked in this Home, failing
-/// closed (`Indeterminate`) if the durable SQLite revocation store cannot be read.
+/// closed (`Indeterminate`) if the in-memory security lock is poisoned or the durable
+/// SQLite revocation store cannot be read.
 pub async fn check_home_member_authorization(
     state: &AppState,
     home_id: &str,
     device_michi_id: &str,
 ) -> HomeMemberAuthorizationState {
+    if state.aircat_security.is_lock_poisoned() {
+        tracing::error!(
+            home_id = %home_id,
+            device_michi_id = %device_michi_id,
+            "AirCat security mutex is poisoned; refusing authorization fail-closed (Indeterminate)"
+        );
+        return HomeMemberAuthorizationState::Indeterminate;
+    }
+
     if state
         .aircat_security
         .is_member_revoked_in_memory(device_michi_id)
@@ -447,7 +467,10 @@ async fn resolve_caller_with_token(
         } else {
             format!("user:{user_id}")
         }
-    } else if let Some(device_uuid) = device_uuid_opt {
+    } else if device_uuid_opt.is_some() {
+        // S731-04 / S731-T15 / S731-T16: Legacy `SERVER_CODE` / legacy QR `TokenType::Device`
+        // credentials MUST NEVER grant access to AirCat or Home endpoints without completing
+        // cryptographic Michi Home enrollment.
         if require_admin_user {
             return Err(aircat_error(
                 StatusCode::UNAUTHORIZED,
@@ -455,47 +478,11 @@ async fn resolve_caller_with_token(
                 "administrator session required",
             ));
         }
-        let dev = michi_db::get_link_device(&state.db, &device_uuid)
-            .await
-            .map_err(|e| {
-                tracing::warn!("aircat auth device lookup failed: {e}");
-                aircat_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DB_ERROR",
-                    "database error resolving authenticated device",
-                )
-            })?
-            .ok_or_else(|| {
-                aircat_error(
-                    StatusCode::FORBIDDEN,
-                    "UNTRUSTED_MEMBER",
-                    "authenticated device token has no registered link device",
-                )
-            })?;
-        if dev.revoked {
-            return Err(aircat_error(
-                StatusCode::FORBIDDEN,
-                "DEVICE_REVOKED",
-                "device is revoked",
-            ));
-        }
-        if let Some(claimed) = claimed_destination {
-            if dev.device_id.to_string() == claimed
-                || (!dev.alias.is_empty() && dev.alias == claimed)
-            {
-                claimed.to_string()
-            } else {
-                return Err(aircat_error(
-                    StatusCode::FORBIDDEN,
-                    "WRONG_AUDIENCE",
-                    "destinationMichiId does not match authenticated device identity",
-                ));
-            }
-        } else if !dev.alias.is_empty() {
-            dev.alias
-        } else {
-            dev.device_id.to_string()
-        }
+        return Err(aircat_error(
+            StatusCode::FORBIDDEN,
+            "HOME_SESSION_REQUIRED",
+            "legacy SERVER_CODE or legacy QR device tokens cannot access AirCat or Home endpoints; complete Michi Home enrollment",
+        ));
     } else {
         return Err(aircat_error(
             StatusCode::UNAUTHORIZED,
@@ -608,7 +595,7 @@ pub async fn resolve_authenticated_caller(
 }
 
 /// Resolves WebUI (`michi_web_session` cookie) or Bearer callers for WebUI/admin AirCat panels.
-async fn resolve_webui_or_bearer_caller(
+pub(crate) async fn resolve_webui_or_bearer_caller(
     state: &AppState,
     headers: &HeaderMap,
     require_admin_user: bool,
@@ -1424,6 +1411,25 @@ pub async fn aircat_enrollment_qr_handler(
     use rand::RngCore;
     rand::rngs::OsRng.fill_bytes(&mut random_nonce);
     let nonce_base64_url = URL_SAFE_NO_PAD.encode(random_nonce);
+    let expires_at_millis = now_ms + 600_000;
+
+    // Record server-issued nonce provenance in bounded RAM store so `/enrollment-qr/svg`
+    // only renders payloads genuinely issued by THIS server within their validity window (S731-07).
+    {
+        let mut issued = state
+            .issued_enrollment_qr_nonces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        issued.retain(|_, exp| *exp > now_ms);
+        if issued.len() >= MAX_ISSUED_ENROLLMENT_QR_NONCES {
+            return Err(aircat_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                "Too many active Home enrollment QR payloads; wait for previous QR codes to expire",
+            ));
+        }
+        issued.insert(nonce_base64_url.clone(), expires_at_millis);
+    }
 
     Ok((
         aircat_json_headers(),
@@ -1437,9 +1443,163 @@ pub async fn aircat_enrollment_qr_handler(
             tls_spki_sha256: tls_info.tls_spki_sha256,
             nonce_base64_url,
             issued_at_millis: now_ms,
-            expires_at_millis: now_ms + 600_000,
+            expires_at_millis,
         }),
     ))
+}
+
+/// Renders a standards-compliant, high-contrast black-on-white QR code SVG locally
+/// using the workspace `qrcode` crate (zero third-party services or CDNs, 4-module
+/// quiet zone, crisp `<rect>` modules for maximum camera scannability on Android).
+pub fn render_qr_svg_high_contrast(
+    payload: &str,
+    title: &str,
+    ec_level: qrcode::EcLevel,
+) -> Result<String, &'static str> {
+    let code = qrcode::QrCode::with_error_correction_level(payload.as_bytes(), ec_level)
+        .map_err(|_| "QR code generation failed")?;
+    let modules = code.to_colors();
+    let size = code.width();
+    let quiet = 4usize;
+    let total_units = size + quiet * 2;
+    let pixel_size = 440u32;
+
+    let escaped_title = title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+
+    let mut svg = String::with_capacity(size * size * 16 + 512);
+    svg.push_str(&format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" role="img" width="{pixel_size}" height="{pixel_size}" viewBox="0 0 {total_units} {total_units}" shape-rendering="crispEdges"><title>{escaped_title}</title><rect width="{total_units}" height="{total_units}" fill="#ffffff"/>"##,
+    ));
+    svg.push_str(r##"<path fill="#000000" d=""##);
+    for y in 0..size {
+        for x in 0..size {
+            if modules[y * size + x] == qrcode::types::Color::Dark {
+                let gx = x + quiet;
+                let gy = y + quiet;
+                use std::fmt::Write;
+                let _ = write!(svg, "M{gx},{gy}h1v1h-1z");
+            }
+        }
+    }
+    svg.push_str(r#""/></svg>"#);
+    Ok(svg)
+}
+
+/// POST /api/v1/aircat/enrollment-qr/svg (R1.7.3)
+///
+/// Renders a locally generated, high-contrast SVG QR code for a canonical
+/// `AirCatTrustedEnrollmentQr` (`michi.aircat.home.enrollment.v1`) payload obtained from
+/// `GET /api/v1/aircat/enrollment-qr`.
+///
+/// Fails closed unless:
+/// - Transport is verified HTTPS (503 if TLS not configured, 403 over cleartext HTTP)
+/// - Caller is an authenticated administrator
+/// - Every identity, authority, URL, SPKI pin, nonce, and validity field matches THIS
+///   server's live Home/TLS configuration (cannot be abused as an arbitrary QR oracle).
+pub async fn aircat_enrollment_qr_svg_handler(
+    State(state): State<AppState>,
+    transport: AirCatTransportInfo,
+    headers: HeaderMap,
+    Json(qr): Json<AirCatTrustedEnrollmentQr>,
+) -> Result<axum::response::Response, (StatusCode, Json<serde_json::Value>)> {
+    enforce_aircat_tls_transport(&state, &transport).await?;
+    let _authenticated_admin = resolve_webui_or_bearer_caller(&state, &headers, true).await?;
+
+    if !state.is_aircat_tls_ready().await {
+        return Err(aircat_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "TLS_NOT_CONFIGURED",
+            "HTTPS/TLS listener with SPKI pinning is not active for AirCat enrollment",
+        ));
+    }
+
+    let tls_info = state.aircat_tls.read().await.clone().ok_or_else(|| {
+        aircat_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "TLS_NOT_CONFIGURED",
+            "HTTPS/TLS certificate and SPKI pin are not configured for AirCat enrollment",
+        )
+    })?;
+
+    let expected_home_id = state.home_root_authority.home_id();
+    let expected_root_pk = state.home_root_authority.public_key_base64url();
+    let expected_source_id = state.identity.michi_id().to_base64url();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let nonce_ok = decode_base64url_strict(&qr.nonce_base64_url)
+        .map(|b| (16..=64).contains(&b.len()) && URL_SAFE_NO_PAD.encode(&b) == qr.nonce_base64_url)
+        .unwrap_or(false);
+    let nonce_provenance_ok = {
+        let mut issued = state
+            .issued_enrollment_qr_nonces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        issued.retain(|_, exp| *exp > now_ms);
+        issued
+            .get(&qr.nonce_base64_url)
+            .map(|recorded_exp| *recorded_exp == qr.expires_at_millis && now_ms < *recorded_exp)
+            .unwrap_or(false)
+    };
+    let window_ok = qr.issued_at_millis > 0
+        && qr.expires_at_millis > qr.issued_at_millis
+        && (qr.expires_at_millis - qr.issued_at_millis) <= 600_000
+        && qr.issued_at_millis <= now_ms + 60_000
+        && now_ms < qr.expires_at_millis;
+
+    if qr.qr_type != "michi.aircat.home.enrollment.v1"
+        || qr.home_id != expected_home_id
+        || qr.authority_michi_id != expected_home_id
+        || qr.authority_public_key_base64_url != expected_root_pk
+        || qr.source_michi_id != expected_source_id
+        || qr.pinned_base_url != tls_info.pinned_base_url
+        || qr.tls_spki_sha256 != tls_info.tls_spki_sha256
+        || !nonce_ok
+        || !nonce_provenance_ok
+        || !window_ok
+    {
+        return Err(aircat_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_ENROLLMENT_QR_PAYLOAD",
+            "Enrollment QR payload does not match this server's active Home authority, TLS pin, server-issued nonce, or validity window",
+        ));
+    }
+
+    let canonical_json = serde_json::to_string(&qr).map_err(|_| {
+        aircat_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "QR_SERIALIZATION_ERROR",
+            "failed to serialize enrollment QR payload",
+        )
+    })?;
+
+    let svg = render_qr_svg_high_contrast(
+        &canonical_json,
+        "Michi Home Administrative Enrollment QR",
+        qrcode::EcLevel::L,
+    )
+    .map_err(|msg| aircat_error(StatusCode::INTERNAL_SERVER_ERROR, "QR_RENDER_ERROR", msg))?;
+
+    let mut resp_headers = aircat_json_headers();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+    );
+    resp_headers.insert(header::PRAGMA, header::HeaderValue::from_static("no-cache"));
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    resp_headers.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        header::HeaderValue::from_static("same-origin"),
+    );
+
+    use axum::response::IntoResponse;
+    Ok((resp_headers, svg).into_response())
 }
 
 /// POST /api/v1/auth/challenge
@@ -1522,10 +1682,70 @@ pub async fn home_auth_challenge_handler(
     }))
 }
 
+/// Validates durable SQLite `home_members` state for `client_michi_id`:
+/// - Fails closed (`503 MEMBERSHIP_STORE_UNAVAILABLE`) on SQLite error.
+/// - Fails closed (`503 MEMBERSHIP_STORE_CORRUPT`) if persisted serial is negative.
+/// - Rejects persisted revocation (`403 MEMBER_REVOKED`) and caches revocation in RAM.
+/// - Rejects rolled-back membership serials (`403 MEMBERSHIP_STALE`) using safe `u64::try_from`
+///   conversion (zero `u64 as i64` wraparound).
+/// - Permits validly Home-Root-signed memberships when no `home_members` row exists (`None`),
+///   matching the canonical Michi Home cryptographic trust model.
+async fn validate_persisted_member_anti_rollback(
+    state: &AppState,
+    home_id: &str,
+    client_michi_id: &str,
+    membership_serial: u64,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let persisted_member = michi_db::get_home_member_by_id(&state.db, home_id, client_michi_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("home_auth_session failed to query home_members: {e}");
+            aircat_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MEMBERSHIP_STORE_UNAVAILABLE",
+                "unable to verify durable Home membership state; refusing session fail-closed",
+            )
+        })?;
+    if let Some(member_rec) = persisted_member {
+        if member_rec.revoked {
+            state.aircat_security.revoke_member(client_michi_id);
+            return Err(aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "member identity is revoked in durable Home membership store",
+            ));
+        }
+        let persisted_serial = u64::try_from(member_rec.serial).map_err(|_| {
+            tracing::error!(
+                home_id = %home_id,
+                device_michi_id = %client_michi_id,
+                raw_serial = member_rec.serial,
+                "corrupt negative serial in home_members; refusing session fail-closed"
+            );
+            aircat_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MEMBERSHIP_STORE_CORRUPT",
+                "persisted Home membership serial is invalid; refusing session fail-closed",
+            )
+        })?;
+        if membership_serial < persisted_serial {
+            return Err(aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBERSHIP_STALE",
+                "membership certificate serial is superseded by a newer enrollment",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// POST /api/v1/auth/session
 ///
 /// Verifies Home membership certificate + Ed25519 challenge signature and establishes a
 /// bound HOME_MEMBERSHIP bearer session exclusively in the dedicated Home session store.
+/// Closes TOCTOU windows against concurrent revocation or re-enrollment by capturing
+/// the per-member authorization generation before SQLite reads, revalidating SQLite state
+/// immediately prior to publication, and committing via atomic CAS generation/serial check.
 pub async fn home_auth_session_handler(
     State(state): State<AppState>,
     Json(body): Json<michi_identity::types::DeviceAuthSessionRequest>,
@@ -1544,6 +1764,11 @@ pub async fn home_auth_session_handler(
             "client_michi_id does not match membership.device_michi_id",
         ));
     }
+
+    // Capture authorization generation BEFORE any SQLite reads or crypto work.
+    let observed_generation = state
+        .aircat_security
+        .member_auth_generation(&body.client_michi_id);
 
     ensure_member_authorized(
         check_home_member_authorization(&state, &home_id, &body.client_michi_id).await,
@@ -1599,6 +1824,14 @@ pub async fn home_auth_session_handler(
             }
         })?;
 
+    validate_persisted_member_anti_rollback(
+        &state,
+        &home_id,
+        &body.client_michi_id,
+        body.membership.serial,
+    )
+    .await?;
+
     let server_michi_id = state.identity.michi_id().to_base64url();
     let challenge_id_str = body.challenge_id.to_string();
     let sig_ok = michi_identity::home::verify_device_auth_challenge(
@@ -1620,20 +1853,93 @@ pub async fn home_auth_session_handler(
         ));
     }
 
+    // Pre-publish revalidation (R1.7.3.2 Fase C): re-verify durable revocation and membership
+    // serial immediately prior to atomic session publication so a revocation or re-enrollment
+    // committed during Ed25519 verification can never be bypassed.
+    ensure_member_authorized(
+        check_home_member_authorization(&state, &home_id, &body.client_michi_id).await,
+    )?;
+    validate_persisted_member_anti_rollback(
+        &state,
+        &home_id,
+        &body.client_michi_id,
+        body.membership.serial,
+    )
+    .await?;
+
     let mut token_bytes = [0u8; 32];
     use rand::RngCore;
     rand::rngs::OsRng.fill_bytes(&mut token_bytes);
     let session_token = format!("michi_home_{}", URL_SAFE_NO_PAD.encode(token_bytes));
 
     let ttl_secs: u64 = 3600;
-    // R1.1-M5: Single Home session authority — store ONLY in aircat_security.home_sessions,
-    // never duplicate michi_home_* tokens into the legacy SERVER_CODE TokenStore.
-    state.aircat_security.record_home_session(
-        session_token.clone(),
-        body.client_michi_id.clone(),
-        now_ms,
-        (ttl_secs as i64) * 1000,
-    );
+    let publish_now_ms = chrono::Utc::now().timestamp_millis();
+    // R1.1-M5 + R1.7.3.2 Fase C: Atomic generation + serial + revocation checked publication
+    // exclusively in the dedicated Home session store (zero locks held across async I/O).
+    state
+        .aircat_security
+        .try_record_home_session_checked(
+            session_token.clone(),
+            body.client_michi_id.clone(),
+            body.membership.serial,
+            observed_generation,
+            publish_now_ms,
+            (ttl_secs as i64) * 1000,
+        )
+        .map_err(|err| match err {
+            crate::aircat_producer_security::HomeSessionPublishError::Revoked => aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "member was revoked during authentication",
+            ),
+            crate::aircat_producer_security::HomeSessionPublishError::StaleSerial => aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBERSHIP_STALE",
+                "membership certificate serial was superseded during authentication",
+            ),
+            crate::aircat_producer_security::HomeSessionPublishError::StaleGeneration => {
+                if state.aircat_security.is_lock_poisoned() {
+                    aircat_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "SESSION_STORE_UNAVAILABLE",
+                        "Home session store unavailable; refusing session fail-closed",
+                    )
+                } else if state
+                    .aircat_security
+                    .is_member_revoked_in_memory(&body.client_michi_id)
+                {
+                    aircat_error(
+                        StatusCode::FORBIDDEN,
+                        "MEMBER_REVOKED",
+                        "member was revoked during authentication",
+                    )
+                } else if body.membership.serial
+                    < state
+                        .aircat_security
+                        .member_min_serial(&body.client_michi_id)
+                {
+                    aircat_error(
+                        StatusCode::FORBIDDEN,
+                        "MEMBERSHIP_STALE",
+                        "membership certificate serial was superseded during authentication",
+                    )
+                } else {
+                    // Transient generation bump (e.g. session reset/expiration) while the client's
+                    // membership certificate serial is STILL valid and unrevoked: return retryable
+                    // 503 SESSION_STORE_UNAVAILABLE so Mobile backs off instead of deleting valid trust.
+                    aircat_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "SESSION_STORE_UNAVAILABLE",
+                        "member authorization state changed transiently during authentication; retry with existing membership",
+                    )
+                }
+            }
+            crate::aircat_producer_security::HomeSessionPublishError::LockPoisoned => aircat_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SESSION_STORE_UNAVAILABLE",
+                "Home session store unavailable; refusing session fail-closed",
+            ),
+        })?;
     let _ = michi_db::touch_home_member_last_seen(
         &state.db,
         &home_id,
@@ -1893,6 +2199,17 @@ pub async fn home_enrollment_request_handler(
         }
     })?;
 
+    // Notify connected WebUI admins via safe metadata-only event (zero secrets/claim tokens).
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "home_enrollments_updated",
+            "event": "home_enrollment",
+            "action": "requested",
+            "request_id": request_id,
+        })
+        .to_string(),
+    );
+
     Ok((
         StatusCode::ACCEPTED,
         Json(michi_identity::HomeEnrollmentRequestResponse {
@@ -1950,6 +2267,78 @@ pub async fn home_enrollment_pending_handler(
     })))
 }
 
+/// Synchronous RAII guard that guarantees immediate in-RAM Home session invalidation
+/// AND durable SQLite-backed serial-floor reconciliation even if the enclosing Axum task
+/// is cancelled right as SQLite commits an enrollment/re-enrollment transaction
+/// (R1.7.3.2 Fase C / Stability Lock Fase D3).
+struct MemberSessionInvalidationGuard {
+    security: std::sync::Arc<crate::aircat_producer_security::AirCatProducerSecurityState>,
+    db: sqlx::SqlitePool,
+    home_id: String,
+    armed_member: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl MemberSessionInvalidationGuard {
+    fn new(
+        security: std::sync::Arc<crate::aircat_producer_security::AirCatProducerSecurityState>,
+        db: sqlx::SqlitePool,
+        home_id: String,
+        member_id: Option<String>,
+    ) -> Self {
+        Self {
+            security,
+            db,
+            home_id,
+            armed_member: std::sync::Arc::new(std::sync::Mutex::new(member_id)),
+        }
+    }
+
+    fn arm_handle(&self) -> std::sync::Arc<std::sync::Mutex<Option<String>>> {
+        self.armed_member.clone()
+    }
+
+    fn arm(&self, member_id: String) {
+        if let Ok(mut guard) = self.armed_member.lock() {
+            *guard = Some(member_id);
+        }
+    }
+
+    fn disarm(&self) {
+        if let Ok(mut guard) = self.armed_member.lock() {
+            *guard = None;
+        }
+    }
+}
+
+impl Drop for MemberSessionInvalidationGuard {
+    fn drop(&mut self) {
+        let member_id = match self.armed_member.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(_) => None,
+        };
+        if let Some(member_id) = member_id {
+            // Synchronously purge live RAM sessions and bump auth generation (zero locks across .await).
+            self.security.expire_home_sessions_for_member(&member_id);
+            // Reconcile the monotonic RAM serial floor from durable SQLite without falsely
+            // advancing the floor if SQLite rolled back the cancelled transaction.
+            let security = self.security.clone();
+            let db = self.db.clone();
+            let home_id = self.home_id.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Ok(Some(rec)) =
+                        michi_db::get_home_member_by_id(&db, &home_id, &member_id).await
+                    {
+                        if let Ok(serial) = u64::try_from(rec.serial) {
+                            security.advance_member_serial_and_expire(&member_id, serial);
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
 /// POST /api/v1/home/enrollment/:request_id/approve (admin only, HTTPS required)
 pub async fn home_enrollment_approve_handler(
     State(state): State<AppState>,
@@ -1966,6 +2355,19 @@ pub async fn home_enrollment_approve_handler(
     let issued_at = chrono::Utc::now().to_rfc3339();
     let override_roles = body.and_then(|Json(b)| b.roles);
 
+    let invalidation_guard = MemberSessionInvalidationGuard::new(
+        state.aircat_security.clone(),
+        state.db.clone(),
+        home_id.clone(),
+        None,
+    );
+    if let Ok(Some(pending_rec)) =
+        michi_db::get_home_enrollment_by_id_db(&state.db, &request_id.to_string()).await
+    {
+        invalidation_guard.arm(pending_rec.client_michi_id);
+    }
+    let guard_arm_handle = invalidation_guard.arm_handle();
+
     let (_updated, membership) = michi_db::approve_home_enrollment_atomic_db(
         &state.db,
         &home_id,
@@ -1974,6 +2376,11 @@ pub async fn home_enrollment_approve_handler(
         &issued_at,
         ENROLLMENT_CLAIM_TTL_MS,
         |row, serial| {
+            // Ensure the cancellation guard is armed with the exact member identity
+            // even if the pre-check query failed or raced before BEGIN IMMEDIATE.
+            if let Ok(mut g) = guard_arm_handle.lock() {
+                *g = Some(row.client_michi_id.clone());
+            }
             let requested: Vec<michi_identity::Role> =
                 serde_json::from_str(&row.requested_roles_json).unwrap_or_default();
             let raw_roles = override_roles
@@ -1999,39 +2406,57 @@ pub async fn home_enrollment_approve_handler(
         },
     )
     .await
-    .map_err(|e| match e {
-        michi_db::HomeEnrollmentDbError::NotFound => aircat_error(
-            StatusCode::NOT_FOUND,
-            "ENROLLMENT_NOT_FOUND",
-            "pending enrollment request not found",
-        ),
-        michi_db::HomeEnrollmentDbError::AlreadyResolved => aircat_error(
-            StatusCode::CONFLICT,
-            "ALREADY_RESOLVED",
-            "enrollment request was already approved or rejected",
-        ),
-        michi_db::HomeEnrollmentDbError::Expired => aircat_error(
-            StatusCode::GONE,
-            "ENROLLMENT_EXPIRED",
-            "enrollment request has expired",
-        ),
-        michi_db::HomeEnrollmentDbError::MemberRevoked => aircat_error(
-            StatusCode::FORBIDDEN,
-            "MEMBER_REVOKED",
-            "cannot approve enrollment for a revoked device identity",
-        ),
-        michi_db::HomeEnrollmentDbError::InvalidRoles(msg) => {
-            aircat_error(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_ROLES", &msg)
-        }
-        other => {
-            tracing::error!("atomic home enrollment approval failed: {other:?}");
-            aircat_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "ENROLLMENT_STORE_UNAVAILABLE",
-                "database error approving Home enrollment",
-            )
+    .map_err(|e| {
+        invalidation_guard.disarm();
+        match e {
+            michi_db::HomeEnrollmentDbError::NotFound => aircat_error(
+                StatusCode::NOT_FOUND,
+                "ENROLLMENT_NOT_FOUND",
+                "pending enrollment request not found",
+            ),
+            michi_db::HomeEnrollmentDbError::AlreadyResolved => aircat_error(
+                StatusCode::CONFLICT,
+                "ALREADY_RESOLVED",
+                "enrollment request was already approved or rejected",
+            ),
+            michi_db::HomeEnrollmentDbError::Expired => aircat_error(
+                StatusCode::GONE,
+                "ENROLLMENT_EXPIRED",
+                "enrollment request has expired",
+            ),
+            michi_db::HomeEnrollmentDbError::MemberRevoked => aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "cannot approve enrollment for a revoked device identity",
+            ),
+            michi_db::HomeEnrollmentDbError::InvalidRoles(msg) => {
+                aircat_error(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_ROLES", &msg)
+            }
+            other => {
+                tracing::error!("atomic home enrollment approval failed: {other:?}");
+                aircat_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "ENROLLMENT_STORE_UNAVAILABLE",
+                    "database error approving Home enrollment",
+                )
+            }
         }
     })?;
+
+    // Disarm fallback drop guard and perform full serial floor + generation advance + session purge.
+    invalidation_guard.disarm();
+    state
+        .aircat_security
+        .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "home_enrollments_updated",
+            "event": "home_enrollment",
+            "action": "approved",
+            "request_id": request_id,
+        })
+        .to_string(),
+    );
 
     Ok(Json(michi_identity::HomeEnrollmentApproveResponse {
         request_id,
@@ -2073,6 +2498,15 @@ pub async fn home_enrollment_reject_handler(
             )
         }
     })?;
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "home_enrollments_updated",
+            "event": "home_enrollment",
+            "action": "rejected",
+            "request_id": request_id,
+        })
+        .to_string(),
+    );
     Ok(Json(serde_json::json!({
         "request_id": request_id,
         "status": "rejected",
@@ -2248,6 +2682,12 @@ pub async fn home_members_direct_enroll_handler(
 
     let issued_at = chrono::Utc::now().to_rfc3339();
     let roles_json = serde_json::to_string(&validated_roles).unwrap_or_else(|_| "[]".to_string());
+    let invalidation_guard = MemberSessionInvalidationGuard::new(
+        state.aircat_security.clone(),
+        state.db.clone(),
+        home_id.clone(),
+        Some(body.client_michi_id.clone()),
+    );
     let membership = michi_db::direct_enroll_home_member_atomic_db(
         &state.db,
         &home_id,
@@ -2272,21 +2712,38 @@ pub async fn home_members_direct_enroll_handler(
         },
     )
     .await
-    .map_err(|e| match e {
-        michi_db::HomeEnrollmentDbError::MemberRevoked => aircat_error(
-            StatusCode::FORBIDDEN,
-            "MEMBER_REVOKED",
-            "cannot enroll a revoked device identity",
-        ),
-        other => {
-            tracing::error!("direct_enroll_home_member_atomic_db failed: {other:?}");
-            aircat_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "ENROLLMENT_STORE_UNAVAILABLE",
-                "database error persisting enrolled Home member",
-            )
+    .map_err(|e| {
+        invalidation_guard.disarm();
+        match e {
+            michi_db::HomeEnrollmentDbError::MemberRevoked => aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "cannot enroll a revoked device identity",
+            ),
+            other => {
+                tracing::error!("direct_enroll_home_member_atomic_db failed: {other:?}");
+                aircat_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "ENROLLMENT_STORE_UNAVAILABLE",
+                    "database error persisting enrolled Home member",
+                )
+            }
         }
     })?;
+
+    invalidation_guard.disarm();
+    state
+        .aircat_security
+        .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "home_enrollments_updated",
+            "event": "home_enrollment",
+            "action": "direct_enrolled",
+            "device_michi_id": membership.device_michi_id,
+        })
+        .to_string(),
+    );
 
     Ok(Json(michi_identity::HomeEnrollmentStatusResponse {
         request_id: Uuid::new_v4(),

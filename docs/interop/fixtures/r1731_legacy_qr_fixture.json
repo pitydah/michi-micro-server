@@ -1,0 +1,16 @@
+{
+  "api_response": {
+    "expires_at": "2026-11-30T01:36:28.641067571+00:00",
+    "grants_home_or_aircat": false,
+    "mobile_home_scanner_compatible": false,
+    "qr_code": "652bd3dd-231c-49a9-a928-a582967d55d8",
+    "qr_protocol": "legacy_server_code_v1",
+    "server_url": "https://127.0.0.1:42915",
+    "svg_url": "/api/v1/pair/qr/652bd3dd-231c-49a9-a928-a582967d55d8/svg"
+  },
+  "svg_qr_decoded_payload": {
+    "code": "652bd3dd-231c-49a9-a928-a582967d55d8",
+    "michi": "v1",
+    "url": "https://127.0.0.1:42915"
+  }
+}

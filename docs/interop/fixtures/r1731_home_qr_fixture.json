@@ -1,0 +1,12 @@
+{
+  "type": "michi.aircat.home.enrollment.v1",
+  "homeId": "sYNn4_McHLVpk3GYOmxFesvkfx3wJCbiY_2TMpww1do",
+  "authorityMichiId": "sYNn4_McHLVpk3GYOmxFesvkfx3wJCbiY_2TMpww1do",
+  "authorityPublicKeyBase64Url": "_zvOo4hJlOtkugEnXAJZzE6GP7nhYGFaTQaV3TmGE6o",
+  "sourceMichiId": "_kNYgAkBYajP1JHnVqpsw4lHwKzQdbJA3Dz6wea66U8",
+  "pinnedBaseUrl": "https://127.0.0.1:42915",
+  "tlsSpkiSha256": "sha256/0rEd1CmYP8ZoKiY2F3gqAS1BXI0hcy7WzKxQ1WYzPhU=",
+  "nonceBase64Url": "cqcVNJz1Sfo5ZhBZhfEQA-5mTwkF6zyW",
+  "issuedAtMillis": 1796002288553,
+  "expiresAtMillis": 1796002888553
+}

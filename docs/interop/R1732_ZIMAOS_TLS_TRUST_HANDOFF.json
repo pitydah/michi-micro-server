@@ -1,0 +1,96 @@
+{
+  "schema": "michi.r1732.zimaos_tls_trust_handoff.v2",
+  "generated_at_utc": "2026-12-02T11:24:00Z",
+  "verification_status": "VERIFIED_LIVE_READ_ONLY",
+  "physical_endpoint": "https://192.168.31.69:19443",
+  "expected_san": "IP Address:192.168.31.69",
+  "hostname_verification": "REQUIRED_STRICT_NO_CURL_K",
+  "physical_zimaos_ca": {
+    "trust_scope": "PHYSICAL_ZIMAOS_AUTHORITATIVE",
+    "authorized_public_cert_path_cachyos": "/home/cristian/MICHI-R172-TLS/ca.crt",
+    "authorized_public_cert_path_zimaos": "/DATA/AppData/michi-r172-artifacts/ca.crt",
+    "subject": "CN=Michi Lab Root CA",
+    "issuer": "CN=Michi Lab Root CA",
+    "serial_hex": "187965910C7D940A2969F986F39DC07E69CB74A1",
+    "not_before_utc": "2026-11-29T18:21:08Z",
+    "not_after_utc": "2027-11-29T18:21:08Z",
+    "basic_constraints": "CA:TRUE, pathlen:0 (critical)",
+    "key_usage": "Certificate Sign, CRL Sign (critical)",
+    "subject_key_identifier": "24:D8:87:F8:3D:89:B4:23:4D:E3:45:9D:4B:71:FD:51:42:C8:0B:7B",
+    "pem_sha256": "43f51795d079d28788a7e597acbfdfb5c29f118b14d041f83ce86daeec931438",
+    "der_sha256": "3d595303a8183e11d4f6e17f7c7086075bd99b2c226bce8ee0477cc16310d8a4",
+    "x509_fingerprint_sha256": "3D:59:53:03:A8:18:3E:11:D4:F6:E1:7F:7C:70:86:07:5B:D9:9B:2C:22:6B:CE:8E:E0:47:7C:C1:63:10:D8:A4",
+    "spki_sha256_pin": "sha256/9D/j2rF7GCRHK2+lCF+G4qEe++/BL1GoW5+0BLcr5SA=",
+    "overwritten_by_lab_harness": false
+  },
+  "physical_zimaos_server_leaf": {
+    "subject": "CN=192.168.31.69",
+    "issuer": "CN=Michi Lab Root CA",
+    "serial_hex": "38CE0532475FCB53F1F5A9C30A908E26F023D828",
+    "not_before_utc": "2026-11-29T18:21:08Z",
+    "not_after_utc": "2027-02-27T18:21:08Z",
+    "basic_constraints": "CA:FALSE (critical)",
+    "key_usage": "Digital Signature, Key Encipherment (critical)",
+    "extended_key_usage": "TLS Web Server Authentication",
+    "subject_alt_name": "IP Address:192.168.31.69",
+    "pem_sha256": "14d53b2dfe17c8c9ba5140281cdaa18aeb10bca6e2e53de6144fe7af0bef1cfd",
+    "der_sha256": "a3da9ec717af967516ef6c2a56b4ca44f11d0c7d2798b82a5e7e6aa564b8be76",
+    "spki_sha256_pin": "sha256/0PuN3hPVTvr+mG0DQPHYna+lhNJJLjoYSRKc0m0dnXs=",
+    "spki_sha256_hex": "d0fb8dde13d54efafe986d0340f1d89dafa584d2492e3a1849129cd26d1d9d7b",
+    "chain_verified_with_physical_ca": true,
+    "openssl_verify_return_code": "0 (ok)"
+  },
+  "live_zimaos_readonly_snapshot": {
+    "probed_at_utc": "2026-12-02T11:11:18Z",
+    "modified_by_sprint": false,
+    "currently_deployed_commit": "be9785cac5d1a464a9405d18d8516dc5f264e94a",
+    "note_version_distinction": "Successful TLS verification against live 192.168.31.69:19443 confirms R1.7.2 (be9785cac5) TLS trust chain only; it does NOT constitute physical R1.7.3.2 (d8b9aaafa6) certification.",
+    "deployment_platform": "zimaos",
+    "server_id": "73b64c64-34f9-4d4f-8998-92ddbca43a17",
+    "michi_id": "FmGWJIXvU8JDHAZSC7G4Nv8h6If_4EmcyLR5IWK_B8M",
+    "public_key": "vQ2WodhdkqbZ5eMUUrHDIuI7hpfKbSEojXGG0If04ZA",
+    "michi_home_id": "480pF7XZH_9vDXIYq3wWgIefqA5E2SaqCU48xJy5bwE",
+    "tls_ready": true,
+    "tls_port": 19443
+  },
+  "mobile_apk_856_ca_split_audit": {
+    "audited_readonly_at_utc": "2026-12-02T11:11:43Z",
+    "mobile_head_sha": "1d22f8f1e9fce6b483f3dfe4793b8309d17dfa90",
+    "apk_version_code": 856,
+    "zimaos_debug_apk": {
+      "name": "app-normal-debug-zimaos-ca.apk",
+      "sha256": "ccc54794ff1e7c27a95ff77b17deed21b4b02e8aa287d985a33fdf09cb3952de",
+      "embedded_entry": "res/raw/michi_lab_ca.pem",
+      "embedded_pem_sha256_prefix": "43f51795d079d287",
+      "matches_physical_zimaos_ca": true,
+      "manifest_signed_debug_flag": false,
+      "audit_note": "Embedded CA matches physical ZimaOS CA (43f51795...) and Mobile reports zimaos_emulator_tls=PASS. Note: Mobile manifest records signed_debug=false on both CA-injected APKs; OpenCode/operator should verify APK v2/v3 debug signature via apksigner before physical adb install."
+    },
+    "frozen_lab_debug_apk": {
+      "name": "app-normal-debug-frozen-labca.apk",
+      "sha256": "627feea688d4779fc0db413c2a38e5a28a45e258db1919fc5d4dcc0196a2b27c",
+      "embedded_entry": "res/raw/michi_lab_ca.pem",
+      "embedded_pem_sha256": "dd69b57ff520003e1c4fbf885029ba5385de1b8e49da9d7ec4692649ccce1257",
+      "validates_physical_zimaos": false
+    },
+    "standard_and_release_apks_clean_of_custom_ca": true
+  },
+  "historical_apk_851_discrepancy": {
+    "status": "SUPERSEDED_BY_APK_856_SPLIT",
+    "apk_851_embedded_pem_sha256": "3d2d904bb3cbd4a770273703e5af1531e344540c9eadcc411bcad6c6139c3694",
+    "apk_851_embedded_der_sha256": "4bfa2cca49d585afd28034800a7c6cb38f0041b9e9120bb575e54ab51ac1ba93"
+  },
+  "future_certificate_renewal_procedure": {
+    "executed_in_this_sprint": false,
+    "server_leaf_expires_utc": "2027-02-27T18:21:08Z",
+    "ca_root_expires_utc": "2027-11-29T18:21:08Z",
+    "spki_pinning_compatible_leaf_renewal": "Before 2027-02-27, to renew the ZimaOS leaf certificate WITHOUT breaking existing Mobile SPKI pins or Michi Home identity: (1) preserve /DATA/AppData/michi-r172-lab/config/home_root_authority.key and /config/michi.db untouched; (2) keep the existing EC P-256 server keypair (/DATA/AppData/michi-r172-lab/config/tls/server.key) to retain identical SPKI sha256/0PuN3hPVTvr+mG0DQPHYna+lhNJJLjoYSRKc0m0dnXs= when no key compromise occurred, generating a new CSR with SAN IP:192.168.31.69 and signing with the existing CA (CN=Michi Lab Root CA); (3) if rotating the server keypair (new SPKI), update fullchain.pem + server.key, restart the container, and re-pin clients via authenticated Home QR/administrative flow rather than silent TOFU.",
+    "ca_root_renewal_before_2027_11_29": "Before 2027-11-29, introduce the successor CA in a dual-anchor client transition window, reissue the leaf certificate under the new CA with SAN IP:192.168.31.69, validate with openssl s_client -verify_return_error and curl --cacert, then retire the expired CA."
+  },
+  "trust_policy_and_apk_guidance": {
+    "separate_zimaos_debug_apk_required": true,
+    "never_regenerate_zimaos_ca_or_identity": true,
+    "never_disable_hostname_or_cert_verification": true
+  },
+  "secrets_included": false
+}

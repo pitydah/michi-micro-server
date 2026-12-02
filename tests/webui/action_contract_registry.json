@@ -259,6 +259,30 @@
       "auth_condition": null,
       "frontend_handler": "loadAirCatStatus"
     },
+    "michilink.home_qr_generate": {
+      "test_id": "WEBUI-ACT-ML-005",
+      "test_file": "tests/e2e/test_webui_action_effects.py",
+      "test_function": "test_link_and_receivers_actions_contract",
+      "auth": "protected",
+      "auth_condition": null,
+      "frontend_handler": "generateHomeEnrollmentQr"
+    },
+    "michilink.home_pending_refresh": {
+      "test_id": "WEBUI-ACT-ML-006",
+      "test_file": "tests/e2e/test_webui_action_effects.py",
+      "test_function": "test_link_and_receivers_actions_contract",
+      "auth": "protected",
+      "auth_condition": null,
+      "frontend_handler": "refreshHomeEnrollmentRequests"
+    },
+    "michilink.pin_sessions_refresh": {
+      "test_id": "WEBUI-ACT-ML-007",
+      "test_file": "tests/e2e/test_webui_action_effects.py",
+      "test_function": "test_link_and_receivers_actions_contract",
+      "auth": "protected",
+      "auth_condition": null,
+      "frontend_handler": "loadPairingSessions"
+    },
     "receivers.discover": {
       "test_id": "WEBUI-ACT-RX-001",
       "test_file": "tests/e2e/test_webui_action_effects.py",
