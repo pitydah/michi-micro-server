@@ -1,0 +1,128 @@
+{
+  "schema": "michi.r1732.server_freeze_handoff.v1",
+  "status": "FROZEN_CANDIDATE",
+  "generated_at_utc": "2026-12-01T23:33:30Z",
+  "repository": "pitydah/michi-micro-server",
+  "branch": "fix/r173-pairing-recovery",
+  "pr_number": 27,
+  "pr_target_branch": "refactor/killcritic-interop-r1",
+  "pr_state": "DRAFT",
+  "server_functional_sha": "d8b9aaafa64b78b347ea49a86d1515c9db75d760",
+  "server_documentation_sha": "9c6281ccc4ec38a69f6142605e9daa1684287427",
+  "michi_link_sha": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
+  "contract_version": "v1+r1.7.2+ml006-locked",
+  "package_version": "1.0.0-rc.4",
+  "ci_run_id": 46766172279,
+  "ci_run_url": "https://github.com/pitydah/michi-micro-server/actions/runs/46766172279",
+  "ci_status": "23/23 PASS (3 publish skipped)",
+  "ci_passed_jobs": 23,
+  "ci_failed_jobs": 0,
+  "ci_skipped_jobs": [
+    "release-ghcr",
+    "ci-ghcr-public-release",
+    "release-github"
+  ],
+  "prior_failed_ci_run_id": 46703467209,
+  "prior_failed_ci_job_id": 142843084097,
+  "docker_image_tag": "michi-micro-server:r1.7.3.2-d8b9aaafa6",
+  "docker_architecture": "linux/amd64",
+  "docker_canonical": true,
+  "docker_dirty_reasons": [],
+  "docker_binary_reproducibility": "source_provenance_canonical_only",
+  "docker_image_id": "sha256:48568dbed57a1b3c60e3e70a3635078a092808c008b3cd0dac05a2dd139e48ac",
+  "oci_manifest_or_index_digest": "sha256:48568dbed57a1b3c60e3e70a3635078a092808c008b3cd0dac05a2dd139e48ac",
+  "oci_config_digest": "sha256:263cb279e108b66c60838c4011328900f82eb428877c5826edb3262c98161a75",
+  "published_repo_digest": null,
+  "published_to_ghcr": false,
+  "docker_size_bytes": 838849473,
+  "docker_built_at_utc": "2026-12-01T23:04:34Z",
+  "oci_tarball_path": "target/release-evidence/michi-micro-server-r1.7.3.2-d8b9aaafa6-amd64.tar",
+  "oci_tarball_size_bytes": 224925696,
+  "oci_tarball_sha256": "0e2cdc674e7f3bf28f70ef9363443fd4f8f7fe8ed44f75630cbe00c3f6d10754",
+  "oci_image_manifest_path": "target/release-evidence/r1732-image-manifest.json",
+  "sqlite_517_status": "RESOLVED_AND_VERIFIED",
+  "sqlite_517_details": {
+    "root_cause": "SQLx pool.begin() opened BEGIN DEFERRED read snapshots that upgraded to write under concurrent WAL writers (touch_home_member_last_seen), triggering SQLITE_BUSY_SNAPSHOT (517) bypassing busy_timeout=30s.",
+    "structural_fix": "Migrated persist_home_revocation_transaction, persist_or_issue_home_revocation_transaction, and all Home write transactions in michi-db to pool.begin_with(\"BEGIN IMMEDIATE\") with bounded classified retry (max_attempts=8, max_budget_ms=5000, backoff+jitter, zero RAM locks held), atomic 4-table revocation without schema migration, strict idempotency/monotonicity, RAII cancellation reconciliation (HomeRevocationCancelGuard and MemberSessionInvalidationGuard), and HTTP 503 REVOCATION_STORE_UNAVAILABLE with Retry-After: 1 on transient storage unavailability.",
+    "pre_fix_reproduction": "b1_deterministic_repro_sqlite_517_deferred_snapshot_upgrade reproduced exact code=517; pre-fix B2 failed 31/40 revocations with SQLite 517.",
+    "post_fix_db_tests": "7/7 PASS (crates/michi-db/tests/sqlite_517_revocation_concurrency_tests.rs)",
+    "post_fix_convergence_tests": "11/11 PASS across 3 parallel runs and 1 serial run (crates/michi-api/tests/interop_r1_7_3_2_convergence_tests.rs)"
+  },
+  "revocation_stress_status": "PASS (120/120 iterations per run; 480/480 across 4 runs; tiers=[2x40,4x40,8x40]; failures=0; exhausted=0; sqlite_retries=0; p50=10ms; p95=22ms; max=43ms)",
+  "workspace_regression_summary": {
+    "cargo_test_workspace": "697 passed, 0 failed, 24 ignored",
+    "cargo_fmt_check": "PASS",
+    "cargo_clippy_ci_rust_1_88": "PASS (0 warnings across workspace)",
+    "node_live_refresh_tests": "14/14 PASS",
+    "webui_action_and_i18n_contracts": "88/88 actions, 300 routes, 9/9 locales PASS",
+    "stream_contract_drift": "44/44 PASS",
+    "pytest_browser_and_zimaos_verifier": "7/7 PASS",
+    "receiver_e2e_suite": "24/24 PASS"
+  },
+  "lab_fixture_version": "r1.7.3.2-stability-lock-v1",
+  "control_output_available": true,
+  "aircat_lab_ready": true,
+  "sse_lab_ready": true,
+  "lab_procedures": {
+    "harness_script": "scripts/r1732_opencode_lab_harness.py",
+    "serve_command": "python3 scripts/r1732_opencode_lab_harness.py --mode serve --image michi-micro-server:r1.7.3.2-d8b9aaafa6",
+    "verify_command": "python3 scripts/r1732_opencode_lab_harness.py --mode verify --image michi-micro-server:r1.7.3.2-d8b9aaafa6",
+    "default_isolated_ports": {
+      "http": 19390,
+      "https": 19743,
+      "receiver_sim": 19680
+    },
+    "credentials_policy": "Ephemeral credentials, private lab CA, and sessions are generated per invocation at runtime; zero passwords, tokens, PINs, or private keys are persisted in this manifest or repository.",
+    "control_output_adapter": "scripts/receiver_sim.py paired via Ed25519 Michi Trust V2 through real michi-playback ReceiverAudioSink pipeline (zero NO_OUTPUT_SELECTED, zero engine bypasses).",
+    "aircat_fixtures": [
+      {
+        "format": "FLAC",
+        "size_bytes": 3402072,
+        "lossless_bit_exact": true,
+        "transcoding": false
+      },
+      {
+        "format": "MP3",
+        "size_bytes": 1002357,
+        "bit_exact": true,
+        "transcoding": false
+      }
+    ],
+    "verified_lab_flows": [
+      "control_play_seek_pause_resume_next_volume_queue_stop_sse",
+      "aircat_flac_mp3_sha256_abort_range_206_resume_replay_expired_422_revoke_toctou_409",
+      "sse_event_tcp_drop_reconnect_r15_09_rotation_live_revoke_docker_restart_resync",
+      "zimaos_upgrade_cb10dc36c6_to_d8b9aaafa6_and_container_only_rollback_preserving_revocations"
+    ]
+  },
+  "mobile_reference_readonly": {
+    "repository": "pitydah/michi-music-mobile",
+    "branch": "fix/lote07-pairing-recovery",
+    "pr_number": 33,
+    "head_sha": "9aefe0371ff5b23ad5d0f82ee0b869879f0321cb",
+    "functional_sha": "a3bced8a02d5fbf587665e6b89e10339e776ca69",
+    "ci_code_run_id": 46746783142,
+    "ci_docs_run_id": 46757233378,
+    "apk_filename": "app-normal-debug-labca.apk",
+    "apk_package": "org.michimusic.mobile.debug",
+    "apk_version_code": 843,
+    "apk_sha256": "5ff682d3b0160b3ee4aa35ac510f4532a0e9f6b2c04d28eb7d40188e757d41a1",
+    "apk_execution": "NOT_RUN",
+    "joint_certification_status": "PENDING_OPENCODE_AGAINST_FROZEN_CANDIDATE"
+  },
+  "rollback_policy": {
+    "default_mode": "container-only",
+    "default_mode_guarantees": "Preserves /config/michi.db including home_revocations, role downgrades, and monotonic membership serials.",
+    "full_with_config_scope": "Strictly restricted to confirmed SQLite corruption; operator must isolate LAN access until Home revocations, roles, and serials are re-audited and re-applied."
+  },
+  "physical_certification": "NOT_RUN",
+  "gate_score": {
+    "passed": 16,
+    "total": 16,
+    "percent": 100.0,
+    "physical_certification_excluded": true,
+    "physical_certification_percent": 0.0
+  },
+  "verdict": "CONDITIONAL_GO",
+  "verdict_notes": "GO for OpenCode joint Mobile certification against frozen candidate d8b9aaafa6 and subsequent operator ZimaOS physical certification; HOLD for PR #27 merge and GHCR publish until both joint Mobile certification and physical certification PASS."
+}
