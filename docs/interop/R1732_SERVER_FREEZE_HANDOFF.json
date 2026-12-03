@@ -1,178 +1,158 @@
 {
-  "schema": "michi.r1732.server_freeze_handoff.v2.1",
-  "status": "FROZEN_CANDIDATE",
-  "freeze_preserved": true,
-  "generated_at_utc": "2026-12-02T11:28:15Z",
+  "schema": "michi.r1732.server_freeze_handoff.v3.0",
+  "release_series": "r1.7.3.2",
+  "status": "MAIN_INTEGRATED_CI_PASS",
+  "candidate_state": "FROZEN_MAIN_CANDIDATE",
+  "mobile_handoff_state": "READY_FOR_MOBILE_CERTIFICATION",
+  "publication_state": "PUBLICATION_WORKFLOW_DISABLED_PENDING_OPERATOR_AUTHORIZATION",
+  "physical_validation_state": "PHYSICAL_VALIDATION_NOT_RUN",
+  "generated_at_utc": "2026-12-03T02:10:00Z",
   "repository": "pitydah/michi-micro-server",
-  "branch": "fix/r173-pairing-recovery",
-  "pr_number": 27,
-  "pr_target_branch": "refactor/killcritic-interop-r1",
-  "pr_state": "DRAFT",
-  "server_functional_sha": "d8b9aaafa64b78b347ea49a86d1515c9db75d760",
-  "lab_harness_sha": "d32df39b9f76c52182ea1cd6e442989f5cff59bb",
-  "server_documentation_sha": "dccb9f2e58d0e580c4d9d91dc1378d99a50da4c9",
+  "branch": "main",
+  "previous_main_sha": "9f198504303df27aef8024c6bf2c494168db3694",
+  "server_build_sha": "3511ecbdececd58ef68d1035aa75838cf807d1dd",
+  "server_functional_sha": "3511ecbdececd58ef68d1035aa75838cf807d1dd",
+  "server_documentation_sha_note": "Documentation-only reconciliation PR (docs/r1732-main-canonical-handoff -> main) modifies strictly docs/interop/* and alters zero Rust/Docker/script build inputs relative to frozen server_build_sha 3511ecbdececd58ef68d1035aa75838cf807d1dd.",
+  "pr_27": {
+    "url": "https://github.com/pitydah/michi-micro-server/pull/27",
+    "source_branch": "fix/r173-pairing-recovery",
+    "target_branch": "refactor/killcritic-interop-r1",
+    "clean_source_sha": "a9df2bf6b5e8119feb89dd38dd24e89d155cf4e6",
+    "state": "MERGED",
+    "merged_at_utc": "2026-12-02T22:34:52Z",
+    "merge_commit_sha": "d7f7c54432ad5f90d01de64cd48bcd016597d64a",
+    "ci_run_id": 46962840787,
+    "ci_run_url": "https://github.com/pitydah/michi-micro-server/actions/runs/46962840787",
+    "ci_status": "23/23 PASS (0 failed, 3 publish skipped)"
+  },
+  "pr_26": {
+    "url": "https://github.com/pitydah/michi-micro-server/pull/26",
+    "source_branch": "refactor/killcritic-interop-r1",
+    "target_branch": "main",
+    "source_sha": "d7f7c54432ad5f90d01de64cd48bcd016597d64a",
+    "state": "MERGED",
+    "merged_at_utc": "2026-12-03T00:26:26Z",
+    "merge_method": "merge_commit",
+    "merge_commit_sha": "3511ecbdececd58ef68d1035aa75838cf807d1dd",
+    "merge_parents": [
+      "9f198504303df27aef8024c6bf2c494168db3694",
+      "d7f7c54432ad5f90d01de64cd48bcd016597d64a"
+    ],
+    "tree_diff_vs_interop_branch_lines": 0,
+    "pre_merge_ci_run_id": 46986419056,
+    "pre_merge_ci_run_url": "https://github.com/pitydah/michi-micro-server/actions/runs/46986419056",
+    "historical_blocker_resolved": "BLOCKED_AUTOMATIC_PUBLICATION was resolved per operator authorization by disabling .github/workflows/publish-zima.yml (id: 340784730 -> disabled_manually) prior to merging PR #26."
+  },
+  "main_ci": {
+    "run_id": 47003289233,
+    "run_url": "https://github.com/pitydah/michi-micro-server/actions/runs/47003289233",
+    "event": "push",
+    "head_sha": "3511ecbdececd58ef68d1035aa75838cf807d1dd",
+    "status": "23/23 PASS (0 failed, 3 publish skipped)",
+    "passed_jobs": 23,
+    "failed_jobs": 0,
+    "skipped_jobs": [
+      "release-ghcr",
+      "ci-ghcr-public-release",
+      "release-github"
+    ]
+  },
+  "publication_control": {
+    "status": "PUBLICATION_WORKFLOW_DISABLED_PENDING_OPERATOR_AUTHORIZATION",
+    "workflow_id": 340784730,
+    "workflow_name": "Publish ZimaOS Image",
+    "workflow_path": ".github/workflows/publish-zima.yml",
+    "workflow_state": "disabled_manually",
+    "new_publish_runs_triggered": 0,
+    "new_github_releases_created": 0,
+    "ghcr_r3_1_zima_digest_pre_merge": "sha256:c23541f093cb829b9a4e1f33aafcc000e23f083499d88d889f6eac1779931386",
+    "ghcr_r3_1_zima_digest_post_main_ci": "sha256:c23541f093cb829b9a4e1f33aafcc000e23f083499d88d889f6eac1779931386",
+    "ghcr_r3_1_zima_unchanged": true,
+    "future_policy_proposal_doc": "docs/interop/R1732_FUTURE_PUBLISH_POLICY_PROPOSAL.md"
+  },
+  "webui_visual_separation": {
+    "separation_commit_sha": "a9df2bf6b5e8119feb89dd38dd24e89d155cf4e6",
+    "visual_branch": "style/r1731-webui-branding-protection",
+    "visual_branch_sha": "4bcdd6ab1afb2f8d64ad9ef8189713415d0afbaa",
+    "visual_patch_path": "docs/interop/patches/r1731_webui_visual_only.patch",
+    "styles_css_diff_vs_previous_main": "+139 / -0 (strictly functional R1.7.3 Home & PIN pairing panels)",
+    "live_container_css_check": "FUNCTIONAL_PAIRING_CSS=PRESENT; VISUAL_ONLY_CSS=ABSENT",
+    "quiet_hifi_excluded": true
+  },
   "michi_link_sha": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
   "contract_version": "v1+r1.7.2+ml006-locked",
   "package_version": "1.0.0-rc.4",
-  "ci_run_id": 46766172279,
-  "ci_run_url": "https://github.com/pitydah/michi-micro-server/actions/runs/46766172279",
-  "ci_status": "23/23 PASS (3 publish skipped)",
-  "ci_passed_jobs": 23,
-  "ci_failed_jobs": 0,
-  "ci_skipped_jobs": [
-    "release-ghcr",
-    "ci-ghcr-public-release",
-    "release-github"
-  ],
-  "prior_failed_ci_run_id": 46703467209,
-  "prior_failed_ci_job_id": 142843084097,
-  "docker_image_tag": "michi-micro-server:r1.7.3.2-d8b9aaafa6",
-  "docker_architecture": "linux/amd64",
-  "docker_canonical": true,
-  "docker_dirty_reasons": [],
-  "docker_binary_reproducibility": "source_provenance_canonical_only",
-  "docker_image_id": "sha256:48568dbed57a1b3c60e3e70a3635078a092808c008b3cd0dac05a2dd139e48ac",
-  "oci_manifest_or_index_digest": "sha256:48568dbed57a1b3c60e3e70a3635078a092808c008b3cd0dac05a2dd139e48ac",
-  "oci_config_digest": "sha256:263cb279e108b66c60838c4011328900f82eb428877c5826edb3262c98161a75",
-  "published_repo_digest": null,
-  "published_to_ghcr": false,
-  "docker_size_bytes": 838849473,
-  "docker_built_at_utc": "2026-12-01T23:04:34Z",
-  "oci_tarball_path": "target/release-evidence/michi-micro-server-r1.7.3.2-d8b9aaafa6-amd64.tar",
-  "oci_tarball_size_bytes": 224925696,
-  "oci_tarball_sha256": "0e2cdc674e7f3bf28f70ef9363443fd4f8f7fe8ed44f75630cbe00c3f6d10754",
-  "oci_image_manifest_path": "target/release-evidence/r1732-image-manifest.json",
-  "sqlite_517_status": "RESOLVED_AND_VERIFIED",
-  "sqlite_temporal_audit": {
-    "status": "AUDITED_AND_VERIFIED_NO_CODE_CHANGE_REQUIRED",
-    "actual_temporal_guarantee": "SQLITE_WRITE_MAX_BUDGET_MS (5000 ms, MAX_ATTEMPTS=8) is a retry-loop initiation budget checked between attempts, NOT a hard 5-second total wall-clock deadline. Individual SQLite operations use busy_timeout=30 s and acquire_timeout=30 s; if attempt 1 blocks >=5000 ms, 0 extra retries occur (no 8x30s storm; worst-case theoretical bound ~60 s).",
-    "max_observed_duration_ms": 30028.0,
-    "verifier_script": "scripts/r1732_sqlite_budget_verifier.py"
+  "docker_artifact_main_canonical": {
+    "canonical": true,
+    "dirty_reasons": [],
+    "binary_reproducibility": "source_provenance_canonical_only",
+    "git_revision": "3511ecbdececd58ef68d1035aa75838cf807d1dd",
+    "image_tag": "michi-micro-server:r1.7.3.2-3511ecbdec",
+    "architecture": "linux/amd64",
+    "image_id": "sha256:4e94e8ae283196d1f91723fa8159ea943b3b4c48cdd4dad9fbd0c9cba183efc3",
+    "oci_manifest_or_index_digest": "sha256:4e94e8ae283196d1f91723fa8159ea943b3b4c48cdd4dad9fbd0c9cba183efc3",
+    "oci_config_digest": "sha256:3d5c6b59fdc5a821da6a2aacc16d0d6892cd1d8efce1dd123d653f5f6307d465",
+    "published_repo_digest": null,
+    "published_to_ghcr": false,
+    "image_size_bytes": 838849344,
+    "built_at_utc": "2026-12-03T02:05:28Z",
+    "oci_tarball_path": "target/release-evidence/michi-micro-server-r1.7.3.2-3511ecbdec-amd64.tar",
+    "oci_tarball_size_bytes": 224925696,
+    "oci_tarball_sha256": "8ad03bf5ef41d528f9736dd663736ec9577609d5c725d9bfcaf55e2b0fd85671",
+    "oci_tarball_sha256_file": "target/release-evidence/michi-micro-server-r1.7.3.2-3511ecbdec-amd64.tar.sha256",
+    "oci_image_manifest_path": "target/release-evidence/r1732-image-manifest.json"
   },
-  "revocation_stress_status": "PASS (120/120 per run; 480/480 across 4 runs; 0 failures; p50=10ms; p95=22ms; max=43ms)",
-  "tls_trust_handoff_path": "docs/interop/R1732_ZIMAOS_TLS_TRUST_HANDOFF.json",
-  "lab_fixture_version": "r1.7.3.2-freeze-guard-v2.1",
-  "operational_lab_guide": {
-    "guide_doc": "docs/interop/R1732_MICRO_SERVER_E2E_HANDOFF.md",
-    "harness_script": "scripts/r1732_opencode_lab_harness.py",
-    "serve_command": "python3 scripts/r1732_opencode_lab_harness.py --mode serve --image michi-micro-server:r1.7.3.2-d8b9aaafa6 --env-out /tmp/michi-r1732-lab.json",
-    "verify_command": "python3 scripts/r1732_opencode_lab_harness.py --mode verify --image michi-micro-server:r1.7.3.2-d8b9aaafa6",
-    "env_out_permissions": "0600 (excluded from git; ephemeral per-run credentials never stored here)",
-    "instance_identification": "Every --mode serve invocation generates a unique lab_instance_id (r1732-lab-YYYYMMDDTHHMMSSZ-<hex8>), labels the Docker container with org.michi.lab.instance_id, and binds its ephemeral CA (ca_scope=EPHEMERAL_LAB_ONLY_NOT_FOR_ZIMAOS) exclusively to that lab_instance_id. Use POST /lab/reset to reset scenarios or POST /lab/server/restart to restart Micro Server while keeping the same lab_instance_id and CA; restarting the whole harness creates a new CA and invalidates prior lab-CA APKs.",
-    "default_isolated_ports": {
-      "http_direct": 19390,
-      "https_direct": 19743,
-      "aircat_tls_passthrough_proxy": 19744,
-      "sse_tls_passthrough_proxy": 19745,
-      "receiver_sim_primary_standard": 19680,
-      "receiver_sim_secondary_hifi": 19681,
-      "loopback_lab_control_api": 19689
+  "preserved_prior_artifacts": {
+    "historical_freeze_d8b9aaaf": {
+      "git_sha": "d8b9aaafa64b78b347ea49a86d1515c9db75d760",
+      "tarball_path": "target/release-evidence/michi-micro-server-r1.7.3.2-d8b9aaafa6-amd64.tar",
+      "tarball_sha256": "0e2cdc674e7f3bf28f70ef9363443fd4f8f7fe8ed44f75630cbe00c3f6d10754",
+      "manifest_backup": "target/release-evidence/r1732-image-manifest-d8b9aaafa6.json"
     },
-    "port_preflight_policy": "Harness checks all 7 ports upfront and fails cleanly if any port is busy; never kills unrelated containers.",
-    "loopback_lab_control_routes": [
-      "GET /lab/status",
-      "POST /lab/tcp/drop {\"channel\": \"aircat|sse|all\"}",
-      "POST /lab/tcp/throttle {\"channel\": \"aircat|sse|all\", \"kbps\": 256}",
-      "POST /lab/fixture/corrupt-flac",
-      "POST /lab/fixture/restore",
-      "POST /lab/receiver/fault {\"target\": \"primary|secondary\", \"mode\": \"offline|reset|latency|network_drop\"}",
-      "POST /lab/reset",
-      "POST /lab/server/restart"
-    ],
-    "tls_validation_procedure": "Verify https_url (:19743), aircat_proxy_url (:19744), and sse_proxy_url (:19745) strictly with ca_cert_path and tls_spki_sha256 from /tmp/michi-r1732-lab.json (never curl -k). Proxies forward raw encrypted TCP bytes without terminating TLS. For physical ZimaOS (192.168.31.69:19443), strictly use physical CA 43f51795... documented in docs/interop/R1732_ZIMAOS_TLS_TRUST_HANDOFF.json.",
-    "stop_procedure": "Run stop_command (kill -TERM <pid>) recorded in /tmp/michi-r1732-lab.json; removes only the instance container and temp directory."
-  },
-  "adversarial_scenarios_matrix": {
-    "aircat_cancel_tcp_drop_range_206_resume": {
-      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
-      "mobile_client_certification": "NOT_RUN",
-      "procedure": "Use aircat_proxy_url (:19744) isolated from sse_proxy_url (:19745); throttle via POST /lab/tcp/throttle {\"channel\":\"aircat\",\"kbps\":256}; cut via POST /lab/tcp/drop {\"channel\":\"aircat\"}; resume with same valid X-Michi-AirCat-Grant + Range: bytes=<offset>- (HTTP 206); authorize clientNonceBase64Url remains strictly single-use (409 NONCE_REPLAY); verify bit-exact SHA-256."
-    },
-    "aircat_midstream_revocation": {
-      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
-      "mobile_client_certification": "NOT_RUN",
-      "procedure": "Throttle aircat (:19744) to 192 KiB/s -> start FLAC download -> after >=64 KiB revoke via POST /api/v1/home/revoke -> server aborts body at next 64 KiB chunk boundary (verified live: 3145728 B < 3402072 B; in-flight TCP/TLS buffered bytes may still arrive) -> verify Mobile discards partial bytes and Range resume returns 401/403 MEMBER_REVOKED."
-    },
-    "aircat_toctou_file_modified": {
-      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
-      "mobile_client_certification": "NOT_RUN",
-      "procedure": "Authorize FLAC -> POST /lab/fixture/corrupt-flac -> download returns 409 FILE_REVISION_CHANGED -> POST /lab/fixture/restore."
-    },
-    "control_handoff_and_dual_output": {
-      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
-      "mobile_client_certification": "NOT_RUN",
-      "procedure": "POST /api/v1/playback/handoff (alias /api/v1/player/handoff); verified 8-case matrix: accepted (200), no output (409 OUTPUT_REQUIRED), unpaired output (400), offline destination (500 OUTPUT_UNAVAILABLE), receiver latency (350ms -> 200), output switch standard<->hifi, revoked member (401/403), /lab/reset recovery. Note: omit volume (or null) on cold/post-stop handoff and set volume via /playback/control once playing."
-    },
-    "sse_tcp_drop_home_reauth_and_docker_restart": {
-      "server_lab_availability": "AVAILABLE_AND_VERIFIED",
-      "mobile_client_certification": "NOT_RUN",
-      "procedure": "Connect SSE to sse_proxy_url (:19745) -> POST /lab/tcp/drop {\"channel\":\"sse\"} -> reconnect -> Home reauth strictly via POST /api/v1/auth/challenge + /api/v1/auth/session (R15-09 rotation; never legacy/admin) -> POST /lab/server/restart -> verify new server_boot_id, identical michi_id/michi_home_id/CA/SPKI/catalog/revocations, and new SSE events after reconnect."
+    "interop_branch_d7f7c544": {
+      "git_sha": "d7f7c54432ad5f90d01de64cd48bcd016597d64a",
+      "tarball_path": "target/release-evidence/michi-micro-server-r1.7.3.2-d7f7c54432-amd64.tar",
+      "tarball_sha256": "93356a0ddf24f1d9c14c870febecd859b544cd04b63e1a168f52f7f9a69a60eb",
+      "manifest_backup": "target/release-evidence/r1732-image-manifest-d7f7c54432.json"
     }
   },
-  "defect_triage_requirements": {
-    "required_evidence": [
-      "mobile_sha", "server_sha", "lab_harness_sha", "lab_instance_id", "scenario",
-      "endpoint", "http_status", "contract_error_code", "sanitized_logs",
-      "expected_result", "actual_result", "reproduction_steps"
-    ],
-    "classifications": [
-      "MOBILE_DEFECT", "SERVER_DEFECT", "LAB_FIXTURE_DEFECT", "CONTRACT_MISMATCH",
-      "INFRASTRUCTURE_FAILURE", "UNSUPPORTED_CAPABILITY", "INSUFFICIENT_EVIDENCE"
-    ]
+  "lab_harness": {
+    "version": "r1.7.3.2-freeze-guard-v2.1",
+    "script_path": "scripts/r1732_opencode_lab_harness.py",
+    "git_commit_sha": "d32df39b9f76c52182ea1cd6e442989f5cff59bb",
+    "file_sha256": "1d608f41687fa36a549b5d3a0b09b6aff937f48b681e38eae71adc39c3f1bffc",
+    "verify_result_on_main_image": "PASSED_100_PERCENT",
+    "verify_instance_id": "r1732-lab-20261203T020736Z-24babe66",
+    "verified_scope": "Server & contract certification only (PIN/QR/Home/Auth/Revocation, AirCat Range 206/mid-stream revoke/TOCTOU, Control + 8-case Handoff matrix, SSE drop/reconnect + R15-09 rotation + docker restart). Does NOT constitute Mobile client certification or physical hardware validation."
   },
-  "mobile_cross_audit_status": {
-    "status": "AWAITING_MOBILE_CERTIFICATION",
-    "audited_readonly_at_utc": "2026-12-02T11:11:43Z",
-    "mobile_manifest_path": "/home/cristian/michi-music-mobile/docs/interop/R1732_COMMON_CERTIFICATION_MANIFEST.json",
-    "mobile_head_sha": "1d22f8f1e9fce6b483f3dfe4793b8309d17dfa90",
-    "mobile_functional_sha": "749a6b70c6d852b87c06e5af44734f8f94a02455",
-    "mobile_ci_runs": {
-      "functional": "46798891625 (9/9 PASS)",
-      "docs": "46801215905 (9/9 PASS)",
-      "head": "46804927389 (9/9 PASS)"
-    },
-    "mobile_apk_version_code": 856,
-    "mobile_passed_against_d8b9aaafa6": [
-      "pin", "legacy_qr", "home_enrollment_auth_revoke", "tls_android_final_server",
-      "aircat_original", "control_commands", "sse_event_revoke",
-      "emulator_apk_install_launch", "emulator_server_identity", "zimaos_ca_tls"
-    ],
-    "mobile_not_run_pending": [
-      "aircat_cancel_resume_midstream",
-      "control_handoff",
-      "sse_reconnect",
-      "server_restart"
-    ],
-    "server_defects_reported_by_mobile": 0,
-    "audit_findings": [
-      "Mobile split APKs cleanly (app-normal-debug-zimaos-ca.apk embeds 43f51795...; app-normal-debug-frozen-labca.apk embeds dd69b57f...).",
-      "Mobile manifest JSON has signed_debug=false on the two CA-injected APKs despite emulator install/run passing (likely manifest metadata typo; verify with apksigner before physical adb install).",
-      "Mobile manifest still referenced pre-Freeze-Guard-v2 server_documentation_sha (9c6281c); OpenCode should re-run the 4 NOT_RUN adversarial cases against lab_harness_sha d32df39b."
-    ]
+  "operational_lab_guide": {
+    "guide_doc": "docs/interop/R1732_MICRO_SERVER_E2E_HANDOFF.md",
+    "verify_command": "python3 scripts/r1732_opencode_lab_harness.py --mode verify --image michi-micro-server:r1.7.3.2-3511ecbdec",
+    "serve_command": "python3 scripts/r1732_opencode_lab_harness.py --mode serve --image michi-micro-server:r1.7.3.2-3511ecbdec --env-out /tmp/michi-r1732-main-lab.json",
+    "isolated_ports_note": "If default ports (19390/19743/19744/19745/19689/19680/19681) are occupied by an older lab instance, either stop the old instance via its stop_command or pass custom --http-port/--https-port/--proxy-port/--sse-proxy-port/--control-port/--receiver-sim-port/--receiver-sim-hifi-port flags.",
+    "tls_validation_procedure": "Verify https_url, aircat_proxy_url, and sse_proxy_url strictly with ca_cert_path and tls_spki_sha256 emitted in the --env-out JSON (0600, never curl -k). For physical ZimaOS (192.168.31.69:19443), strictly use physical CA 43f51795d079d28788a7e597acbfdfb5c29f118b14d041f83ce86daeec931438 (DER 3d595303a8183e11d4f6e17f7c7086075bd99b2c226bce8ee0477cc16310d8a4).",
+    "cross_certification_unlock": "Unblocks Michi Music Mobile state BLOCKED_WAITING_SERVER_FREEZE. OpenCode should run its Mobile adversarial certification suite directly against michi-micro-server:r1.7.3.2-3511ecbdec via --mode serve."
   },
-  "physical_certification": "NOT_RUN",
-  "original_16_criteria_score": {
-    "passed": 16.0,
-    "total": 16,
-    "percent": 100.0,
-    "physical_certification_excluded": true
+  "mobile_reference_readonly": {
+    "repository": "pitydah/michi-music-mobile",
+    "read_only": true,
+    "pr_33_state": "MERGED",
+    "pr_33_merge_sha": "16f2d63b7a48b1b1d8d5d92e51560c3160439f8a",
+    "master_sha": "043a5178f58c4cd8db5724ccfbc8cb1fed979302",
+    "ci_run_id": 46989433109,
+    "ci_status": "9/9 PASS",
+    "apk_version_code": 868,
+    "certification_against_main_3511ecbdec": "AWAITING_OPENCODE_EXECUTION"
   },
-  "terminal_8_gates_score": {
-    "passed": 8.0,
-    "total": 8,
-    "percent": 100.0,
-    "physical_certification_excluded": true
-  },
-  "supervision_status": {
-    "freeze_verified": true,
-    "harness_v2_1_executable": true,
-    "aircat_adversarial_available": true,
-    "handoff_available": true,
-    "sse_recovery_available": true,
-    "physical_ca_preserved": true,
-    "zimaos_procedure_ready": true,
-    "mobile_cross_certification": "AWAITING_MOBILE_CERTIFICATION"
-  },
-  "verdict": "CONDITIONAL_GO",
-  "verdict_notes": "FROZEN_CANDIDATE d8b9aaafa6 preserved intact; harness v2.1 (d32df39b) ready for OpenCode to execute the 4 remaining Mobile adversarial cases (AWAITING_MOBILE_CERTIFICATION); ZimaOS deployment runbook ready; HOLD for PR #27 merge and GHCR publish until Mobile adversarial certification and physical ZimaOS+Android certification PASS."
+  "zimaos_deployment_handoff": {
+    "guide_doc": "docs/interop/R1732_MICRO_SERVER_ZIMAOS_DEPLOYMENT.md",
+    "tls_trust_doc": "docs/interop/R1732_ZIMAOS_TLS_TRUST_HANDOFF.json",
+    "target_host": "192.168.31.69",
+    "ports": { "http": 19090, "https": 19443 },
+    "container_name": "michi-micro-server-r172-lab",
+    "data_root": "/DATA/AppData/michi-r172-lab",
+    "physical_ca_sha256_pem": "43f51795d079d28788a7e597acbfdfb5c29f118b14d041f83ce86daeec931438",
+    "physical_ca_sha256_der": "3d595303a8183e11d4f6e17f7c7086075bd99b2c226bce8ee0477cc16310d8a4",
+    "status": "PHYSICAL_VALIDATION_NOT_RUN"
+  }
 }

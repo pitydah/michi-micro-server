@@ -1,52 +1,64 @@
-# Michi Micro Server — R1.7.3.2 Docker Delivery & Provenance Manifest (`FROZEN_CANDIDATE` Preserved)
+# Michi Micro Server R1.7.3.2 — Canonical Main Docker Delivery
 
-- **Serie:** `r1.7.3.2` (`R1.7.3.2 STABILITY LOCK` + `FREEZE GUARD & DEPLOYMENT READINESS`)
-- **Estado del candidato:** **`FROZEN_CANDIDATE`** *(preservado intacto — cero reconstrucción innecesaria, cero cambios en `apps/`, `crates/`, `vendor/`, `Cargo.toml`, `Cargo.lock`, `Dockerfile`, `entrypoint.sh`)*
-- **Arquitectura:** `linux/amd64`
-- **Script canónico utilizado:** `bash scripts/build_r17_release_image.sh --series r1.7.3.2 --export-tar --expected-sha d8b9aaafa64b78b347ea49a86d1515c9db75d760`
-- **Estado de procedencia:** `canonical: true`, `dirty_reasons: []`, `binary_reproducibility: source_provenance_canonical_only`
-- **CI remoto verificado sobre el mismo SHA:** GitHub Actions Run **`46766172279`** (**`23/23 PASS`**, 0 fallos, 3 publish skipped)
-- **SHA del arnés de laboratorio (`LAB_ONLY`, externo al binario OCI):** `b8d74848bd06710829601c83d072ffe274143a2d`
-- **Publicación GHCR:** **`published_to_ghcr: false`**, **`published_repo_digest: null`** (NO publicada en GHCR)
+- **Status:** `MAIN_INTEGRATED_CI_PASS` · `FROZEN_MAIN_CANDIDATE` · `PUBLICATION_WORKFLOW_DISABLED_PENDING_OPERATOR_AUTHORIZATION`
+- **Build Branch / Commit (`main`):** `3511ecbdececd58ef68d1035aa75838cf807d1dd` (PR #26 merge commit; parents `9f198504303df27aef8024c6bf2c494168db3694` + `d7f7c54432ad5f90d01de64cd48bcd016597d64a`; tree diff vs `refactor/killcritic-interop-r1`: `0` lines)
+- **Main CI Certification:** Run [`47003289233`](https://github.com/pitydah/michi-micro-server/actions/runs/47003289233) — **23/23 technical jobs PASS**, `0` failed, `3` publish jobs skipped (`release-ghcr`, `ci-ghcr-public-release`, `release-github`)
+- **Contract Pin:** `vendor/michi-link @ c21692c8a47e6d141df8d3a26fed619a1cc531ff` (`v1+r1.7.2+ml006-locked`)
+- **Package Version:** `1.0.0-rc.4`
+- **External Publication:** `published_to_ghcr: false` · `published_repo_digest: null` · `.github/workflows/publish-zima.yml` (`id: 340784730`) verified `disabled_manually` · GHCR `r3.1-zima` digest unchanged at `sha256:c23541f093cb829b9a4e1f33aafcc000e23f083499d88d889f6eac1779931386`.
 
 ---
 
-## 1. Hashes y Digests Reales (Sin Conflación)
+## 1. Definitive Main Artifact (`3511ecbdec`)
 
-Fuente canónica: `target/release-evidence/r1732-image-manifest.json` (`schema: michi.release.image_manifest.v4`)
+Built locally on `linux/amd64` from clean checkout `3511ecbdececd58ef68d1035aa75838cf807d1dd` via:
 
-| Campo | Valor Exacto |
+```bash
+bash scripts/build_r17_release_image.sh \
+  --series r1.7.3.2 \
+  --export-tar \
+  --expected-sha 3511ecbdececd58ef68d1035aa75838cf807d1dd
+```
+
+| Field | Value |
 |---|---|
-| `image_tag` | `michi-micro-server:r1.7.3.2-d8b9aaafa6` |
-| `git_revision` (`server_functional_sha`) | `d8b9aaafa64b78b347ea49a86d1515c9db75d760` |
-| `michi_link_contract_pin` | `c21692c8a47e6d141df8d3a26fed619a1cc531ff` |
-| `michi_link_gitlink` | `c21692c8a47e6d141df8d3a26fed619a1cc531ff` |
-| `contract_version` | `v1+r1.7.2+ml006-locked` |
-| `package_version` | `1.0.0-rc.4` |
-| `architecture` | `amd64` |
-| `base_builder_image` | `rust:1.96.0-bookworm` |
-| `base_runtime_image` | `debian:bookworm-slim` |
-| `built_at_utc` | `2026-12-01T23:04:34Z` |
-| `image_id` | `sha256:48568dbed57a1b3c60e3e70a3635078a092808c008b3cd0dac05a2dd139e48ac` |
-| `oci_manifest_or_index_digest` | `sha256:48568dbed57a1b3c60e3e70a3635078a092808c008b3cd0dac05a2dd139e48ac` |
-| `oci_config_digest` | `sha256:263cb279e108b66c60838c4011328900f82eb428877c5826edb3262c98161a75` |
-| `published_repo_digest` | `null` (`published_to_ghcr: false`) |
-| `size_bytes` (imagen descomprimida) | `838849473` |
-| `oci_tarball` | `/home/cristian/michi-micro-server/target/release-evidence/michi-micro-server-r1.7.3.2-d8b9aaafa6-amd64.tar` |
-| `oci_tarball_size_bytes` | `224925696` |
-| `oci_tarball_sha256` | `0e2cdc674e7f3bf28f70ef9363443fd4f8f7fe8ed44f75630cbe00c3f6d10754` |
-| `oci_tarball_sha256_file` | `/home/cristian/michi-micro-server/target/release-evidence/michi-micro-server-r1.7.3.2-d8b9aaafa6-amd64.tar.sha256` |
+| **Git SHA (`main`)** | `3511ecbdececd58ef68d1035aa75838cf807d1dd` |
+| **Image Tag** | `michi-micro-server:r1.7.3.2-3511ecbdec` |
+| **Architecture / OS** | `linux/amd64` |
+| **Canonical Provenance** | `true` (`dirty_reasons: []`, `source_provenance_canonical_only`) |
+| **Docker Image ID / OCI Index Digest** | `sha256:4e94e8ae283196d1f91723fa8159ea943b3b4c48cdd4dad9fbd0c9cba183efc3` |
+| **OCI Config Digest** | `sha256:3d5c6b59fdc5a821da6a2aacc16d0d6892cd1d8efce1dd123d653f5f6307d465` |
+| **Image Size (unpacked)** | `838849344` bytes |
+| **OCI Tarball Path** | `target/release-evidence/michi-micro-server-r1.7.3.2-3511ecbdec-amd64.tar` |
+| **OCI Tarball Size** | `224925696` bytes |
+| **OCI Tarball SHA-256** | `8ad03bf5ef41d528f9736dd663736ec9577609d5c725d9bfcaf55e2b0fd85671` |
+| **Companion Checksum File** | `target/release-evidence/michi-micro-server-r1.7.3.2-3511ecbdec-amd64.tar.sha256` |
+| **Manifest File** | `target/release-evidence/r1732-image-manifest.json` |
+| **Base Builder / Runtime** | `rust:1.96.0-bookworm` → `debian:bookworm-slim` |
+| **Built At (UTC)** | `2026-12-03T02:05:28Z` |
 
-### Artefactos Históricos Superados (NO USAR)
-
-- **Histórico superado:** `michi-micro-server:r1.7.3.2-cb10dc36c6` (`git_revision: cb10dc36c67da7e3058f7a5b623facec877bb714`, tarball SHA-256 `811b648862378f891162151f63f314d8f9f889c28437ff40ff6c4daccf8a1f90`) — afectado por el fallo histórico SQLite `517` en CI `46703467209`.
-- **Histórico superado anterior:** `michi-micro-server:r1.7.3.2-64d831a142` (tarball SHA-256 `318df52493131ce35bd1374ce84a57e354c1f9dcab42c999d68d4a4a6cc211cf`).
+### Verified OCI Labels (`docker image inspect`)
+- `org.michi.canonical = "true"`
+- `org.michi.release_stage = "r1.7.3.2-canonical"`
+- `org.michi.link.contract_pin = "c21692c8a47e6d141df8d3a26fed619a1cc531ff"`
+- `org.michi.link.contract_version = "v1+r1.7.2+ml006-locked"`
+- `org.opencontainers.image.revision = "3511ecbdececd58ef68d1035aa75838cf807d1dd"`
+- `org.opencontainers.image.version = "1.0.0-rc.4"`
 
 ---
 
-## 2. Verificaciones de Contenedor Ejecutadas sobre `michi-micro-server:r1.7.3.2-d8b9aaafa6`
+## 2. Artifact Lineage (All Prior Artifacts Preserved Untouched)
 
-1. **Integridad tarball y procedencia OCI:** `sha256sum -c michi-micro-server-r1.7.3.2-d8b9aaafa6-amd64.tar.sha256` → **OK**; labels OCI verificados (`revision=d8b9aaafa6...`, `canonical=true`, `contract_pin=c21692c8...`, `amd64`) — **PASS**.
-2. **Contención SQLite prolongada en contenedor vivo (`scripts/r1732_sqlite_budget_verifier.py`):** `400 ms` (`200`, `432.5 ms`), `2.0 s` (`200`, `2035.0 ms`), `6.0 s` (`200`, `6040.2 ms`), `31.5 s` (`503 REVOCATION_STORE_UNAVAILABLE`, `Retry-After: 1`, `30,028.0 ms`, `0` parciales, `0` HTTP `400`), recuperación inmediata (`200`, `3.7 ms`), cancelación HTTP en espera `BEGIN IMMEDIATE` limpia y persistencia tras `docker restart` (`5/5`) — **PASS**.
-3. **Arnés v2 completo (`scripts/r1732_opencode_lab_harness.py --mode verify`, `b8d74848`):** doble salida `standard`+`hifi`, `play/seek/pause/resume/next/volume/queue/stop`, `POST /api/v1/playback/handoff`, output switch, receiver fault offline/reset, proxy passthrough TLS TCP-drop + Range `206` resume, corte real mid-stream por revocación (`3145728B < 3402072B`), TOCTOU `409`+restore, SSE proxy TCP-drop/R15-09/revoke/`docker restart` preservando identidad — **100 % PASS**.
-4. **Upgrade + Rollback en vivo:** `cb10dc36c6` → `d8b9aaafa6` (20 controles + SSE + identidad persistente) y rollback seguro `--mode container-only` preservando `home_revocations=1` y `403 MEMBER_REVOKED` — **PASS**.
+| Artifact Role | Git SHA | Image Tag | Tarball SHA-256 | Preserved Manifest |
+|---|---|---|---|---|
+| **Definitive `main` Candidate** | `3511ecbdececd58ef68d1035aa75838cf807d1dd` | `michi-micro-server:r1.7.3.2-3511ecbdec` | `8ad03bf5ef41d528f9736dd663736ec9577609d5c725d9bfcaf55e2b0fd85671` | `r1732-image-manifest.json` |
+| Integrated `refactor/killcritic-interop-r1` | `d7f7c54432ad5f90d01de64cd48bcd016597d64a` | `michi-micro-server:r1.7.3.2-d7f7c54432` | `93356a0ddf24f1d9c14c870febecd859b544cd04b63e1a168f52f7f9a69a60eb` | `r1732-image-manifest-d7f7c54432.json` |
+| Historical Functional Freeze | `d8b9aaafa64b78b347ea49a86d1515c9db75d760` | `michi-micro-server:r1.7.3.2-d8b9aaafa6` | `0e2cdc674e7f3bf28f70ef9363443fd4f8f7fe8ed44f75630cbe00c3f6d10754` | `r1732-image-manifest-d8b9aaafa6.json` |
+
+---
+
+## 3. Runtime Certification Summary (Server & Contract Scope)
+
+- **Freeze Guard v2.1 (`scripts/r1732_opencode_lab_harness.py --mode verify`):** **PASSED 100%** (instance `r1732-lab-20261203T020736Z-24babe66`, `commit=3511ecbdececd58ef68d1035aa75838cf807d1dd`).
+- **Live HTTP/WebUI Check:** `GET /api/v1/server/info` returns `"commit": "3511ecbdececd58ef68d1035aa75838cf807d1dd"` and `"version": "1.0.0-rc.4"`; `/static/styles.css?v=1.0.0-rc.4-83ee5e083284` (`50626` bytes) confirms `FUNCTIONAL_PAIRING_CSS=PRESENT` and `VISUAL_ONLY_CSS=ABSENT`.
+- **Scope Boundary:** This certifies Micro Server and its contract. Cross-certification against Michi Music Mobile (`043a5178` / APK 868) awaits OpenCode execution, and physical ZimaOS (`192.168.31.69`) deployment remains `PHYSICAL_VALIDATION_NOT_RUN`.
