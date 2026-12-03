@@ -35,6 +35,8 @@ pub struct PlaybackEngine {
     base_position_ms: u64,
     playing_started_at: Option<Instant>,
     volume: u8,
+    muted: bool,
+    previous_volume: Option<u8>,
     shuffle: bool,
     repeat: RepeatMode,
     output_desc: Option<PlaybackOutputDescription>,
@@ -82,6 +84,8 @@ impl PlaybackEngine {
             base_position_ms: 0,
             playing_started_at: None,
             volume: 80,
+            muted: false,
+            previous_volume: Some(80),
             shuffle: false,
             repeat: RepeatMode::Off,
             output_desc: None,
@@ -189,9 +193,16 @@ impl PlaybackEngine {
             generation_id: self.generation_id,
             track_id: self.current_track.as_ref().map(|t| t.id),
             current_track: self.current_track.clone(),
+            queue_index: if self.queue.is_empty() || self.current_track.is_none() {
+                None
+            } else {
+                Some(self.queue_index)
+            },
             position_ms: pos,
             duration_ms,
             volume: self.volume,
+            muted: self.muted,
+            previous_volume: self.previous_volume,
             shuffle: self.shuffle,
             repeat: self.repeat,
             output: self.output_desc.clone(),
@@ -468,6 +479,9 @@ impl PlaybackEngine {
             }
             RepeatMode::All => {
                 if !self.queue.is_empty() {
+                    let prev_play_order = self.play_order.clone();
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     if self.play_order_pos + 1 >= self.play_order.len() {
                         if self.shuffle {
                             self.recompute_play_order_new_cycle(self.queue_index);
@@ -481,6 +495,9 @@ impl PlaybackEngine {
                     let next_track = self.queue[self.queue_index].clone();
                     info!("repeat all: advancing to track {}", next_track.id);
                     if let Err(e) = self.start_playback_internal(next_track, 0).await {
+                        self.play_order = prev_play_order;
+                        self.play_order_pos = prev_play_order_pos;
+                        self.queue_index = prev_queue_index;
                         self.fail_playback(e).await;
                     }
                     return;
@@ -488,11 +505,15 @@ impl PlaybackEngine {
             }
             RepeatMode::Off => {
                 if !self.queue.is_empty() && self.play_order_pos + 1 < self.play_order.len() {
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     self.play_order_pos += 1;
                     self.queue_index = self.play_order[self.play_order_pos];
                     let next_track = self.queue[self.queue_index].clone();
                     info!("queue advance: next track {}", next_track.id);
                     if let Err(e) = self.start_playback_internal(next_track, 0).await {
+                        self.play_order_pos = prev_play_order_pos;
+                        self.queue_index = prev_queue_index;
                         self.fail_playback(e).await;
                     }
                     return;
@@ -567,6 +588,10 @@ impl PlaybackEngine {
         }
 
         if prepared.is_empty() {
+            if let Some(mut d) = self.decoder.take() {
+                let _ = d.stop().await;
+            }
+            self.playing_started_at = None;
             self.state = PlaybackLifecycle::Failed;
             self.output_health = "failed".to_string();
             self.last_error = Some("all output sinks failed to prepare".to_string());
@@ -672,6 +697,13 @@ impl PlaybackEngine {
                 self.sinks = sinks;
                 self.output_desc = Some(output_desc);
 
+                if let Some(idx) = self.queue.iter().position(|t| t.id == track.id) {
+                    self.queue_index = idx;
+                    if let Some(pos) = self.play_order.iter().position(|&x| x == idx) {
+                        self.play_order_pos = pos;
+                    }
+                }
+
                 let res = self.start_playback_internal(*track, position_ms).await;
                 let _ = respond_to.send(res);
                 true
@@ -721,6 +753,8 @@ impl PlaybackEngine {
                     return true;
                 }
 
+                let prev_queue_index = self.queue_index;
+                let prev_play_order_pos = self.play_order_pos;
                 self.queue_index = index;
                 self.play_order_pos = self
                     .play_order
@@ -729,10 +763,16 @@ impl PlaybackEngine {
                     .unwrap_or(0);
                 let target_track = self.queue[index].clone();
 
-                if (self.state.is_playing() || self.state == PlaybackLifecycle::Preparing)
+                if (self.state.is_playing()
+                    || self.state == PlaybackLifecycle::Preparing
+                    || self.state == PlaybackLifecycle::Buffering)
                     && !self.sinks.is_empty()
                 {
                     let res = self.start_playback_internal(target_track, 0).await;
+                    if res.is_err() {
+                        self.queue_index = prev_queue_index;
+                        self.play_order_pos = prev_play_order_pos;
+                    }
                     let _ = respond_to.send(res);
                 } else {
                     self.generation_id += 1;
@@ -909,6 +949,8 @@ impl PlaybackEngine {
                 respond_to,
             } => {
                 if !self.queue.is_empty() && self.play_order_pos + 1 < self.play_order.len() {
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     self.play_order_pos += 1;
                     self.queue_index = self.play_order[self.play_order_pos];
                     let next_track = self.queue[self.queue_index].clone();
@@ -926,9 +968,16 @@ impl PlaybackEngine {
                         let _ = respond_to.send(Ok(()));
                     } else {
                         let res = self.start_playback_internal(next_track, 0).await;
+                        if res.is_err() {
+                            self.play_order_pos = prev_play_order_pos;
+                            self.queue_index = prev_queue_index;
+                        }
                         let _ = respond_to.send(res);
                     }
                 } else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
+                    let prev_play_order = self.play_order.clone();
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     if self.shuffle {
                         self.recompute_play_order_new_cycle(self.queue_index);
                     } else {
@@ -950,6 +999,11 @@ impl PlaybackEngine {
                         let _ = respond_to.send(Ok(()));
                     } else {
                         let res = self.start_playback_internal(next_track, 0).await;
+                        if res.is_err() {
+                            self.play_order = prev_play_order;
+                            self.play_order_pos = prev_play_order_pos;
+                            self.queue_index = prev_queue_index;
+                        }
                         let _ = respond_to.send(res);
                     }
                 } else {
@@ -989,6 +1043,8 @@ impl PlaybackEngine {
                         let _ = respond_to.send(Ok(()));
                     }
                 } else if self.play_order_pos > 0 && !self.queue.is_empty() {
+                    let prev_play_order_pos = self.play_order_pos;
+                    let prev_queue_index = self.queue_index;
                     self.play_order_pos -= 1;
                     self.queue_index = self.play_order[self.play_order_pos];
                     let prev_track = self.queue[self.queue_index].clone();
@@ -1006,6 +1062,10 @@ impl PlaybackEngine {
                         let _ = respond_to.send(Ok(()));
                     } else {
                         let res = self.start_playback_internal(prev_track, 0).await;
+                        if res.is_err() {
+                            self.play_order_pos = prev_play_order_pos;
+                            self.queue_index = prev_queue_index;
+                        }
                         let _ = respond_to.send(res);
                     }
                 } else if let Some(track) = self.current_track.clone() {
@@ -1043,31 +1103,58 @@ impl PlaybackEngine {
                 origin: _,
                 respond_to,
             } => {
-                self.volume = volume.min(100);
+                let clamped = volume.min(100);
+                if clamped > 0 {
+                    self.muted = false;
+                    self.previous_volume = Some(clamped);
+                } else {
+                    if self.volume > 0 {
+                        self.previous_volume = Some(self.volume);
+                    }
+                    self.muted = true;
+                }
+                self.volume = clamped;
                 self.emit_event(crate::model::EngineEvent::VolumeChanged {
                     volume: self.volume,
                 });
-                if self.sinks.is_empty() {
-                    let _ = respond_to.send(Ok(()));
-                } else {
-                    let mut errors = 0;
-                    let total = self.sinks.len();
-                    for sink in self.sinks.iter_mut() {
-                        if let Err(e) = sink.set_volume(self.volume).await {
-                            warn!("sink {} set_volume error: {}", sink.id(), e);
-                            errors += 1;
-                        }
-                    }
-                    if errors == total {
-                        self.output_health = "failed".to_string();
-                        let _ = respond_to.send(Err(PlaybackError::AllOutputsFailed));
-                    } else {
-                        if errors > 0 {
-                            self.output_health = "partial".to_string();
-                        }
-                        let _ = respond_to.send(Ok(()));
-                    }
+                let res = self.apply_volume_to_sinks(self.volume).await;
+                let _ = respond_to.send(res);
+                true
+            }
+            EngineCommand::Mute {
+                origin: _,
+                respond_to,
+            } => {
+                if !self.muted && self.volume > 0 {
+                    self.previous_volume = Some(self.volume);
                 }
+                self.muted = true;
+                self.volume = 0;
+                self.emit_event(crate::model::EngineEvent::VolumeChanged { volume: 0 });
+                let res = self.apply_volume_to_sinks(0).await.map(|()| 0u8);
+                let _ = respond_to.send(res);
+                true
+            }
+            EngineCommand::Unmute {
+                origin: _,
+                respond_to,
+            } => {
+                let target = if self.muted || self.volume == 0 {
+                    self.previous_volume
+                        .filter(|&v| v > 0)
+                        .unwrap_or(80)
+                        .min(100)
+                } else {
+                    self.volume.min(100)
+                };
+                self.muted = false;
+                self.volume = target;
+                self.previous_volume = Some(target);
+                self.emit_event(crate::model::EngineEvent::VolumeChanged {
+                    volume: self.volume,
+                });
+                let res = self.apply_volume_to_sinks(target).await.map(|()| target);
+                let _ = respond_to.send(res);
                 true
             }
             EngineCommand::SetShuffle {
@@ -1103,20 +1190,61 @@ impl PlaybackEngine {
                 respond_to,
             } => {
                 let resolved_index = if let Some(target_id) = current_track_id {
-                    tracks
-                        .iter()
-                        .position(|t| t.id == target_id)
-                        .unwrap_or(current_index)
+                    if tracks.get(current_index).map(|t| t.id) == Some(target_id) {
+                        current_index
+                    } else {
+                        tracks
+                            .iter()
+                            .position(|t| t.id == target_id)
+                            .unwrap_or(current_index)
+                    }
                 } else {
                     current_index
                 };
 
+                let old_queue = std::mem::take(&mut self.queue);
+                let old_order = std::mem::take(&mut self.play_order);
+                let new_len = tracks.len();
                 self.queue = tracks;
-                self.queue_index = resolved_index.min(self.queue.len().saturating_sub(1));
-                self.recompute_play_order(self.queue_index);
+                self.queue_index = resolved_index.min(new_len.saturating_sub(1));
+
+                if self.shuffle && !old_order.is_empty() && !self.queue.is_empty() {
+                    // Preserve existing shuffled play_order for surviving tracks so append/reorder
+                    // never discards the active shuffle permutation.
+                    let mut claimed = vec![false; new_len];
+                    let mut preserved = Vec::with_capacity(new_len);
+                    for old_idx in old_order {
+                        if let Some(old_track) = old_queue.get(old_idx) {
+                            if let Some(new_idx) = self
+                                .queue
+                                .iter()
+                                .enumerate()
+                                .find(|(i, t)| !claimed[*i] && t.id == old_track.id)
+                                .map(|(i, _)| i)
+                            {
+                                claimed[new_idx] = true;
+                                preserved.push(new_idx);
+                            }
+                        }
+                    }
+                    for (i, used) in claimed.into_iter().enumerate() {
+                        if !used {
+                            preserved.push(i);
+                        }
+                    }
+                    self.play_order_pos = preserved
+                        .iter()
+                        .position(|&x| x == self.queue_index)
+                        .unwrap_or(0);
+                    self.play_order = preserved;
+                } else {
+                    self.recompute_play_order(self.queue_index);
+                }
 
                 if !self.state.is_playing() && self.current_track.is_none() {
                     self.current_track = self.queue.get(self.queue_index).cloned();
+                } else if self.queue.is_empty() && !self.state.is_playing() {
+                    self.current_track = None;
                 }
 
                 self.emit_event(crate::model::EngineEvent::QueueChanged {
@@ -1130,6 +1258,281 @@ impl PlaybackEngine {
                 let _ = respond_to.send(Ok(()));
                 true
             }
+            EngineCommand::SetQueueAndJump {
+                tracks,
+                index,
+                position_ms,
+                origin: _,
+                respond_to,
+            } => {
+                self.current_timeline_origin = self
+                    .current_command_origin
+                    .as_ref()
+                    .cloned()
+                    .unwrap_or(crate::model::CommandOrigin::Local);
+                if tracks.is_empty() || index >= tracks.len() {
+                    let _ = respond_to.send(Err(PlaybackError::QueueIndexInvalid(index)));
+                    return true;
+                }
+
+                // Capture prior queue state so a playback start failure NEVER leaves a half-applied queue.
+                let prev_queue = self.queue.clone();
+                let prev_index = self.queue_index;
+                let prev_order = self.play_order.clone();
+                let prev_order_pos = self.play_order_pos;
+                let prev_track = self.current_track.clone();
+                let prev_base_pos = self.base_position_ms;
+
+                self.queue = tracks;
+                self.queue_index = index;
+                self.recompute_play_order(index);
+                let target_track = self.queue[index].clone();
+
+                if (self.state.is_playing()
+                    || self.state == PlaybackLifecycle::Preparing
+                    || self.state == PlaybackLifecycle::Buffering)
+                    && !self.sinks.is_empty()
+                {
+                    match self
+                        .start_playback_internal(target_track, position_ms)
+                        .await
+                    {
+                        Ok(()) => {
+                            self.emit_event(crate::model::EngineEvent::QueueChanged {
+                                len: self.queue.len(),
+                            });
+                            let _ = respond_to.send(Ok(()));
+                        }
+                        Err(e) => {
+                            // Compensate in-memory queue metadata so engine stays coherent with rolled-back SQLite.
+                            self.queue = prev_queue;
+                            self.queue_index = prev_index;
+                            self.play_order = prev_order;
+                            self.play_order_pos = prev_order_pos;
+                            self.current_track = prev_track;
+                            self.base_position_ms = prev_base_pos;
+                            let _ = respond_to.send(Err(e));
+                        }
+                    }
+                } else {
+                    self.generation_id += 1;
+                    self.track_bytes_decoded = 0;
+                    self.track_pcm_timeline_bytes = 0;
+                    self.current_track = Some(target_track);
+                    self.base_position_ms = position_ms;
+                    self.emit_event(crate::model::EngineEvent::QueueChanged {
+                        len: self.queue.len(),
+                    });
+                    self.emit_event(crate::model::EngineEvent::TrackChanged {
+                        track_id: self.current_track.as_ref().map(|t| t.id),
+                        index: self.queue_index,
+                    });
+                    let _ = respond_to.send(Ok(()));
+                }
+                true
+            }
+            EngineCommand::SetQueueAndSeek {
+                tracks,
+                current_index,
+                current_track_id,
+                position_ms,
+                origin: _,
+                respond_to,
+            } => {
+                if !tracks.is_empty() && current_index >= tracks.len() {
+                    let _ = respond_to.send(Err(PlaybackError::QueueIndexInvalid(current_index)));
+                    return true;
+                }
+                let prev_queue = self.queue.clone();
+                let prev_index = self.queue_index;
+                let prev_order = self.play_order.clone();
+                let prev_order_pos = self.play_order_pos;
+                let prev_track = self.current_track.clone();
+                let prev_base_pos = self.base_position_ms;
+
+                let resolved_index = if let Some(target_id) = current_track_id {
+                    if tracks.get(current_index).map(|t| t.id) == Some(target_id) {
+                        current_index
+                    } else {
+                        tracks
+                            .iter()
+                            .position(|t| t.id == target_id)
+                            .unwrap_or(current_index)
+                    }
+                } else {
+                    current_index
+                };
+
+                self.queue = tracks;
+                self.queue_index = resolved_index.min(self.queue.len().saturating_sub(1));
+                self.recompute_play_order(self.queue_index);
+                if !self.state.is_playing() {
+                    self.current_track = self.queue.get(self.queue_index).cloned();
+                }
+
+                if position_ms > 0 {
+                    if self.state.is_playing() {
+                        if let Some(track) = self.current_track.clone() {
+                            let mut decoder =
+                                FfmpegPcmDecoder::new(track.file_path.clone(), self.format);
+                            match decoder.start(position_ms).await {
+                                Ok(()) => {
+                                    if let Some(mut old_d) = self.decoder.take() {
+                                        let _ = old_d.stop().await;
+                                    }
+                                    self.decoder = Some(decoder);
+                                    self.generation_id += 1;
+                                    self.track_bytes_decoded = 0;
+                                    self.track_pcm_timeline_bytes = 0;
+                                    self.failed_sinks.clear();
+                                    self.playing_started_at = None;
+                                    self.state = PlaybackLifecycle::Preparing;
+                                    self.base_position_ms = position_ms;
+                                    self.emit_event(crate::model::EngineEvent::Seeked {
+                                        track_id: Some(track.id),
+                                        position_ms,
+                                    });
+                                }
+                                Err(e) => {
+                                    self.queue = prev_queue;
+                                    self.queue_index = prev_index;
+                                    self.play_order = prev_order;
+                                    self.play_order_pos = prev_order_pos;
+                                    self.current_track = prev_track;
+                                    self.base_position_ms = prev_base_pos;
+                                    let _ = respond_to.send(Err(e));
+                                    return true;
+                                }
+                            }
+                        }
+                    } else {
+                        self.base_position_ms = position_ms;
+                        self.emit_event(crate::model::EngineEvent::Seeked {
+                            track_id: self.current_track.as_ref().map(|t| t.id),
+                            position_ms,
+                        });
+                    }
+                }
+
+                self.emit_event(crate::model::EngineEvent::QueueChanged {
+                    len: self.queue.len(),
+                });
+                self.emit_event(crate::model::EngineEvent::TrackChanged {
+                    track_id: self.current_track.as_ref().map(|t| t.id),
+                    index: self.queue_index,
+                });
+                let _ = respond_to.send(Ok(()));
+                true
+            }
+            EngineCommand::InsertQueueItems {
+                tracks,
+                insert_index,
+                inserted_count,
+                current_index,
+                current_track_id,
+                place_next_in_play_order,
+                origin: _,
+                respond_to,
+            } => {
+                let old_len = self.queue.len();
+                let new_len = tracks.len();
+                let had_matching_len =
+                    old_len + inserted_count == new_len && self.play_order.len() == old_len;
+
+                self.queue = tracks;
+
+                if new_len == 0 {
+                    self.queue_index = 0;
+                    self.play_order.clear();
+                    self.play_order_pos = 0;
+                } else if had_matching_len && old_len > 0 {
+                    // Shift existing indices >= insert_index by +inserted_count so every surviving
+                    // item keeps its exact play_order slot (crucial under shuffle!).
+                    let mut shifted: Vec<usize> = self
+                        .play_order
+                        .iter()
+                        .map(|&idx| {
+                            if idx >= insert_index {
+                                idx + inserted_count
+                            } else {
+                                idx
+                            }
+                        })
+                        .collect();
+                    let new_indices: Vec<usize> =
+                        (insert_index..insert_index + inserted_count).collect();
+                    if place_next_in_play_order {
+                        let insert_pos = (self.play_order_pos + 1).min(shifted.len());
+                        shifted.splice(insert_pos..insert_pos, new_indices);
+                    } else {
+                        shifted.extend(new_indices);
+                    }
+                    self.play_order = shifted;
+                    self.queue_index = if insert_index <= self.queue_index {
+                        (self.queue_index + inserted_count).min(new_len - 1)
+                    } else {
+                        self.queue_index.min(new_len - 1)
+                    };
+                    if let Some(pos) = self.play_order.iter().position(|&x| x == self.queue_index) {
+                        self.play_order_pos = pos;
+                    }
+                } else {
+                    let resolved = if let Some(tid) = current_track_id {
+                        if self.queue.get(current_index).map(|t| t.id) == Some(tid) {
+                            current_index
+                        } else {
+                            self.queue
+                                .iter()
+                                .position(|t| t.id == tid)
+                                .unwrap_or(current_index.min(new_len - 1))
+                        }
+                    } else {
+                        current_index.min(new_len - 1)
+                    };
+                    self.queue_index = resolved;
+                    self.recompute_play_order(self.queue_index);
+                    if place_next_in_play_order && self.shuffle && inserted_count > 0 {
+                        let inserted_range = insert_index..insert_index + inserted_count;
+                        let mut filtered: Vec<usize> = self
+                            .play_order
+                            .iter()
+                            .copied()
+                            .filter(|idx| !inserted_range.contains(idx))
+                            .collect();
+                        let cur_pos = filtered
+                            .iter()
+                            .position(|&x| x == self.queue_index)
+                            .unwrap_or(0);
+                        let insert_pos = (cur_pos + 1).min(filtered.len());
+                        filtered.splice(insert_pos..insert_pos, inserted_range);
+                        self.play_order = filtered;
+                        self.play_order_pos = cur_pos;
+                    }
+                }
+
+                if !self.state.is_playing() && self.current_track.is_none() {
+                    self.current_track = self.queue.get(self.queue_index).cloned();
+                }
+
+                self.emit_event(crate::model::EngineEvent::QueueChanged {
+                    len: self.queue.len(),
+                });
+                let _ = respond_to.send(Ok(()));
+                true
+            }
+            EngineCommand::RemoveQueueItem {
+                removed_index,
+                removed_track_id,
+                remaining_tracks,
+                origin: _,
+                respond_to,
+            } => {
+                let res = self
+                    .handle_remove_queue_item(removed_index, removed_track_id, remaining_tracks)
+                    .await;
+                let _ = respond_to.send(res);
+                true
+            }
             EngineCommand::GetSnapshot { respond_to } => {
                 let _ = respond_to.send(self.snapshot());
                 true
@@ -1139,6 +1542,244 @@ impl PlaybackEngine {
                 let _ = respond_to.send(());
                 false
             }
+        }
+    }
+
+    async fn handle_remove_queue_item(
+        &mut self,
+        removed_index: usize,
+        removed_track_id: Uuid,
+        remaining_tracks: Vec<Track>,
+    ) -> Result<(), PlaybackError> {
+        let had_matching_queue = self.queue.len() == remaining_tracks.len() + 1
+            && self
+                .queue
+                .get(removed_index)
+                .map(|t| t.id == removed_track_id)
+                .unwrap_or(false);
+
+        let was_active = if let Some(ref cur) = self.current_track {
+            if had_matching_queue {
+                self.queue_index == removed_index && cur.id == removed_track_id
+            } else {
+                cur.id == removed_track_id
+            }
+        } else {
+            false
+        };
+
+        let (new_play_order, removed_order_pos) = if had_matching_queue
+            && self.play_order.len() == remaining_tracks.len() + 1
+            && self.play_order.contains(&removed_index)
+        {
+            let pos = self
+                .play_order
+                .iter()
+                .position(|&idx| idx == removed_index)
+                .unwrap_or(0);
+            let updated: Vec<usize> = self
+                .play_order
+                .iter()
+                .filter_map(|&idx| {
+                    if idx == removed_index {
+                        None
+                    } else if idx > removed_index {
+                        Some(idx - 1)
+                    } else {
+                        Some(idx)
+                    }
+                })
+                .collect();
+            (updated, pos)
+        } else {
+            let updated: Vec<usize> = (0..remaining_tracks.len()).collect();
+            let pos = removed_index.min(updated.len());
+            (updated, pos)
+        };
+
+        if !was_active {
+            // Deleting a non-active item must NEVER interrupt, seek, restart, or change playback state.
+            self.queue = remaining_tracks;
+            self.play_order = new_play_order;
+
+            if self.queue.is_empty() {
+                self.play_order_pos = 0;
+                self.queue_index = 0;
+            } else if had_matching_queue {
+                if removed_order_pos < self.play_order_pos {
+                    self.play_order_pos = self.play_order_pos.saturating_sub(1);
+                }
+                self.play_order_pos = self
+                    .play_order_pos
+                    .min(self.play_order.len().saturating_sub(1));
+                self.queue_index = self.play_order[self.play_order_pos];
+            } else if let Some(cur_id) = self.current_track.as_ref().map(|t| t.id) {
+                if let Some(idx) = self.queue.iter().position(|t| t.id == cur_id) {
+                    self.queue_index = idx;
+                    self.play_order_pos =
+                        self.play_order.iter().position(|&x| x == idx).unwrap_or(0);
+                } else {
+                    self.play_order_pos = self
+                        .play_order_pos
+                        .min(self.play_order.len().saturating_sub(1));
+                    self.queue_index = self.play_order[self.play_order_pos];
+                }
+            } else {
+                self.play_order_pos = 0;
+                self.queue_index = self.play_order[0];
+            }
+
+            self.emit_event(crate::model::EngineEvent::QueueChanged {
+                len: self.queue.len(),
+            });
+            return Ok(());
+        }
+
+        // Active track was removed: advance to the next valid track in logical play order
+        // without jumping backwards to index 0, never repeating a deleted track under Repeat::One,
+        // and preserving Paused/Stopped/Idle without auto-starting playback.
+        let prev_state = self.state;
+        let was_actively_playing = prev_state.is_playing()
+            || prev_state == PlaybackLifecycle::Preparing
+            || prev_state == PlaybackLifecycle::Buffering;
+
+        self.queue = remaining_tracks;
+
+        if self.queue.is_empty() {
+            let _ = self.cleanup_playback().await;
+            self.current_track = None;
+            self.queue_index = 0;
+            self.play_order = Vec::new();
+            self.play_order_pos = 0;
+            self.base_position_ms = 0;
+            self.state = if prev_state == PlaybackLifecycle::Idle {
+                PlaybackLifecycle::Idle
+            } else {
+                PlaybackLifecycle::Stopped
+            };
+            self.emit_event(crate::model::EngineEvent::QueueChanged { len: 0 });
+            self.emit_event(crate::model::EngineEvent::TrackChanged {
+                track_id: None,
+                index: 0,
+            });
+            self.emit_event(crate::model::EngineEvent::LifecycleChanged {
+                lifecycle: self.state,
+                track_id: None,
+            });
+            return Ok(());
+        }
+
+        let has_next_in_cycle = removed_order_pos < new_play_order.len();
+        if has_next_in_cycle {
+            self.play_order = new_play_order;
+            self.play_order_pos = removed_order_pos;
+            self.queue_index = self.play_order[self.play_order_pos];
+        } else if self.repeat == RepeatMode::All {
+            if self.shuffle {
+                self.recompute_play_order_new_cycle(usize::MAX);
+            } else {
+                self.play_order = new_play_order;
+                self.play_order_pos = 0;
+            }
+            self.queue_index = self.play_order[self.play_order_pos];
+        } else {
+            // Deleted active track was the last valid track and Repeat != All (Off or One).
+            // Never repeat a deleted item or jump back to index 0.
+            let _ = self.cleanup_playback().await;
+            self.play_order = new_play_order;
+            self.play_order_pos = self.play_order.len().saturating_sub(1);
+            self.queue_index = self.play_order[self.play_order_pos];
+            self.current_track = None;
+            self.base_position_ms = 0;
+            self.state = if prev_state == PlaybackLifecycle::Idle {
+                PlaybackLifecycle::Idle
+            } else {
+                PlaybackLifecycle::Stopped
+            };
+            self.emit_event(crate::model::EngineEvent::QueueChanged {
+                len: self.queue.len(),
+            });
+            self.emit_event(crate::model::EngineEvent::TrackChanged {
+                track_id: None,
+                index: self.queue_index,
+            });
+            self.emit_event(crate::model::EngineEvent::LifecycleChanged {
+                lifecycle: self.state,
+                track_id: None,
+            });
+            return Ok(());
+        }
+
+        let next_track = self.queue[self.queue_index].clone();
+        if was_actively_playing {
+            if let Some(mut d) = self.decoder.take() {
+                let _ = d.stop().await;
+            }
+            if !self.sinks.is_empty() {
+                let res = self.start_playback_internal(next_track, 0).await;
+                self.emit_event(crate::model::EngineEvent::QueueChanged {
+                    len: self.queue.len(),
+                });
+                return res;
+            } else {
+                self.generation_id += 1;
+                self.track_bytes_decoded = 0;
+                self.track_pcm_timeline_bytes = 0;
+                self.current_track = Some(next_track);
+                self.base_position_ms = 0;
+                self.playing_started_at = None;
+                self.emit_event(crate::model::EngineEvent::QueueChanged {
+                    len: self.queue.len(),
+                });
+                self.emit_event(crate::model::EngineEvent::TrackChanged {
+                    track_id: self.current_track.as_ref().map(|t| t.id),
+                    index: self.queue_index,
+                });
+                return Ok(());
+            }
+        }
+
+        // Was Paused / Stopped / Idle / Ended / Failed: select the next track without starting playback.
+        if let Some(mut d) = self.decoder.take() {
+            let _ = d.stop().await;
+        }
+        self.playing_started_at = None;
+        self.generation_id += 1;
+        self.track_bytes_decoded = 0;
+        self.track_pcm_timeline_bytes = 0;
+        self.current_track = Some(next_track);
+        self.base_position_ms = 0;
+        self.state = prev_state;
+        self.emit_event(crate::model::EngineEvent::QueueChanged {
+            len: self.queue.len(),
+        });
+        self.emit_event(crate::model::EngineEvent::TrackChanged {
+            track_id: self.current_track.as_ref().map(|t| t.id),
+            index: self.queue_index,
+        });
+        Ok(())
+    }
+
+    async fn apply_volume_to_sinks(&mut self, volume: u8) -> Result<(), PlaybackError> {
+        if self.sinks.is_empty() {
+            return Ok(());
+        }
+        let mut errors = 0;
+        let total = self.sinks.len();
+        for sink in self.sinks.iter_mut() {
+            if let Err(e) = sink.set_volume(volume).await {
+                warn!("sink {} set_volume error: {}", sink.id(), e);
+                errors += 1;
+            }
+        }
+        if errors == total {
+            self.output_health = "failed".to_string();
+            Err(PlaybackError::AllOutputsFailed)
+        } else {
+            if errors > 0 {
+                self.output_health = "partial".to_string();
+            }
+            Ok(())
         }
     }
 
@@ -1409,6 +2050,30 @@ impl PlaybackEngineHandle {
         rx.await.map_err(|_| PlaybackError::ChannelClosed)?
     }
 
+    pub async fn mute(&self) -> Result<u8, PlaybackError> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(EngineCommand::Mute {
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: tx,
+            })
+            .await
+            .map_err(|_| PlaybackError::ChannelClosed)?;
+        rx.await.map_err(|_| PlaybackError::ChannelClosed)?
+    }
+
+    pub async fn unmute(&self) -> Result<u8, PlaybackError> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(EngineCommand::Unmute {
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: tx,
+            })
+            .await
+            .map_err(|_| PlaybackError::ChannelClosed)?;
+        rx.await.map_err(|_| PlaybackError::ChannelClosed)?
+    }
+
     pub async fn set_shuffle(&self, shuffle: bool) -> Result<(), PlaybackError> {
         let (tx, rx) = oneshot::channel();
         self.sender
@@ -1447,6 +2112,94 @@ impl PlaybackEngineHandle {
                 tracks,
                 current_index,
                 current_track_id,
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: tx,
+            })
+            .await
+            .map_err(|_| PlaybackError::ChannelClosed)?;
+        rx.await.map_err(|_| PlaybackError::ChannelClosed)?
+    }
+
+    pub async fn set_queue_and_jump(
+        &self,
+        tracks: Vec<Track>,
+        index: usize,
+        position_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(EngineCommand::SetQueueAndJump {
+                tracks,
+                index,
+                position_ms,
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: tx,
+            })
+            .await
+            .map_err(|_| PlaybackError::ChannelClosed)?;
+        rx.await.map_err(|_| PlaybackError::ChannelClosed)?
+    }
+
+    pub async fn set_queue_and_seek(
+        &self,
+        tracks: Vec<Track>,
+        current_index: usize,
+        current_track_id: Option<Uuid>,
+        position_ms: u64,
+    ) -> Result<(), PlaybackError> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(EngineCommand::SetQueueAndSeek {
+                tracks,
+                current_index,
+                current_track_id,
+                position_ms,
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: tx,
+            })
+            .await
+            .map_err(|_| PlaybackError::ChannelClosed)?;
+        rx.await.map_err(|_| PlaybackError::ChannelClosed)?
+    }
+
+    pub async fn insert_queue_items(
+        &self,
+        tracks: Vec<Track>,
+        insert_index: usize,
+        inserted_count: usize,
+        current_index: usize,
+        current_track_id: Option<Uuid>,
+        place_next_in_play_order: bool,
+    ) -> Result<(), PlaybackError> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(EngineCommand::InsertQueueItems {
+                tracks,
+                insert_index,
+                inserted_count,
+                current_index,
+                current_track_id,
+                place_next_in_play_order,
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: tx,
+            })
+            .await
+            .map_err(|_| PlaybackError::ChannelClosed)?;
+        rx.await.map_err(|_| PlaybackError::ChannelClosed)?
+    }
+
+    pub async fn remove_queue_item(
+        &self,
+        removed_index: usize,
+        removed_track_id: Uuid,
+        remaining_tracks: Vec<Track>,
+    ) -> Result<(), PlaybackError> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(EngineCommand::RemoveQueueItem {
+                removed_index,
+                removed_track_id,
+                remaining_tracks,
                 origin: crate::model::CommandOrigin::Local,
                 respond_to: tx,
             })
@@ -1655,5 +2408,453 @@ mod tests {
             .try_recv()
             .expect("should receive autonomous event");
         assert_eq!(te.origin, remote_origin);
+    }
+
+    #[tokio::test]
+    async fn test_r13_02_remove_active_middle_track_advances_to_d_not_b() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+        let c = make_dummy_track("C");
+        let d = make_dummy_track("D");
+        let e = make_dummy_track("E");
+
+        engine.queue = vec![a.clone(), b.clone(), c.clone(), d.clone(), e.clone()];
+        engine.queue_index = 2;
+        engine.recompute_play_order(2);
+        engine.current_track = Some(c.clone());
+        engine.state = PlaybackLifecycle::Playing;
+
+        // Remove active track C (index 2)
+        engine
+            .handle_remove_queue_item(2, c.id, vec![a.clone(), b.clone(), d.clone(), e.clone()])
+            .await
+            .unwrap();
+        assert_eq!(
+            engine.current_track.as_ref().map(|t| t.id),
+            Some(d.id),
+            "removing active C must advance to D, never back to A or B"
+        );
+        assert_eq!(engine.queue_index, 2);
+        assert_eq!(engine.play_order_pos, 2);
+
+        // Subsequent Next must advance from D -> E (never B!)
+        let (resp_tx, resp_rx) = oneshot::channel();
+        engine
+            .handle_command(EngineCommand::Next {
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: resp_tx,
+            })
+            .await;
+        resp_rx.await.unwrap().unwrap();
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(e.id));
+    }
+
+    #[tokio::test]
+    async fn test_r13_02_remove_active_paused_and_stopped_never_autoplays() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+        let c = make_dummy_track("C");
+
+        // Paused on A -> remove A -> selects B and stays Paused
+        engine.queue = vec![a.clone(), b.clone(), c.clone()];
+        engine.queue_index = 0;
+        engine.recompute_play_order(0);
+        engine.current_track = Some(a.clone());
+        engine.state = PlaybackLifecycle::Paused;
+
+        engine
+            .handle_remove_queue_item(0, a.id, vec![b.clone(), c.clone()])
+            .await
+            .unwrap();
+        assert_eq!(engine.state, PlaybackLifecycle::Paused);
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(b.id));
+
+        // Stopped on B -> remove B -> selects C and stays Stopped
+        engine.state = PlaybackLifecycle::Stopped;
+        engine
+            .handle_remove_queue_item(0, b.id, vec![c.clone()])
+            .await
+            .unwrap();
+        assert_eq!(engine.state, PlaybackLifecycle::Stopped);
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(c.id));
+    }
+
+    #[tokio::test]
+    async fn test_r13_02_remove_last_and_only_track_respects_repeat_policies() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+
+        // Repeat::One on last track B -> MUST NOT repeat deleted B, must stop cleanly
+        engine.queue = vec![a.clone(), b.clone()];
+        engine.queue_index = 1;
+        engine.recompute_play_order(1);
+        engine.current_track = Some(b.clone());
+        engine.repeat = RepeatMode::One;
+        engine.state = PlaybackLifecycle::Playing;
+
+        engine
+            .handle_remove_queue_item(1, b.id, vec![a.clone()])
+            .await
+            .unwrap();
+        assert_eq!(engine.state, PlaybackLifecycle::Stopped);
+        assert_eq!(engine.current_track, None);
+
+        // Repeat::All on last track B -> wraps cleanly to A
+        engine.queue = vec![a.clone(), b.clone()];
+        engine.queue_index = 1;
+        engine.recompute_play_order(1);
+        engine.current_track = Some(b.clone());
+        engine.repeat = RepeatMode::All;
+        engine.state = PlaybackLifecycle::Playing;
+
+        engine
+            .handle_remove_queue_item(1, b.id, vec![a.clone()])
+            .await
+            .unwrap();
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(a.id));
+        assert_eq!(engine.queue_index, 0);
+
+        // Removing the ONLY track in queue under Repeat::All -> stops cleanly with empty queue
+        engine
+            .handle_remove_queue_item(0, a.id, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(engine.state, PlaybackLifecycle::Stopped);
+        assert_eq!(engine.current_track, None);
+        assert!(engine.queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_r13_02_remove_active_under_shuffle_follows_logical_play_order() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+        let c = make_dummy_track("C");
+        let d = make_dummy_track("D");
+
+        // Explicit shuffled play_order: C(2) -> A(0) -> D(3) -> B(1)
+        engine.queue = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+        engine.shuffle = true;
+        engine.play_order = vec![2, 0, 3, 1];
+        engine.play_order_pos = 0;
+        engine.queue_index = 2;
+        engine.current_track = Some(c.clone());
+        engine.state = PlaybackLifecycle::Playing;
+
+        // Removing active C(2) MUST advance to next in shuffle play_order -> A(0), then D -> B!
+        engine
+            .handle_remove_queue_item(2, c.id, vec![a.clone(), b.clone(), d.clone()])
+            .await
+            .unwrap();
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(a.id));
+        assert_eq!(engine.play_order, vec![0, 2, 1]);
+        assert_eq!(engine.play_order_pos, 0);
+
+        // Next -> D (now at queue index 2)
+        let (tx1, rx1) = oneshot::channel();
+        engine
+            .handle_command(EngineCommand::Next {
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: tx1,
+            })
+            .await;
+        rx1.await.unwrap().unwrap();
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(d.id));
+
+        // Next -> B (now at queue index 1)
+        let (tx2, rx2) = oneshot::channel();
+        engine
+            .handle_command(EngineCommand::Next {
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: tx2,
+            })
+            .await;
+        rx2.await.unwrap().unwrap();
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(b.id));
+    }
+
+    #[tokio::test]
+    async fn test_r13_02_remove_non_active_before_and_after_preserves_position_and_next() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+        let c = make_dummy_track("C");
+        let d = make_dummy_track("D");
+
+        engine.queue = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+        engine.queue_index = 2;
+        engine.recompute_play_order(2);
+        engine.current_track = Some(c.clone());
+        engine.base_position_ms = 42_000;
+        engine.state = PlaybackLifecycle::Paused;
+
+        // Delete A (index 0, before C): C stays active at index 1, position 42_000 untouched
+        engine
+            .handle_remove_queue_item(0, a.id, vec![b.clone(), c.clone(), d.clone()])
+            .await
+            .unwrap();
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(c.id));
+        assert_eq!(engine.queue_index, 1);
+        assert_eq!(engine.base_position_ms, 42_000);
+        assert_eq!(engine.state, PlaybackLifecycle::Paused);
+
+        // Next advances cleanly to D
+        let (tx1, rx1) = oneshot::channel();
+        engine
+            .handle_command(EngineCommand::Next {
+                origin: crate::model::CommandOrigin::Local,
+                respond_to: tx1,
+            })
+            .await;
+        rx1.await.unwrap().unwrap();
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(d.id));
+    }
+
+    #[tokio::test]
+    async fn test_r13_02_eof_after_removing_active_track_advances_without_backtracking() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+        let c = make_dummy_track("C");
+        let d = make_dummy_track("D");
+
+        // [A, B, C*, D] -> delete C -> D selected -> EOF on D with Repeat::Off -> Ended (NEVER B!)
+        engine.queue = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+        engine.queue_index = 2;
+        engine.recompute_play_order(2);
+        engine.current_track = Some(c.clone());
+        engine.state = PlaybackLifecycle::Playing;
+
+        engine
+            .handle_remove_queue_item(2, c.id, vec![a.clone(), b.clone(), d.clone()])
+            .await
+            .unwrap();
+        assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(d.id));
+
+        // Trigger EOF on D
+        engine.handle_eof().await;
+        assert_eq!(
+            engine.state,
+            PlaybackLifecycle::Ended,
+            "EOF on D after deleting C must reach Ended, never backtrack to B"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_r171_ms009_eof_advance_failure_preserves_queue_index_coherence() {
+        let (_tx, rx) = mpsc::channel(16);
+        let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+
+        // Playing A (index 0) with no sinks (simulates sink preparation failure on advance to B)
+        engine.queue = vec![a.clone(), b.clone()];
+        engine.queue_index = 0;
+        engine.recompute_play_order(0);
+        engine.current_track = Some(a.clone());
+        engine.state = PlaybackLifecycle::Playing;
+
+        engine.handle_eof().await;
+        assert_eq!(engine.state, PlaybackLifecycle::Failed);
+        assert_eq!(
+            engine.current_track.as_ref().map(|t| t.id),
+            Some(a.id),
+            "current_track remains A when EOF advance fails"
+        );
+        assert_eq!(
+            engine.queue_index, 0,
+            "MS-009: queue_index must roll back to 0 when EOF auto-advance fails so it never diverges from current_track"
+        );
+        assert_eq!(engine.play_order_pos, 0);
+    }
+
+    #[tokio::test]
+    async fn test_r172_05_repeat_all_shuffle_eof_and_next_prev_jump_rollbacks_are_coherent() {
+        // Minimal mock sink that ALWAYS fails prepare() so we exercise non-empty sink prepare failures
+        struct AlwaysFailPrepareSink;
+        #[async_trait::async_trait]
+        impl AudioSink for AlwaysFailPrepareSink {
+            fn id(&self) -> &str {
+                "r172-always-fail-sink"
+            }
+            fn kind(&self) -> crate::SinkKind {
+                crate::SinkKind::Receiver
+            }
+            async fn prepare(&mut self, _fmt: PcmFormat) -> Result<(), PlaybackError> {
+                Err(PlaybackError::PlaybackFailed(
+                    "injected prepare failure".into(),
+                ))
+            }
+            async fn write_pcm(&mut self, _data: &[u8]) -> Result<usize, PlaybackError> {
+                Ok(0)
+            }
+            async fn pause(&mut self) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            async fn resume(&mut self) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            async fn set_volume(&mut self, _v: u8) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            async fn health(&self) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            async fn stop(&mut self) -> Result<(), PlaybackError> {
+                Ok(())
+            }
+            fn snapshot(&self) -> SinkSnapshot {
+                SinkSnapshot {
+                    sink_id: "r172-always-fail-sink".into(),
+                    kind: crate::SinkKind::Receiver,
+                    state: SinkState::Ready,
+                    bytes_received: 0,
+                    bytes_sent_to_transport: 0,
+                    muted: false,
+                    last_error: None,
+                }
+            }
+        }
+
+        let a = make_dummy_track("A");
+        let b = make_dummy_track("B");
+        let c = make_dummy_track("C");
+        let d = make_dummy_track("D");
+
+        // 1. Repeat All + Shuffle at end of cycle: EOF auto-advance failure MUST restore play_order,
+        //    play_order_pos, queue_index, and keep current_track coherent!
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone(), c.clone(), d.clone()];
+            engine.shuffle = true;
+            engine.repeat = RepeatMode::All;
+            let original_order = vec![2, 0, 3, 1];
+            engine.play_order = original_order.clone();
+            engine.play_order_pos = 3; // last item of cycle (index 1 = B)
+            engine.queue_index = 1;
+            engine.current_track = Some(b.clone());
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            engine.handle_eof().await;
+            assert_eq!(engine.state, PlaybackLifecycle::Failed);
+            assert_eq!(
+                engine.play_order, original_order,
+                "R172-05: RepeatAll+Shuffle EOF rollback MUST restore prior play_order"
+            );
+            assert_eq!(engine.play_order_pos, 3);
+            assert_eq!(engine.queue_index, 1);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(b.id));
+        }
+
+        // 2. Repeat One EOF failure preserves track & queue_index
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone()];
+            engine.repeat = RepeatMode::One;
+            engine.play_order = vec![0, 1];
+            engine.play_order_pos = 0;
+            engine.queue_index = 0;
+            engine.current_track = Some(a.clone());
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            engine.handle_eof().await;
+            assert_eq!(engine.state, PlaybackLifecycle::Failed);
+            assert_eq!(engine.queue_index, 0);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(a.id));
+        }
+
+        // 3. EngineCommand::Next (RepeatAll + Shuffle cycle wrap) rollback on sink prepare error
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone(), c.clone()];
+            engine.shuffle = true;
+            engine.repeat = RepeatMode::All;
+            let original_order = vec![1, 2, 0];
+            engine.play_order = original_order.clone();
+            engine.play_order_pos = 2;
+            engine.queue_index = 0;
+            engine.current_track = Some(a.clone());
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            let (tx1, rx1) = oneshot::channel();
+            engine
+                .handle_command(EngineCommand::Next {
+                    origin: crate::model::CommandOrigin::Local,
+                    respond_to: tx1,
+                })
+                .await;
+            assert!(rx1.await.unwrap().is_err());
+            assert_eq!(engine.play_order, original_order);
+            assert_eq!(engine.play_order_pos, 2);
+            assert_eq!(engine.queue_index, 0);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(a.id));
+        }
+
+        // 4. EngineCommand::Previous rollback on sink prepare error
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone()];
+            engine.play_order = vec![0, 1];
+            engine.play_order_pos = 1;
+            engine.queue_index = 1;
+            engine.current_track = Some(b.clone());
+            engine.base_position_ms = 500;
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            let (tx1, rx1) = oneshot::channel();
+            engine
+                .handle_command(EngineCommand::Previous {
+                    origin: crate::model::CommandOrigin::Local,
+                    respond_to: tx1,
+                })
+                .await;
+            assert!(rx1.await.unwrap().is_err());
+            assert_eq!(engine.play_order_pos, 1);
+            assert_eq!(engine.queue_index, 1);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(b.id));
+        }
+
+        // 5. EngineCommand::JumpToIndex rollback on sink prepare error
+        {
+            let (_tx, rx) = mpsc::channel(16);
+            let mut engine = PlaybackEngine::new(rx, Arc::new(DummyResolver), PcmFormat::default());
+            engine.queue = vec![a.clone(), b.clone(), c.clone()];
+            engine.play_order = vec![0, 1, 2];
+            engine.play_order_pos = 0;
+            engine.queue_index = 0;
+            engine.current_track = Some(a.clone());
+            engine.state = PlaybackLifecycle::Playing;
+            engine.sinks = vec![Box::new(AlwaysFailPrepareSink)];
+
+            let (tx1, rx1) = oneshot::channel();
+            engine
+                .handle_command(EngineCommand::JumpToIndex {
+                    index: 2,
+                    origin: crate::model::CommandOrigin::Local,
+                    respond_to: tx1,
+                })
+                .await;
+            assert!(rx1.await.unwrap().is_err());
+            assert_eq!(engine.play_order_pos, 0);
+            assert_eq!(engine.queue_index, 0);
+            assert_eq!(engine.current_track.as_ref().map(|t| t.id), Some(a.id));
+        }
     }
 }

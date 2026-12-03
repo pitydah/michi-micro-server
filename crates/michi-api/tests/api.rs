@@ -2954,7 +2954,7 @@ async fn test_v1_autonomous_playback_state_independent() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let state: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert_eq!(state["state"], "paused");
+    assert_eq!(state["state"], "stopped");
     assert!(state["track_id"].is_null());
 
     // Control: play without output target returns fail-closed BAD_REQUEST
@@ -2972,7 +2972,7 @@ async fn test_v1_autonomous_playback_state_independent() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-    // Verify state remains paused
+    // Verify state remains stopped
     let resp = app
         .clone()
         .oneshot(
@@ -2984,7 +2984,7 @@ async fn test_v1_autonomous_playback_state_independent() {
         .await
         .unwrap();
     let state: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert_eq!(state["state"], "paused");
+    assert_eq!(state["state"], "stopped");
     assert_eq!(state["playing"], false);
 
     // Control: pause
@@ -3093,7 +3093,7 @@ async fn test_v1_autonomous_playback_state_independent() {
         .await
         .unwrap();
     let state: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert_eq!(state["state"], "paused");
+    assert_eq!(state["state"], "stopped");
     assert_eq!(state["position_ms"], 0);
 }
 

@@ -272,44 +272,22 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
         info!("MICHI_MQTT_HOST not set, Home Assistant integration disabled");
     }
 
+    // Bind HTTP listener and mark ready BEFORE starting mDNS/Whisker advertising (R16-01/R16-02).
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let actual_port = listener.local_addr()?.port();
+    state
+        .http_listener_ready
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     info!("listening on http://0.0.0.0:{}", actual_port);
 
     let advertised_host = michi_connect::MichiConnect::resolve_lan_ip();
     info!("advertised LAN host: {}", advertised_host);
 
-    let michi_connect = michi_connect::MichiConnect::new_with_scent(
-        identity.clone(),
-        actual_port,
-        Some(advertised_host.clone()),
-        state.scent_store.clone(),
-    );
-    let _ = michi_connect.announce_mdns().await;
-
-    // Start persistent discovery runtime (Whisker multicast listener, mDNS resolver, Scent sweeper, bridge)
-    state.start_discovery_services();
-
-    // Spawn UDP multicast discovery announcer with cancellation on shutdown
-    let announcer_cancel = tokio_util::sync::CancellationToken::new();
-    let discovery_features = michi_api::server_caps::ServerCapabilities::from_state(&state)
-        .await
-        .discovery_features();
-    let announcer_handle = michi_connect.spawn_announcer(
-        actual_port,
-        Some(advertised_host),
-        discovery_features,
-        announcer_cancel.clone(),
-    );
-
-    // Graceful shutdown: SIGINT + SIGTERM
-    let shutdown_state = state.clone();
-    let shutdown_tx = state.tx.clone();
-    let shutdown_db = state.db.clone();
-
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    // Bind and activate AirCat HTTPS/TLS listener BEFORE advertising capabilities
+    // over mDNS/Whisker so AirCat capability flags are only published when TLS is active.
     if let Some(tls_info) = state.aircat_tls.read().await.clone() {
         let cert_bytes = std::fs::read(&tls_info.cert_path)?;
         let key_bytes = std::fs::read(&tls_info.key_path)?;
@@ -319,12 +297,16 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
         let key = rustls_pemfile::private_key(&mut key_bytes.as_slice())?.ok_or_else(|| {
             anyhow::anyhow!("no private key found in {}", tls_info.key_path.display())
         })?;
-        let tls_cfg = rustls::ServerConfig::builder()
+        let mut tls_cfg = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(certs, key)?;
+        // Explicitly negotiate HTTP/1.1 over TLS so RFC 6455 WebSocket upgrades (`wss://`)
+        // succeed reliably across Chromium, Android OkHttp, and rustls/tungstenite clients.
+        tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));
         let tls_addr = SocketAddr::from(([0, 0, 0, 0], tls_info.tls_port));
         let tls_listener = tokio::net::TcpListener::bind(tls_addr).await?;
+        state.set_aircat_tls_listener_ready(true);
         info!(
             "AirCat HTTPS/TLS listener active on https://0.0.0.0:{} (spki={})",
             tls_info.tls_port, tls_info.tls_spki_sha256
@@ -367,14 +349,110 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
                             let _ = hyper_util::server::conn::auto::Builder::new(
                                 hyper_util::rt::TokioExecutor::new(),
                             )
-                            .serve_connection(io, svc)
+                            .serve_connection_with_upgrades(io, svc)
                             .await;
                         });
                     }
                 }
             }
         });
+    } else {
+        info!(
+            "AirCat HTTPS/TLS listener not active (configure /config/tls.crt + /config/tls.key with matching SAN for AirCat original-file transfers)"
+        );
     }
+
+    // Use the single shared MichiConnect owned by AppState so /api/v1/discovery/status,
+    // /api/v1/server/info, /api/v1/diagnostics, and WebUI all observe live publisher telemetry.
+    let michi_connect = state.michi_connect.clone();
+    michi_connect.set_home_id(state.home_root_authority.home_id());
+
+    let explicit_advertise_host = std::env::var("MICHI_ADVERTISE_HOST")
+        .ok()
+        .filter(|h| !h.trim().is_empty());
+    let initial_caps = michi_api::server_caps::ServerCapabilities::from_state(&state).await;
+    let initial_features = initial_caps.discovery_features();
+    let initial_tls_ready = state.is_aircat_tls_ready().await;
+    let initial_tls_port = if initial_tls_ready {
+        state.aircat_tls.read().await.as_ref().map(|t| t.tls_port)
+    } else {
+        None
+    };
+    let mut active_cap_names: Vec<String> = initial_features
+        .iter()
+        .filter_map(|(k, v)| if *v { Some(k.clone()) } else { None })
+        .collect();
+    active_cap_names.sort();
+
+    if let Err(e) = michi_connect
+        .announce_mdns_with_config(michi_connect::MdnsPublishConfig {
+            port: actual_port,
+            server_boot_id: Some(state.queue_coordinator.server_boot_id().to_string()),
+            tls_ready: initial_tls_ready,
+            tls_port: initial_tls_port,
+            capabilities: active_cap_names,
+            explicit_host: explicit_advertise_host.clone(),
+        })
+        .await
+    {
+        warn!("initial mDNS publish failed (Whisker UDP multicast will continue): {e}");
+    }
+
+    // Start persistent discovery runtime (Whisker multicast listener, mDNS resolver, Scent sweeper, bridge)
+    state.start_discovery_services();
+
+    // Spawn R1.6 production Whisker UDP multicast announcer (fast bootstrap 0s/2s/5s + steady 30s±2s,
+    // per-interface IP_MULTICAST_IF, automatic IP-change + mDNS refresh, dynamic readiness/TLS state).
+    let announcer_cancel = tokio_util::sync::CancellationToken::new();
+    let provider_state = state.clone();
+    let provider_features = initial_features.clone();
+    let provider_tls_port = initial_tls_port;
+    let runtime_provider: Arc<dyn Fn() -> michi_connect::DiscoveryRuntimeSnapshot + Send + Sync> =
+        Arc::new(move || {
+            let ready = provider_state
+                .http_listener_ready
+                .load(std::sync::atomic::Ordering::SeqCst);
+            let tls_ready = provider_state
+                .aircat_tls_listener_ready
+                .load(std::sync::atomic::Ordering::Acquire)
+                && provider_tls_port.is_some();
+            let mut features = provider_features.clone();
+            // Keep AirCat/TLS capability flags strictly synced with real runtime TLS readiness
+            if !tls_ready {
+                features.insert("aircat_original_v1".into(), false);
+                features.insert("home_tls_spki_pinned".into(), false);
+                features.insert("aircat_manifest_v1".into(), false);
+                features.insert("aircat_authorize_v1".into(), false);
+                features.insert("aircat_original_download_v1".into(), false);
+            }
+            michi_connect::DiscoveryRuntimeSnapshot {
+                ready,
+                port: actual_port,
+                server_boot_id: Some(
+                    provider_state
+                        .queue_coordinator
+                        .server_boot_id()
+                        .to_string(),
+                ),
+                tls_ready,
+                tls_port: if tls_ready { provider_tls_port } else { None },
+                features,
+            }
+        });
+    let announcer_handle = michi_connect.spawn_announcer_with_provider(
+        explicit_advertise_host,
+        michi_identity::discovery::MULTICAST_GROUP
+            .parse()
+            .expect("canonical multicast group"),
+        michi_identity::discovery::MULTICAST_PORT,
+        runtime_provider,
+        announcer_cancel.clone(),
+    );
+
+    // Graceful shutdown: SIGINT + SIGTERM
+    let shutdown_state = state.clone();
+    let shutdown_tx = state.tx.clone();
+    let shutdown_db = state.db.clone();
 
     axum::serve(
         listener,

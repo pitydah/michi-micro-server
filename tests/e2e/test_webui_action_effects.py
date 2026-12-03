@@ -717,6 +717,9 @@ class TestWebUIActionContractsComprehensive:
         WEBUI-ACT-ML-002: michilink.self_test (GET /api/v1/link/self-test)
         WEBUI-ACT-ML-003: michilink.device_revoke (POST /api/v1/devices/revoke)
         WEBUI-ACT-ML-004: michilink.aircat_status (GET /api/v1/aircat/status)
+        WEBUI-ACT-ML-005: michilink.home_qr_generate (GET /api/v1/aircat/enrollment-qr)
+        WEBUI-ACT-ML-006: michilink.home_pending_refresh (GET /api/v1/home/enrollment/pending)
+        WEBUI-ACT-ML-007: michilink.pin_sessions_refresh (GET /api/v1/pair/sessions)
         WEBUI-ACT-RX-001: receivers.discover (POST /api/v1/devices/discover)
         WEBUI-ACT-RX-002: receivers.auth (POST /api/v1/receivers/:id/auth)
         WEBUI-ACT-RX-003: home.revoke (POST /api/v1/home/revoke)
@@ -888,6 +891,7 @@ class TestWebUIActionContractsComprehensive:
         WEBUI-ACT-BK-003: backup.restore (POST /api/v1/backup/restore)
         WEBUI-ACT-BK-004: backup.verify (GET /api/v1/backup/verify)
         WEBUI-ACT-DG-001: diagnostics.refresh (GET /api/v1/diagnostics)
+        WEBUI-ACT-DG-002: diagnostics.discovery_refresh (GET /api/v1/discovery/status)
         WEBUI-ACT-JB-001: jobs.refresh (GET /api/v1/jobs)
         WEBUI-ACT-JB-002: jobs.cancel (POST /api/v1/jobs/:id/cancel)
         WEBUI-ACT-HS-001: history.export (GET /api/v1/history/export)
@@ -897,6 +901,9 @@ class TestWebUIActionContractsComprehensive:
         # Diagnostics
         status, _ = _get(opener, "/api/v1/diagnostics")
         assert status == 200
+        status, disc_body = _get(opener, "/api/v1/discovery/status")
+        assert status == 200
+        assert "whisker" in disc_body and "mdns" in disc_body
 
         # Jobs
         status, _ = _get(opener, "/api/v1/jobs")

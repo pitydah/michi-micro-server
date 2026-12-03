@@ -64,3 +64,7 @@ htmlcov/
 # Python
 __pycache__/
 *.pyc
+.venv-sim/
+
+# Isolated R1.7 interop lab runtime data (generated CA keys, SQLite, WAV fixtures)
+deploy/lab/lab-data/

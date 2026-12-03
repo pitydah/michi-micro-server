@@ -154,9 +154,15 @@ pub struct EngineSnapshot {
     pub generation_id: u64,
     pub track_id: Option<Uuid>,
     pub current_track: Option<Track>,
+    #[serde(default)]
+    pub queue_index: Option<usize>,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub volume: u8,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub previous_volume: Option<u8>,
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub output: Option<PlaybackOutputDescription>,
@@ -181,9 +187,12 @@ impl Default for EngineSnapshot {
             generation_id: 0,
             track_id: None,
             current_track: None,
+            queue_index: None,
             position_ms: 0,
             duration_ms: None,
             volume: 80,
+            muted: false,
+            previous_volume: Some(80),
             shuffle: false,
             repeat: RepeatMode::Off,
             output: None,
@@ -345,6 +354,14 @@ pub enum EngineCommand {
         origin: CommandOrigin,
         respond_to: oneshot::Sender<Result<(), PlaybackError>>,
     },
+    Mute {
+        origin: CommandOrigin,
+        respond_to: oneshot::Sender<Result<u8, PlaybackError>>,
+    },
+    Unmute {
+        origin: CommandOrigin,
+        respond_to: oneshot::Sender<Result<u8, PlaybackError>>,
+    },
     SetShuffle {
         shuffle: bool,
         origin: CommandOrigin,
@@ -359,6 +376,38 @@ pub enum EngineCommand {
         tracks: Vec<Track>,
         current_index: usize,
         current_track_id: Option<Uuid>,
+        origin: CommandOrigin,
+        respond_to: oneshot::Sender<Result<(), PlaybackError>>,
+    },
+    SetQueueAndJump {
+        tracks: Vec<Track>,
+        index: usize,
+        position_ms: u64,
+        origin: CommandOrigin,
+        respond_to: oneshot::Sender<Result<(), PlaybackError>>,
+    },
+    SetQueueAndSeek {
+        tracks: Vec<Track>,
+        current_index: usize,
+        current_track_id: Option<Uuid>,
+        position_ms: u64,
+        origin: CommandOrigin,
+        respond_to: oneshot::Sender<Result<(), PlaybackError>>,
+    },
+    InsertQueueItems {
+        tracks: Vec<Track>,
+        insert_index: usize,
+        inserted_count: usize,
+        current_index: usize,
+        current_track_id: Option<Uuid>,
+        place_next_in_play_order: bool,
+        origin: CommandOrigin,
+        respond_to: oneshot::Sender<Result<(), PlaybackError>>,
+    },
+    RemoveQueueItem {
+        removed_index: usize,
+        removed_track_id: Uuid,
+        remaining_tracks: Vec<Track>,
         origin: CommandOrigin,
         respond_to: oneshot::Sender<Result<(), PlaybackError>>,
     },
@@ -383,9 +432,15 @@ impl EngineCommand {
             | EngineCommand::Previous { origin, .. }
             | EngineCommand::Stop { origin, .. }
             | EngineCommand::SetVolume { origin, .. }
+            | EngineCommand::Mute { origin, .. }
+            | EngineCommand::Unmute { origin, .. }
             | EngineCommand::SetShuffle { origin, .. }
             | EngineCommand::SetRepeat { origin, .. }
-            | EngineCommand::SetQueue { origin, .. } => origin.clone(),
+            | EngineCommand::SetQueue { origin, .. }
+            | EngineCommand::SetQueueAndJump { origin, .. }
+            | EngineCommand::SetQueueAndSeek { origin, .. }
+            | EngineCommand::InsertQueueItems { origin, .. }
+            | EngineCommand::RemoveQueueItem { origin, .. } => origin.clone(),
             EngineCommand::GetSnapshot { .. } | EngineCommand::Shutdown { .. } => {
                 CommandOrigin::Local
             }

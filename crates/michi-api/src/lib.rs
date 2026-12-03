@@ -31,6 +31,7 @@ pub mod aircat_original_file;
 pub mod aircat_producer_security;
 pub mod assets;
 pub mod auth;
+pub mod home_tls_policy;
 mod library;
 mod openapi;
 mod players;
@@ -107,6 +108,8 @@ pub struct AppState {
     pub pairing_display: Arc<RwLock<Option<String>>>,
     /// Testability observer mapping session_id -> PIN for safe concurrent pairing.
     pub pairing_sessions_display: Arc<RwLock<HashMap<String, String>>>,
+    /// Bounded, lifecycle-aware administrative pairing display store (R1.7.3).
+    pub pairing_session_store: Arc<RwLock<routes::v1::pair::PairingSessionDisplayStore>>,
     /// Real autonomous playback engine handle.
     pub playback_engine: michi_playback::PlaybackEngineHandle,
     /// Playback projection coordinator for authorative single-writer persistence.
@@ -123,6 +126,12 @@ pub struct AppState {
     pub pending_transfers: Arc<michi_sync::playback_transfer::PendingTransferStore>,
     /// Shared in-memory Scent presence store tracking live signed peer announcements.
     pub scent_store: Arc<michi_connect::ScentStore>,
+    /// Shared production Whisker + mDNS discovery publisher owned by the server runtime (R16-01..06).
+    pub michi_connect: Arc<michi_connect::MichiConnect>,
+    /// True once the primary HTTP listener is bound and serving requests (or in test routers).
+    pub http_listener_ready: Arc<std::sync::atomic::AtomicBool>,
+    /// Bounded per-IP rate limiter for public R1.7 `POST /api/v1/identity/prove`.
+    pub identity_proof_attempts: Arc<std::sync::Mutex<HashMap<String, (u32, Instant)>>>,
     /// Observable metrics for Whisker UDP multicast discovery.
     pub whisker_metrics: Arc<michi_connect::WhiskerMetrics>,
     /// Per-module transition mutexes to serialize lifecycle changes without holding global locks during I/O.
@@ -136,13 +145,66 @@ pub struct AppState {
     pub server_membership: michi_identity::DeviceMembershipDto,
     /// On-demand, bounded original-file snapshot and anti-replay state.
     pub aircat_security: Arc<aircat_producer_security::AirCatProducerSecurityState>,
+    /// Bounded server-issued Home enrollment QR nonces (`nonce_base64_url -> expires_at_millis`)
+    /// so `POST /api/v1/aircat/enrollment-qr/svg` enforces nonce provenance, not only syntax (S731-07).
+    pub issued_enrollment_qr_nonces: Arc<std::sync::Mutex<HashMap<String, i64>>>,
     /// Real HTTPS/TLS configuration and RFC 7469 SPKI SHA-256 pin when TLS is active.
     pub aircat_tls: Arc<RwLock<Option<AirCatTlsInfo>>>,
+    /// True ONLY once the real tokio-rustls HTTPS listener is bound and serving.
+    pub aircat_tls_listener_ready: Arc<std::sync::atomic::AtomicBool>,
+    /// Single authoritative coordinator for active queue mutations, monotonic versioning,
+    /// and fail-closed degraded state detection when SQLite and PlaybackEngine diverge.
+    pub queue_coordinator: Arc<playback_queue::ActiveQueueCoordinator>,
 }
 
 /// Marker inserted into request extensions exclusively by the HTTPS/TLS accept loop.
 #[derive(Clone, Copy, Debug)]
 pub struct AirCatTlsVerifiedConnection;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsTrustMode {
+    /// Legacy coarse structural indicator: CA-issued certificate with a verified
+    /// X.509 chain present. NEVER implies Android default X509TrustManager acceptance.
+    CaChained,
+    /// Single self-signed or self-issued leaf certificate. Android's default
+    /// X509TrustManager rejects self-signed certificates even with matching SAN + SPKI pin.
+    #[default]
+    SelfSigned,
+    /// CA-issued leaf without a complete/valid verified chain (missing intermediate,
+    /// out-of-order chain, expired intermediate, or signature verification failure).
+    IncompleteChain,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsCertificateProfile {
+    /// Single self-issued leaf whose cryptographic signature verifies against its own SPKI.
+    SelfSignedVerified,
+    /// Leaf has issuer == subject (self-issued), but cryptographic self-signature did not verify.
+    SelfIssuedUnverified,
+    /// CA-issued leaf accompanied by an ordered, valid, cryptographically verified chain.
+    CaIssuedChainPresent,
+    /// CA-issued leaf missing issuer/intermediate certs, out of order, expired intermediate,
+    /// non-CA intermediate, or failed cryptographic chain verification.
+    IncompleteChain,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AndroidTrustVerificationStatus {
+    /// Server has NOT verified trust against Android's platform X509TrustManager.
+    /// Presenting a CA chain never proves Android default trust acceptance.
+    #[default]
+    NotVerified,
+    /// Verified cryptographically against an explicit trust root bundle.
+    VerifiedWithExplicitTrustRoots,
+    /// Known incompatible with default Android trust (e.g., self-signed, broken chain,
+    /// or failed explicit trust root verification).
+    VerificationFailed,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AirCatTlsInfo {
@@ -151,6 +213,339 @@ pub struct AirCatTlsInfo {
     pub cert_path: std::path::PathBuf,
     pub key_path: std::path::PathBuf,
     pub tls_port: u16,
+    #[serde(default)]
+    pub tls_trust_mode: TlsTrustMode,
+    #[serde(default)]
+    pub certificate_profile: TlsCertificateProfile,
+    #[serde(default)]
+    pub chain_cryptographically_verified: bool,
+    #[serde(default)]
+    pub android_trust_verification_status: AndroidTrustVerificationStatus,
+    #[serde(default)]
+    pub cert_chain_len: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_not_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_not_after: Option<String>,
+}
+
+/// Verified X.509 metadata extracted from a PEM certificate chain and private key.
+/// Strictly separates TLS readiness, X.509 structure/chain verification, SPKI pin,
+/// and Android client trust verification (never inferring Android trust from chain presence).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedX509Metadata {
+    pub tls_spki_sha256: String,
+    pub tls_trust_mode: TlsTrustMode,
+    pub certificate_profile: TlsCertificateProfile,
+    pub chain_cryptographically_verified: bool,
+    pub android_trust_verification_status: AndroidTrustVerificationStatus,
+    pub cert_chain_len: usize,
+    pub not_before: chrono::DateTime<chrono::Utc>,
+    pub not_after: chrono::DateTime<chrono::Utc>,
+}
+
+/// Validates a PEM certificate chain + private key for AirCat/Home HTTPS:
+/// 1. Parses PEM certs (>= 1) and private key, verifying cryptographic cert/key match via rustls.
+/// 2. Verifies leaf X.509 validity window (`notBefore <= now <= notAfter`).
+/// 3. Verifies leaf X.509 v3 SubjectAltName covers `pinned_base_url` host/IP.
+/// 4. Verifies leaf ExtendedKeyUsage permits `serverAuth` when the EKU extension is present.
+/// 5. Computes RFC 7469 SPKI SHA-256 pin and cryptographically classifies `TlsCertificateProfile`
+///    and `AndroidTrustVerificationStatus` without inferring Android default trust from chain presence.
+pub fn validate_x509_for_home_tls(
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    pinned_base_url: &str,
+    now_utc: chrono::DateTime<chrono::Utc>,
+) -> Result<VerifiedX509Metadata, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut std::io::Cursor::new(cert_pem))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("invalid TLS certificate PEM: {e}"))?;
+    if certs.is_empty() {
+        return Err("no X.509 certificate found in TLS cert PEM".into());
+    }
+    let key = rustls_pemfile::private_key(&mut std::io::Cursor::new(key_pem))
+        .map_err(|e| format!("invalid TLS private key PEM: {e}"))?
+        .ok_or_else(|| "no private key found in TLS key PEM".to_string())?;
+
+    // Verify cert chain + key match cryptographically via rustls ServerConfig
+    let cert_chain_len = certs.len();
+    let leaf_der = certs[0].as_ref().to_vec();
+    rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs.clone(), key)
+        .map_err(|e| format!("TLS certificate and private key mismatch or invalid: {e}"))?;
+
+    let tls_spki_sha256 = extract_spki_sha256_from_pem(&leaf_der)
+        .ok_or_else(|| "failed to extract SPKI SHA-256 from leaf X.509 certificate".to_string())?;
+
+    let (not_before, not_after) = extract_x509_validity(&leaf_der)
+        .ok_or_else(|| "failed to parse X.509 validity window (notBefore/notAfter)".to_string())?;
+    if now_utc < not_before {
+        return Err(format!(
+            "TLS certificate is not yet valid (notBefore={})",
+            not_before.to_rfc3339()
+        ));
+    }
+    if now_utc > not_after {
+        return Err(format!(
+            "TLS certificate is expired (notAfter={})",
+            not_after.to_rfc3339()
+        ));
+    }
+
+    if !validate_x509_san_for_url(&leaf_der, pinned_base_url) {
+        return Err(format!(
+            "X.509 SubjectAltName does not match pinned_base_url '{pinned_base_url}'"
+        ));
+    }
+
+    if !x509_eku_permits_server_auth(&leaf_der) {
+        return Err(
+            "X.509 ExtendedKeyUsage on leaf certificate does not permit TLS serverAuth".into(),
+        );
+    }
+
+    let self_issued = is_x509_self_issued(&leaf_der);
+    let (
+        certificate_profile,
+        chain_cryptographically_verified,
+        tls_trust_mode,
+        android_trust_verification_status,
+    ) = if cert_chain_len == 1 {
+        match self_issued {
+            Some(true) => {
+                if verify_x509_signature_by_issuer(&leaf_der, &leaf_der) {
+                    (
+                        TlsCertificateProfile::SelfSignedVerified,
+                        false,
+                        TlsTrustMode::SelfSigned,
+                        AndroidTrustVerificationStatus::VerificationFailed,
+                    )
+                } else {
+                    (
+                        TlsCertificateProfile::SelfIssuedUnverified,
+                        false,
+                        TlsTrustMode::SelfSigned,
+                        AndroidTrustVerificationStatus::VerificationFailed,
+                    )
+                }
+            }
+            Some(false) => {
+                // CA-issued leaf presented without any intermediate/issuer certificate.
+                // Chain is incomplete locally; Android trust is not verified.
+                (
+                    TlsCertificateProfile::IncompleteChain,
+                    false,
+                    TlsTrustMode::IncompleteChain,
+                    AndroidTrustVerificationStatus::NotVerified,
+                )
+            }
+            None => (
+                TlsCertificateProfile::Unknown,
+                false,
+                TlsTrustMode::SelfSigned,
+                AndroidTrustVerificationStatus::VerificationFailed,
+            ),
+        }
+    } else if self_issued == Some(true) {
+        // Multi-cert PEM starting with a self-issued leaf is structurally invalid as a CA chain
+        let profile = if verify_x509_signature_by_issuer(&leaf_der, &leaf_der) {
+            TlsCertificateProfile::SelfSignedVerified
+        } else {
+            TlsCertificateProfile::SelfIssuedUnverified
+        };
+        (
+            profile,
+            false,
+            TlsTrustMode::SelfSigned,
+            AndroidTrustVerificationStatus::VerificationFailed,
+        )
+    } else {
+        match verify_presented_ca_chain(&certs, pinned_base_url, now_utc) {
+            Ok(()) => (
+                TlsCertificateProfile::CaIssuedChainPresent,
+                true,
+                TlsTrustMode::CaChained,
+                // CRITICAL (R1.2-P0-B): A valid presented chain NEVER proves acceptance
+                // by Android's platform X509TrustManager (e.g. could be an unknown private CA).
+                AndroidTrustVerificationStatus::NotVerified,
+            ),
+            Err(reason) => {
+                tracing::warn!(
+                    pinned_base_url = %pinned_base_url,
+                    reason = %reason,
+                    "Presented X.509 chain failed structural/cryptographic verification"
+                );
+                (
+                    TlsCertificateProfile::IncompleteChain,
+                    false,
+                    TlsTrustMode::IncompleteChain,
+                    AndroidTrustVerificationStatus::VerificationFailed,
+                )
+            }
+        }
+    };
+
+    Ok(VerifiedX509Metadata {
+        tls_spki_sha256,
+        tls_trust_mode,
+        certificate_profile,
+        chain_cryptographically_verified,
+        android_trust_verification_status,
+        cert_chain_len,
+        not_before,
+        not_after,
+    })
+}
+
+/// Cryptographically verifies a presented PEM certificate chain against an explicit
+/// trust root PEM bundle (using `rustls-webpki`), validating chain signatures,
+/// BasicConstraints, KeyUsage/EKU `serverAuth`, validity windows, and SAN/hostname.
+/// Note: Passing against a custom test/private CA bundle NEVER proves acceptance by
+/// Android's default platform `X509TrustManager`.
+pub fn verify_x509_against_explicit_roots(
+    cert_pem: &[u8],
+    trust_roots_pem: &[u8],
+    pinned_base_url: &str,
+    now_utc: chrono::DateTime<chrono::Utc>,
+) -> Result<(), String> {
+    let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut std::io::Cursor::new(cert_pem))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("invalid certificate PEM: {e}"))?;
+    if certs.is_empty() {
+        return Err("no certificates in presented PEM".into());
+    }
+    let root_certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls_pemfile::certs(&mut std::io::Cursor::new(trust_roots_pem))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("invalid trust root PEM: {e}"))?;
+    if root_certs.is_empty() {
+        return Err("no certificates in trust roots PEM".into());
+    }
+
+    let anchors: Vec<rustls::pki_types::TrustAnchor<'static>> = root_certs
+        .iter()
+        .map(|c| {
+            webpki::anchor_from_trusted_cert(c)
+                .map(|a| a.to_owned())
+                .map_err(|e| format!("invalid trust anchor: {e:?}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let ee = webpki::EndEntityCert::try_from(&certs[0])
+        .map_err(|e| format!("leaf certificate rejected by webpki: {e:?}"))?;
+    let unix_time = rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+        now_utc.timestamp().max(0) as u64,
+    ));
+    let intermediates = if certs.len() > 1 { &certs[1..] } else { &[] };
+    ee.verify_for_usage(
+        webpki::ALL_VERIFICATION_ALGS,
+        &anchors,
+        intermediates,
+        unix_time,
+        webpki::KeyUsage::server_auth(),
+        None,
+        None,
+    )
+    .map_err(|e| format!("X.509 chain verification against explicit roots failed: {e:?}"))?;
+
+    let server_name = extract_server_name_from_https_url(pinned_base_url)?;
+    ee.verify_is_valid_for_subject_name(&server_name)
+        .map_err(|e| format!("X.509 subject name verification failed: {e:?}"))?;
+
+    Ok(())
+}
+
+fn extract_server_name_from_https_url(
+    https_url: &str,
+) -> Result<rustls::pki_types::ServerName<'static>, String> {
+    let parsed = reqwest::Url::parse(https_url)
+        .map_err(|e| format!("invalid pinned_base_url '{https_url}': {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err("pinned_base_url must use https scheme".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "pinned_base_url missing host".to_string())?;
+    let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+    rustls::pki_types::ServerName::try_from(trimmed.to_string())
+        .map_err(|_| format!("invalid TLS server name '{trimmed}'"))
+}
+
+/// Verifies that a multi-certificate chain (`certs.len() >= 2`) is strictly ordered
+/// (`certs[i].issuer == certs[i+1].subject`), every issuer/intermediate cert is within
+/// its validity window and carries `BasicConstraints (CA:TRUE)`, and the cryptographic
+/// signatures and `serverAuth` usage verify cleanly with `rustls-webpki`.
+fn verify_presented_ca_chain(
+    certs: &[rustls::pki_types::CertificateDer<'static>],
+    pinned_base_url: &str,
+    now_utc: chrono::DateTime<chrono::Utc>,
+) -> Result<(), String> {
+    if certs.len() < 2 {
+        return Err("chain has fewer than 2 certificates".into());
+    }
+
+    // 1. Strict order check: each certificate's issuer MUST match the next certificate's subject
+    for idx in 0..certs.len() - 1 {
+        let (child_issuer, _) = extract_x509_issuer_and_subject(certs[idx].as_ref())
+            .ok_or_else(|| format!("failed to parse issuer/subject at chain index {idx}"))?;
+        let (_, parent_subject) = extract_x509_issuer_and_subject(certs[idx + 1].as_ref())
+            .ok_or_else(|| format!("failed to parse issuer/subject at chain index {}", idx + 1))?;
+        if child_issuer != parent_subject {
+            return Err(format!(
+                "X.509 chain out of order or disconnected between index {idx} and {}",
+                idx + 1
+            ));
+        }
+    }
+
+    // 2. Every issuer/intermediate certificate in certs[1..] MUST be within its validity window
+    //    and carry BasicConstraints CA:TRUE
+    for (offset, cert) in certs[1..].iter().enumerate() {
+        let idx = offset + 1;
+        let (nb, na) = extract_x509_validity(cert.as_ref())
+            .ok_or_else(|| format!("failed to parse validity for chain cert index {idx}"))?;
+        if now_utc < nb || now_utc > na {
+            return Err(format!(
+                "intermediate/issuer certificate at index {idx} is outside validity window"
+            ));
+        }
+        if !x509_basic_constraints_is_ca(cert.as_ref()) {
+            return Err(format!(
+                "chain certificate at index {idx} lacks BasicConstraints CA:TRUE"
+            ));
+        }
+    }
+
+    // 3. Cryptographic verification of leaf -> intermediates -> presented chain tip using rustls-webpki
+    let ee = webpki::EndEntityCert::try_from(&certs[0])
+        .map_err(|e| format!("leaf cert rejected as EndEntityCert: {e:?}"))?;
+    let tip_anchor = webpki::anchor_from_trusted_cert(certs.last().unwrap())
+        .map_err(|e| format!("chain tip invalid as trust anchor: {e:?}"))?
+        .to_owned();
+    let intermediates = &certs[1..certs.len() - 1];
+    let unix_time = rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+        now_utc.timestamp().max(0) as u64,
+    ));
+    ee.verify_for_usage(
+        webpki::ALL_VERIFICATION_ALGS,
+        &[tip_anchor],
+        intermediates,
+        unix_time,
+        webpki::KeyUsage::server_auth(),
+        None,
+        None,
+    )
+    .map_err(|e| format!("cryptographic X.509 chain verification failed: {e:?}"))?;
+
+    let server_name = extract_server_name_from_https_url(pinned_base_url)?;
+    ee.verify_is_valid_for_subject_name(&server_name)
+        .map_err(|e| format!("leaf SAN verification failed: {e:?}"))?;
+
+    Ok(())
 }
 
 impl AirCatTlsInfo {
@@ -169,8 +564,22 @@ impl AirCatTlsInfo {
         if !cert_path.is_file() || !key_path.is_file() {
             return None;
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&key_path) {
+                let mode = meta.permissions().mode() & 0o777;
+                if mode & 0o077 != 0 {
+                    tracing::warn!(
+                        path = %key_path.display(),
+                        mode = format!("{mode:04o}"),
+                        "TLS private key has overly permissive permissions; tightening to 0600 is recommended"
+                    );
+                }
+            }
+        }
         let cert_pem = std::fs::read(&cert_path).ok()?;
-        let tls_spki_sha256 = extract_spki_sha256_from_pem(&cert_pem)?;
+        let key_pem = std::fs::read(&key_path).ok()?;
         let tls_port = std::env::var("MICHI_TLS_PORT")
             .ok()
             .and_then(|v| v.parse::<u16>().ok())
@@ -183,14 +592,503 @@ impl AirCatTlsInfo {
                 format!("https://{host}:{tls_port}")
             });
 
+        let verified = match validate_x509_for_home_tls(
+            &cert_pem,
+            &key_pem,
+            &pinned_base_url,
+            chrono::Utc::now(),
+        ) {
+            Ok(v) => v,
+            Err(reason) => {
+                tracing::error!(
+                    cert = %cert_path.display(),
+                    pinned_base_url = %pinned_base_url,
+                    reason = %reason,
+                    "Refusing Home/AirCat TLS activation due to invalid X.509 certificate or key"
+                );
+                return None;
+            }
+        };
+
+        if matches!(
+            verified.certificate_profile,
+            TlsCertificateProfile::SelfSignedVerified | TlsCertificateProfile::SelfIssuedUnverified
+        ) {
+            tracing::warn!(
+                cert = %cert_path.display(),
+                pinned_base_url = %pinned_base_url,
+                profile = ?verified.certificate_profile,
+                "Loaded self-signed/self-issued TLS certificate: Android's default X509TrustManager rejects self-signed certificates even with matching SAN + SPKI pin. Use a publicly trusted CA certificate (Mode A: Let's Encrypt DNS-01 / Tailscale HTTPS) for default Android trust compatibility."
+            );
+        } else if verified.certificate_profile == TlsCertificateProfile::IncompleteChain {
+            tracing::warn!(
+                cert = %cert_path.display(),
+                pinned_base_url = %pinned_base_url,
+                "Loaded TLS certificate with incomplete or unverified X.509 chain; clients may reject the handshake unless the full ordered chain is provided"
+            );
+        }
+
         Some(Self {
             pinned_base_url,
-            tls_spki_sha256,
+            tls_spki_sha256: verified.tls_spki_sha256,
             cert_path,
             key_path,
             tls_port,
+            tls_trust_mode: verified.tls_trust_mode,
+            certificate_profile: verified.certificate_profile,
+            chain_cryptographically_verified: verified.chain_cryptographically_verified,
+            android_trust_verification_status: verified.android_trust_verification_status,
+            cert_chain_len: verified.cert_chain_len,
+            cert_not_before: Some(verified.not_before.to_rfc3339()),
+            cert_not_after: Some(verified.not_after.to_rfc3339()),
         })
     }
+}
+
+fn parse_asn1_time(tag: u8, bytes: &[u8]) -> Option<chrono::DateTime<chrono::Utc>> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    match tag {
+        // UTCTime: YYMMDDHHMMSSZ
+        0x17 => {
+            if s.len() != 13 || !s.ends_with('Z') {
+                return None;
+            }
+            let yy: i32 = s[0..2].parse().ok()?;
+            let year = if yy >= 50 { 1900 + yy } else { 2000 + yy };
+            let month: u32 = s[2..4].parse().ok()?;
+            let day: u32 = s[4..6].parse().ok()?;
+            let hour: u32 = s[6..8].parse().ok()?;
+            let min: u32 = s[8..10].parse().ok()?;
+            let sec: u32 = s[10..12].parse().ok()?;
+            chrono::NaiveDate::from_ymd_opt(year, month, day)?
+                .and_hms_opt(hour, min, sec)
+                .map(|ndt| {
+                    chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc)
+                })
+        }
+        // GeneralizedTime: YYYYMMDDHHMMSSZ
+        0x18 => {
+            if s.len() != 15 || !s.ends_with('Z') {
+                return None;
+            }
+            let year: i32 = s[0..4].parse().ok()?;
+            let month: u32 = s[4..6].parse().ok()?;
+            let day: u32 = s[6..8].parse().ok()?;
+            let hour: u32 = s[8..10].parse().ok()?;
+            let min: u32 = s[10..12].parse().ok()?;
+            let sec: u32 = s[12..14].parse().ok()?;
+            chrono::NaiveDate::from_ymd_opt(year, month, day)?
+                .and_hms_opt(hour, min, sec)
+                .map(|ndt| {
+                    chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc)
+                })
+        }
+        _ => None,
+    }
+}
+
+/// Extracts `(notBefore, notAfter)` UTC timestamps from a DER X.509 certificate.
+pub fn extract_x509_validity(
+    cert_der: &[u8],
+) -> Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+    let (cert_tag, cert_body, _) = read_der_tlv(cert_der)?;
+    if cert_tag != 0x30 {
+        return None;
+    }
+    let (tbs_tag, mut tbs_rest, _) = read_der_tlv(cert_body)?;
+    if tbs_tag != 0x30 {
+        return None;
+    }
+    if tbs_rest.first().copied() == Some(0xA0) {
+        let (_, _, after_ver) = read_der_tlv(tbs_rest)?;
+        tbs_rest = after_ver;
+    }
+    // Skip serialNumber, signature, issuer (3 elements) -> validity is 4th
+    for _ in 0..3 {
+        let (_, _, next) = read_der_tlv(tbs_rest)?;
+        tbs_rest = next;
+    }
+    let (val_tag, val_body, _) = read_der_tlv(tbs_rest)?;
+    if val_tag != 0x30 {
+        return None;
+    }
+    let (nb_tag, nb_bytes, after_nb) = read_der_tlv(val_body)?;
+    let (na_tag, na_bytes, _) = read_der_tlv(after_nb)?;
+    Some((
+        parse_asn1_time(nb_tag, nb_bytes)?,
+        parse_asn1_time(na_tag, na_bytes)?,
+    ))
+}
+
+/// Extracts `(issuer_der_body, subject_der_body)` from a DER X.509 certificate.
+pub fn extract_x509_issuer_and_subject(cert_der: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (cert_tag, cert_body, _) = read_der_tlv(cert_der)?;
+    if cert_tag != 0x30 {
+        return None;
+    }
+    let (tbs_tag, mut tbs_rest, _) = read_der_tlv(cert_body)?;
+    if tbs_tag != 0x30 {
+        return None;
+    }
+    if tbs_rest.first().copied() == Some(0xA0) {
+        let (_, _, after_ver) = read_der_tlv(tbs_rest)?;
+        tbs_rest = after_ver;
+    }
+    // Skip serialNumber, signature
+    for _ in 0..2 {
+        let (_, _, next) = read_der_tlv(tbs_rest)?;
+        tbs_rest = next;
+    }
+    let (_, issuer_body, after_issuer) = read_der_tlv(tbs_rest)?;
+    let (_, _, after_validity) = read_der_tlv(after_issuer)?;
+    let (_, subject_body, _) = read_der_tlv(after_validity)?;
+    Some((issuer_body.to_vec(), subject_body.to_vec()))
+}
+
+/// Returns `true` when the X.509 DER certificate's issuer Name equals its subject Name.
+/// Note: equality of issuer and subject indicates *self-issued*, NOT cryptographic self-signature.
+pub fn is_x509_self_issued(cert_der: &[u8]) -> Option<bool> {
+    let (issuer, subject) = extract_x509_issuer_and_subject(cert_der)?;
+    Some(issuer == subject)
+}
+
+/// Finds an X.509 v3 extension's OCTET STRING value by raw DER OID bytes.
+fn find_x509_extension<'a>(cert_der: &'a [u8], target_oid: &[u8]) -> Option<&'a [u8]> {
+    let (cert_tag, cert_body, _) = read_der_tlv(cert_der)?;
+    if cert_tag != 0x30 {
+        return None;
+    }
+    let (tbs_tag, mut tbs_rest, _) = read_der_tlv(cert_body)?;
+    if tbs_tag != 0x30 {
+        return None;
+    }
+    if tbs_rest.first().copied() == Some(0xA0) {
+        let (_, _, after_ver) = read_der_tlv(tbs_rest)?;
+        tbs_rest = after_ver;
+    }
+    // Skip: serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo
+    for _ in 0..6 {
+        let (_, _, next) = read_der_tlv(tbs_rest)?;
+        tbs_rest = next;
+    }
+    while !tbs_rest.is_empty() {
+        let (tag, body, next) = read_der_tlv(tbs_rest)?;
+        tbs_rest = next;
+        if tag != 0xA3 {
+            continue;
+        }
+        let (ext_seq_tag, mut ext_rest, _) = read_der_tlv(body)?;
+        if ext_seq_tag != 0x30 {
+            return None;
+        }
+        while !ext_rest.is_empty() {
+            let (ext_tag, ext_body, next_ext) = read_der_tlv(ext_rest)?;
+            ext_rest = next_ext;
+            if ext_tag != 0x30 {
+                continue;
+            }
+            let (oid_tag, oid_bytes, mut after_oid) = read_der_tlv(ext_body)?;
+            if oid_tag != 0x06 || oid_bytes != target_oid {
+                continue;
+            }
+            if after_oid.first().copied() == Some(0x01) {
+                let (_, _, next_f) = read_der_tlv(after_oid)?;
+                after_oid = next_f;
+            }
+            let (oct_tag, oct_body, _) = read_der_tlv(after_oid)?;
+            if oct_tag == 0x04 {
+                return Some(oct_body);
+            }
+        }
+    }
+    None
+}
+
+/// Returns `true` if BasicConstraints (OID 2.5.29.19) is present and has `cA = TRUE`.
+pub fn x509_basic_constraints_is_ca(cert_der: &[u8]) -> bool {
+    // OID 2.5.29.19 (basicConstraints) = [0x55, 0x1D, 0x13]
+    let Some(ext_val) = find_x509_extension(cert_der, &[0x55, 0x1D, 0x13]) else {
+        return false;
+    };
+    let Some((seq_tag, seq_body, _)) = read_der_tlv(ext_val) else {
+        return false;
+    };
+    if seq_tag != 0x30 || seq_body.is_empty() {
+        return false;
+    }
+    if let Some((tag, val, _)) = read_der_tlv(seq_body) {
+        tag == 0x01 && val.first().copied().unwrap_or(0) != 0
+    } else {
+        false
+    }
+}
+
+/// Returns `true` if ExtendedKeyUsage (OID 2.5.29.37) is absent OR permits
+/// `id-kp-serverAuth` (1.3.6.1.5.5.7.3.1) / `anyExtendedKeyUsage` (2.5.29.37.0).
+pub fn x509_eku_permits_server_auth(cert_der: &[u8]) -> bool {
+    // OID 2.5.29.37 (extKeyUsage) = [0x55, 0x1D, 0x25]
+    let Some(ext_val) = find_x509_extension(cert_der, &[0x55, 0x1D, 0x25]) else {
+        return true;
+    };
+    let Some((seq_tag, mut seq_rest, _)) = read_der_tlv(ext_val) else {
+        return false;
+    };
+    if seq_tag != 0x30 {
+        return false;
+    }
+    const OID_SERVER_AUTH: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+    const OID_ANY_EKU: &[u8] = &[0x55, 0x1D, 0x25, 0x00];
+    while !seq_rest.is_empty() {
+        let Some((tag, oid_bytes, next)) = read_der_tlv(seq_rest) else {
+            return false;
+        };
+        seq_rest = next;
+        if tag == 0x06 && (oid_bytes == OID_SERVER_AUTH || oid_bytes == OID_ANY_EKU) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Cryptographically verifies `child_der`'s X.509 signature using `issuer_der`'s
+/// SubjectPublicKeyInfo via `ring`. Used to distinguish a genuinely self-signed
+/// certificate (`SelfSignedVerified`) from a self-issued certificate signed by a
+/// different key (`SelfIssuedUnverified`).
+pub fn verify_x509_signature_by_issuer(child_der: &[u8], issuer_der: &[u8]) -> bool {
+    let Some((cert_tag, cert_body, _)) = read_der_tlv(child_der) else {
+        return false;
+    };
+    if cert_tag != 0x30 {
+        return false;
+    }
+    // tbsCertificate exact TLV slice (bytes covered by X.509 signature)
+    let Some((tbs_tag, _, after_tbs)) = read_der_tlv(cert_body) else {
+        return false;
+    };
+    if tbs_tag != 0x30 {
+        return false;
+    }
+    let tbs_len = cert_body.len().saturating_sub(after_tbs.len());
+    let tbs_tlv = &cert_body[..tbs_len];
+
+    // signatureAlgorithm AlgorithmIdentifier SEQUENCE
+    let Some((alg_tag, alg_body, after_alg)) = read_der_tlv(after_tbs) else {
+        return false;
+    };
+    if alg_tag != 0x30 {
+        return false;
+    }
+    let Some((oid_tag, sig_alg_oid, _)) = read_der_tlv(alg_body) else {
+        return false;
+    };
+    if oid_tag != 0x06 {
+        return false;
+    }
+
+    // signatureValue BIT STRING (leading unused-bits octet must be 0)
+    let Some((sig_tag, sig_bits, _)) = read_der_tlv(after_alg) else {
+        return false;
+    };
+    if sig_tag != 0x03 || sig_bits.len() < 2 || sig_bits[0] != 0 {
+        return false;
+    }
+    let sig_bytes = &sig_bits[1..];
+
+    // Extract issuer SPKI public key BIT STRING bytes
+    let Some(spki_tlv) = extract_x509_spki_der(issuer_der) else {
+        return false;
+    };
+    let Some((spki_tag, spki_body, _)) = read_der_tlv(spki_tlv) else {
+        return false;
+    };
+    if spki_tag != 0x30 {
+        return false;
+    }
+    let Some((_, _, after_spki_alg)) = read_der_tlv(spki_body) else {
+        return false;
+    };
+    let Some((pk_tag, pk_bits, _)) = read_der_tlv(after_spki_alg) else {
+        return false;
+    };
+    if pk_tag != 0x03 || pk_bits.len() < 2 || pk_bits[0] != 0 {
+        return false;
+    }
+    let pk_bytes = &pk_bits[1..];
+
+    // Map X.509 signatureAlgorithm OID -> ring::signature::VerificationAlgorithm
+    let alg: &'static dyn ring::signature::VerificationAlgorithm = match sig_alg_oid {
+        // ecdsa-with-SHA256 (1.2.840.10045.4.3.2)
+        [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02] => {
+            &ring::signature::ECDSA_P256_SHA256_ASN1
+        }
+        // ecdsa-with-SHA384 (1.2.840.10045.4.3.3)
+        [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x03] => {
+            &ring::signature::ECDSA_P384_SHA384_ASN1
+        }
+        // id-Ed25519 (1.3.101.112)
+        [0x2B, 0x65, 0x70] => &ring::signature::ED25519,
+        // sha256WithRSAEncryption (1.2.840.113549.1.1.11)
+        [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B] => {
+            &ring::signature::RSA_PKCS1_2048_8192_SHA256
+        }
+        // sha384WithRSAEncryption (1.2.840.113549.1.1.12)
+        [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0C] => {
+            &ring::signature::RSA_PKCS1_2048_8192_SHA384
+        }
+        // sha512WithRSAEncryption (1.2.840.113549.1.1.13)
+        [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0D] => {
+            &ring::signature::RSA_PKCS1_2048_8192_SHA512
+        }
+        _ => return false,
+    };
+
+    ring::signature::UnparsedPublicKey::new(alg, pk_bytes)
+        .verify(tbs_tlv, sig_bytes)
+        .is_ok()
+}
+
+/// Parses the first X.509 PEM certificate (or raw DER) into DER bytes.
+fn pem_or_der_to_cert_der(pem_or_der: &[u8]) -> Option<Vec<u8>> {
+    use base64::Engine;
+    if let Ok(text) = std::str::from_utf8(pem_or_der) {
+        if let Some(start) = text.find("-----BEGIN CERTIFICATE-----") {
+            let after_header = &text[start + "-----BEGIN CERTIFICATE-----".len()..];
+            let end = after_header.find("-----END CERTIFICATE-----")?;
+            let b64: String = after_header[..end]
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            return base64::engine::general_purpose::STANDARD.decode(b64).ok();
+        }
+    }
+    Some(pem_or_der.to_vec())
+}
+
+/// Validates that the X.509 v3 certificate includes a SubjectAltName (OID 2.5.29.17)
+/// matching the hostname or IP address of `https_url`, as required by Android
+/// `X509TrustManager` + hostname verification alongside RFC 7469 SPKI pinning.
+pub fn validate_x509_san_for_url(pem_or_der: &[u8], https_url: &str) -> bool {
+    let Ok(parsed_url) = reqwest::Url::parse(https_url) else {
+        return false;
+    };
+    if parsed_url.scheme() != "https" {
+        return false;
+    }
+    let Some(host_str) = parsed_url.host_str() else {
+        return false;
+    };
+    let Some(der) = pem_or_der_to_cert_der(pem_or_der) else {
+        return false;
+    };
+    let Some((dns_names, ip_addrs)) = extract_x509_san_entries(&der) else {
+        return false;
+    };
+
+    let trimmed = host_str.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        ip_addrs.contains(&ip)
+    } else {
+        let target = trimmed.to_ascii_lowercase();
+        dns_names.iter().any(|san| {
+            let san_l = san.to_ascii_lowercase();
+            if san_l == target {
+                true
+            } else if let Some(suffix) = san_l.strip_prefix("*.") {
+                if let Some((_, rest)) = target.split_once('.') {
+                    rest == suffix && !rest.is_empty()
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        })
+    }
+}
+
+/// Extracts DNS (dNSName, tag 0x82) and IP (iPAddress, tag 0x87) SubjectAltName
+/// entries from an X.509 v3 DER certificate.
+pub fn extract_x509_san_entries(cert_der: &[u8]) -> Option<(Vec<String>, Vec<std::net::IpAddr>)> {
+    let (cert_tag, cert_body, _) = read_der_tlv(cert_der)?;
+    if cert_tag != 0x30 {
+        return None;
+    }
+    let (tbs_tag, mut tbs_rest, _) = read_der_tlv(cert_body)?;
+    if tbs_tag != 0x30 {
+        return None;
+    }
+    // Optional explicit [0] version
+    if tbs_rest.first().copied() == Some(0xA0) {
+        let (_, _, after_ver) = read_der_tlv(tbs_rest)?;
+        tbs_rest = after_ver;
+    }
+    // Skip: serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo (6 elements)
+    for _ in 0..6 {
+        let (_, _, next) = read_der_tlv(tbs_rest)?;
+        tbs_rest = next;
+    }
+    // Scan optional trailing fields for explicit [3] extensions (tag 0xA3)
+    while !tbs_rest.is_empty() {
+        let (tag, body, next) = read_der_tlv(tbs_rest)?;
+        tbs_rest = next;
+        if tag != 0xA3 {
+            continue;
+        }
+        let (ext_seq_tag, mut ext_rest, _) = read_der_tlv(body)?;
+        if ext_seq_tag != 0x30 {
+            return None;
+        }
+        while !ext_rest.is_empty() {
+            let (ext_tag, ext_body, next_ext) = read_der_tlv(ext_rest)?;
+            ext_rest = next_ext;
+            if ext_tag != 0x30 {
+                continue;
+            }
+            let (oid_tag, oid_bytes, mut after_oid) = read_der_tlv(ext_body)?;
+            // OID 2.5.29.17 (subjectAltName) DER encoding: 55 1D 11
+            if oid_tag != 0x06 || oid_bytes != [0x55, 0x1D, 0x11] {
+                continue;
+            }
+            // Optional critical BOOLEAN (tag 0x01)
+            if after_oid.first().copied() == Some(0x01) {
+                let (_, _, next_f) = read_der_tlv(after_oid)?;
+                after_oid = next_f;
+            }
+            let (oct_tag, oct_body, _) = read_der_tlv(after_oid)?;
+            if oct_tag != 0x04 {
+                return None;
+            }
+            let (gn_seq_tag, mut gn_rest, _) = read_der_tlv(oct_body)?;
+            if gn_seq_tag != 0x30 {
+                return None;
+            }
+            let mut dns_names = Vec::new();
+            let mut ip_addrs = Vec::new();
+            while !gn_rest.is_empty() {
+                let (gn_tag, gn_val, next_gn) = read_der_tlv(gn_rest)?;
+                gn_rest = next_gn;
+                match gn_tag {
+                    0x82 => {
+                        if let Ok(s) = std::str::from_utf8(gn_val) {
+                            dns_names.push(s.to_string());
+                        }
+                    }
+                    0x87 => {
+                        if gn_val.len() == 4 {
+                            let octets: [u8; 4] = gn_val.try_into().ok()?;
+                            ip_addrs.push(std::net::IpAddr::V4(std::net::Ipv4Addr::from(octets)));
+                        } else if gn_val.len() == 16 {
+                            let octets: [u8; 16] = gn_val.try_into().ok()?;
+                            ip_addrs.push(std::net::IpAddr::V6(std::net::Ipv6Addr::from(octets)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Some((dns_names, ip_addrs));
+        }
+    }
+    None
 }
 
 /// Parses the first X.509 PEM certificate (or raw DER) and computes its RFC 7469
@@ -199,22 +1097,7 @@ pub fn extract_spki_sha256_from_pem(pem_or_der: &[u8]) -> Option<String> {
     use base64::Engine;
     use sha2::{Digest, Sha256};
 
-    let der = if let Ok(text) = std::str::from_utf8(pem_or_der) {
-        if let Some(start) = text.find("-----BEGIN CERTIFICATE-----") {
-            let after_header = &text[start + "-----BEGIN CERTIFICATE-----".len()..];
-            let end = after_header.find("-----END CERTIFICATE-----")?;
-            let b64: String = after_header[..end]
-                .chars()
-                .filter(|c| !c.is_ascii_whitespace())
-                .collect();
-            base64::engine::general_purpose::STANDARD.decode(b64).ok()?
-        } else {
-            pem_or_der.to_vec()
-        }
-    } else {
-        pem_or_der.to_vec()
-    };
-
+    let der = pem_or_der_to_cert_der(pem_or_der)?;
     let spki = extract_x509_spki_der(&der)?;
     let digest = Sha256::digest(spki);
     Some(format!(
@@ -283,6 +1166,18 @@ pub struct ModuleRuntimeInfo {
 }
 
 impl AppState {
+    pub fn set_aircat_tls_listener_ready(&self, ready: bool) {
+        self.aircat_tls_listener_ready
+            .store(ready, std::sync::atomic::Ordering::Release);
+    }
+
+    pub async fn is_aircat_tls_ready(&self) -> bool {
+        self.aircat_tls.read().await.is_some()
+            && self
+                .aircat_tls_listener_ready
+                .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub async fn get_module_transition_lock(
         &self,
         module_name: &str,
@@ -335,11 +1230,15 @@ impl AppState {
         let engine = Arc::new(michi_identity::discovery::DiscoveryEngine::new(
             self.identity.clone(),
         ));
-        let whisker = Arc::new(michi_connect::WhiskerDiscoveryListener::new_with_metrics(
-            engine,
-            self.scent_store.clone(),
-            self.whisker_metrics.clone(),
-        ));
+        let mc_probe = self.michi_connect.clone();
+        let whisker = Arc::new(
+            michi_connect::WhiskerDiscoveryListener::new_with_metrics(
+                engine,
+                self.scent_store.clone(),
+                self.whisker_metrics.clone(),
+            )
+            .with_probe_trigger(Arc::new(move || mc_probe.request_prompt_announce())),
+        );
         match whisker.bind_socket() {
             Ok(socket) => {
                 let whisker_clone = whisker.clone();
@@ -683,6 +1582,9 @@ impl AppState {
         let pairing_registry = Arc::new(michi_identity::PairingRegistry::new());
         let pairing_display = Arc::new(RwLock::new(None));
         let pairing_sessions_display = Arc::new(RwLock::new(HashMap::new()));
+        let pairing_session_store = Arc::new(RwLock::new(
+            routes::v1::pair::PairingSessionDisplayStore::new(),
+        ));
 
         let cred_key_path = config.config_path.join("receiver_credentials.key");
         let receiver_credential_store = Arc::new(
@@ -856,6 +1758,17 @@ impl AppState {
 
         let aircat_tls = Arc::new(RwLock::new(AirCatTlsInfo::from_env_and_config(&config)));
 
+        let michi_connect = {
+            let mc = michi_connect::MichiConnect::new_with_scent(
+                identity.clone(),
+                config.port(),
+                None,
+                scent_store.clone(),
+            );
+            mc.set_home_id(home_root_authority.home_id());
+            Arc::new(mc)
+        };
+
         let state = Self {
             config,
             db,
@@ -880,6 +1793,7 @@ impl AppState {
             pairing_registry,
             pairing_display,
             pairing_sessions_display,
+            pairing_session_store,
             playback_engine,
             playback_projection: playback_projector,
             playback_projection_health,
@@ -887,6 +1801,9 @@ impl AppState {
             receiver_credential_store,
             transcode_semaphore,
             pending_transfers: Arc::new(michi_sync::playback_transfer::PendingTransferStore::new()),
+            michi_connect,
+            http_listener_ready: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            identity_proof_attempts: Arc::new(std::sync::Mutex::new(HashMap::new())),
             scent_store,
             whisker_metrics: Arc::new(michi_connect::WhiskerMetrics::default()),
             module_transition_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
@@ -894,7 +1811,10 @@ impl AppState {
             home_root_authority,
             server_membership,
             aircat_security: Arc::new(aircat_producer_security::AirCatProducerSecurityState::new()),
+            issued_enrollment_qr_nonces: Arc::new(std::sync::Mutex::new(HashMap::new())),
             aircat_tls,
+            aircat_tls_listener_ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            queue_coordinator: Arc::new(playback_queue::ActiveQueueCoordinator::new()),
         };
 
         state.spawn_background_tasks();
@@ -1551,6 +2471,60 @@ pub async fn init_admin_user(config: &Config, db: &SqlitePool) -> Result<Option<
     Err(err_msg)
 }
 
+/// Builds a strict `rustls` WebSocket TLS connector for outbound `wss://` peer connections.
+///
+/// Always includes Mozilla WebPKI root certificates (`webpki_roots`) and, when an operator
+/// explicitly configures a private lab/Home CA PEM file (`extra_ca_pem_path` or
+/// `MICHI_SYNC_CA_CERT_PATH` / `MICHI_TLS_CA_CERT_PATH`), loads those CA certificates into
+/// the trust store. Never disables certificate verification or hostname validation.
+pub fn build_outbound_ws_tls_connector(
+    extra_ca_pem_path: Option<&std::path::Path>,
+) -> Result<tokio_tungstenite::Connector, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    let env_ca = std::env::var("MICHI_SYNC_CA_CERT_PATH")
+        .ok()
+        .or_else(|| std::env::var("MICHI_TLS_CA_CERT_PATH").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let effective_ca = extra_ca_pem_path.or(env_ca.as_deref());
+
+    if let Some(ca_path) = effective_ca {
+        let pem_bytes = std::fs::read(ca_path).map_err(|e| {
+            format!(
+                "failed to read outbound TLS CA '{}': {e}",
+                ca_path.display()
+            )
+        })?;
+        let mut reader = std::io::Cursor::new(pem_bytes);
+        let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+            rustls_pemfile::certs(&mut reader)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("failed to parse outbound TLS CA PEM: {e}"))?;
+        if certs.is_empty() {
+            return Err(format!(
+                "outbound TLS CA '{}' contained no valid PEM certificates",
+                ca_path.display()
+            ));
+        }
+        let (added, _ignored) = root_store.add_parsable_certificates(certs);
+        if added == 0 {
+            return Err(format!(
+                "outbound TLS CA '{}' contained zero usable trust anchors",
+                ca_path.display()
+            ));
+        }
+    }
+
+    let client_cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    Ok(tokio_tungstenite::Connector::Rustls(Arc::new(client_cfg)))
+}
+
 pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
     let peers = state.config.sync_peers.clone();
     let sync_name = state.config.sync_name.clone();
@@ -1584,7 +2558,15 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
                     let peer_dm = dm.clone();
 
                     tokio::spawn(async move {
-                        let url = format!("ws://{peer}/api/sync");
+                        let url = if peer.starts_with("wss://") || peer.starts_with("ws://") {
+                            format!("{}/api/sync", peer.trim_end_matches('/'))
+                        } else if let Some(rest) = peer.strip_prefix("https://") {
+                            format!("wss://{}/api/sync", rest.trim_end_matches('/'))
+                        } else if let Some(rest) = peer.strip_prefix("http://") {
+                            format!("ws://{}/api/sync", rest.trim_end_matches('/'))
+                        } else {
+                            format!("ws://{peer}/api/sync")
+                        };
                         let mut attempt = 0u64;
 
                         loop {
@@ -1599,7 +2581,28 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
                                         return;
                                     }
                                     info!("connecting to sync peer: {} (attempt {})", url, attempt + 1);
-                                    match tokio_tungstenite::connect_async(&url).await {
+                                    let ws_connect_res = if url.starts_with("wss://") {
+                                        match build_outbound_ws_tls_connector(None) {
+                                            Ok(connector) => {
+                                                tokio_tungstenite::connect_async_tls_with_config(
+                                                    &url,
+                                                    None,
+                                                    false,
+                                                    Some(connector),
+                                                )
+                                                .await
+                                            }
+                                            Err(e) => {
+                                                tracing::error!("outbound sync TLS config failed for {url}: {e}");
+                                                Err(tokio_tungstenite::tungstenite::Error::Io(
+                                                    std::io::Error::new(std::io::ErrorKind::InvalidInput, e),
+                                                ))
+                                            }
+                                        }
+                                    } else {
+                                        tokio_tungstenite::connect_async(&url).await
+                                    };
+                                    match ws_connect_res {
                                         Ok((ws_stream, _)) => {
                                             info!("connected to sync peer: {}", peer);
                                             attempt = 0;
@@ -1732,6 +2735,14 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
 fn v1_link_routes() -> Router<AppState> {
     let api_v1 = Router::new()
         .route(
+            "/api/v1/pair/sessions",
+            get(routes::v1::pair::list_pairing_sessions_handler),
+        )
+        .route(
+            "/api/v1/pair/sessions/:session_id/cancel",
+            post(routes::v1::pair::cancel_pairing_session_handler),
+        )
+        .route(
             "/api/v1/pair/qr",
             post(routes::v1::pair::qr_generate_handler),
         )
@@ -1799,6 +2810,11 @@ fn v1_link_routes() -> Router<AppState> {
         .route(
             "/api/v1/aircat/enrollment-qr",
             get(routes::v1::aircat::aircat_enrollment_qr_handler),
+        )
+        .route(
+            "/api/v1/aircat/enrollment-qr/svg",
+            post(routes::v1::aircat::aircat_enrollment_qr_svg_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
         )
         .route(
             "/api/v1/aircat/status",
@@ -2188,6 +3204,18 @@ fn v1_link_routes() -> Router<AppState> {
             post(routes::v1::queue::queue_items_handler),
         )
         .route(
+            "/api/v1/queue/items/:item_id",
+            delete(routes::v1::queue::queue_item_delete_handler),
+        )
+        .route(
+            "/api/v1/queue/repeat",
+            post(routes::v1::queue::queue_repeat_handler),
+        )
+        .route(
+            "/api/v1/queue/shuffle",
+            post(routes::v1::queue::queue_shuffle_handler),
+        )
+        .route(
             "/api/v1/queue/jump",
             post(routes::v1::queue::queue_jump_handler),
         )
@@ -2210,6 +3238,10 @@ fn v1_link_routes() -> Router<AppState> {
         .route(
             "/api/v1/queue/saved",
             get(routes::v1::queue::queue_saved_handler),
+        )
+        .route(
+            "/api/v1/queue/reconcile",
+            post(routes::v1::queue::queue_reconcile_handler),
         )
         .route(
             "/api/v1/discovery/whisker",
@@ -2242,6 +3274,22 @@ fn v1_link_routes() -> Router<AppState> {
         .route(
             "/api/v1/home/outbox/retry",
             post(routes::v1::receivers::home_retry_outbox_handler),
+        )
+        .route(
+            "/api/v1/home/enrollment/pending",
+            get(routes::v1::aircat::home_enrollment_pending_handler),
+        )
+        .route(
+            "/api/v1/home/enrollment/:request_id/approve",
+            post(routes::v1::aircat::home_enrollment_approve_handler),
+        )
+        .route(
+            "/api/v1/home/enrollment/:request_id/reject",
+            post(routes::v1::aircat::home_enrollment_reject_handler),
+        )
+        .route(
+            "/api/v1/home/members/enroll",
+            post(routes::v1::aircat::home_members_direct_enroll_handler),
         )
         .route(
             "/api/v1/receivers/:id/auth",
@@ -2361,6 +3409,22 @@ fn v1_home_auth_routes(state: AppState) -> Router<AppState> {
             "/api/v1/auth/session",
             post(routes::v1::aircat::home_auth_session_handler),
         )
+        .route(
+            "/api/v1/home/enrollment/challenge",
+            post(routes::v1::aircat::home_enrollment_challenge_handler),
+        )
+        .route(
+            "/api/v1/home/enrollment/request",
+            post(routes::v1::aircat::home_enrollment_request_handler),
+        )
+        .route(
+            "/api/v1/home/enrollment/:request_id/status",
+            get(routes::v1::aircat::home_enrollment_status_handler),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            home_tls_policy::home_tls_required_middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             state.security_state,
             michi_security::rate_limit_middleware,
@@ -2372,6 +3436,15 @@ fn v1_public_routes() -> Router<AppState> {
         .route(
             "/api/v1/server/info",
             get(routes::v1::server::server_info_handler),
+        )
+        .route(
+            "/api/v1/discovery/status",
+            get(routes::v1::server::discovery_status_handler),
+        )
+        .route(
+            "/api/v1/identity/prove",
+            post(routes::v1::server::identity_prove_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(512)),
         )
         .route("/api/v1/status", get(routes::v1::server::status_handler))
         .route("/health/live", get(routes::v1::server::health_live_handler))
@@ -2397,8 +3470,14 @@ fn v1_public_routes() -> Router<AppState> {
             get(routes::v1::pair::qr_svg_handler),
         )
         .route(
+            "/api/v1/pair/start",
+            post(routes::v1::pair::link_pair_start)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
+        )
+        .route(
             "/api/v1/pair/confirm",
-            post(routes::v1::pair::link_pair_confirm),
+            post(routes::v1::pair::link_pair_confirm)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
         )
         .route(
             "/api/v1/token/refresh",
@@ -2408,10 +3487,6 @@ fn v1_public_routes() -> Router<AppState> {
 
 fn v1_link_routes_with_auth(state: AppState) -> Router<AppState> {
     v1_link_routes()
-        .route(
-            "/api/v1/pair/start",
-            post(routes::v1::pair::link_pair_start),
-        )
         .route("/api/v1/events", get(routes::v1::events::events_handler))
         .route(
             "/api/v1/events/sse",

@@ -49,6 +49,15 @@ struct HomeAuthChallengeEntry {
     expires_at_ms: i64,
 }
 
+#[derive(Clone, Debug)]
+struct HomeEnrollmentChallengeEntry {
+    home_id: String,
+    client_michi_id: String,
+    client_public_key: String,
+    nonce: String,
+    expires_at_ms: i64,
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct AirCatStatsSnapshot {
     pub active_snapshots: usize,
@@ -62,6 +71,22 @@ pub struct AirCatStatsSnapshot {
     pub tls_rejections: u64,
 }
 
+#[derive(Clone, Debug)]
+struct HomeSessionRecord {
+    client_michi_id: String,
+    expires_at_ms: i64,
+    membership_serial: u64,
+    auth_generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeSessionPublishError {
+    Revoked,
+    StaleGeneration,
+    StaleSerial,
+    LockPoisoned,
+}
+
 #[derive(Default, Debug)]
 struct Inner {
     /// key: (destination Michi ID, canonical base64url nonce)
@@ -70,8 +95,19 @@ struct Inner {
     snapshots: HashMap<(String, String), ProducerSnapshot>,
     /// key: challenge UUID for HOME_MEMBERSHIP mutual auth
     home_challenges: HashMap<uuid::Uuid, HomeAuthChallengeEntry>,
-    /// key: opaque bearer token -> (verified client_michi_id, expires_at_ms)
-    home_sessions: HashMap<String, (String, i64)>,
+    /// key: challenge UUID for authorized Home membership enrollment PoP
+    enrollment_challenges: HashMap<uuid::Uuid, HomeEnrollmentChallengeEntry>,
+    /// key: opaque bearer token -> HomeSessionRecord (bound to serial + auth generation)
+    home_sessions: HashMap<String, HomeSessionRecord>,
+    /// Per-member monotonic authorization generation bumped atomically on every revocation,
+    /// re-enrollment, role update, or session invalidation to close TOCTOU windows.
+    member_auth_generation: HashMap<String, u64>,
+    /// Per-member monotonic minimum accepted Home membership serial observed in this process.
+    member_min_serial: HashMap<String, u64>,
+    /// RAM-only map of client_michi_id -> last verified authenticated activity timestamp (epoch ms).
+    /// Cleared on revocation and naturally empty after server restart so stale SQLite rows
+    /// NEVER invent live presence.
+    member_last_activity_ms: HashMap<String, i64>,
     /// key: remote_track_id -> verified original file revision matched by (size, dev_ino, mtime_ns)
     digest_cache: HashMap<String, OriginalAssetRevision>,
     /// in-memory set of revoked member IDs for zero-SQLite chunk-boundary abort
@@ -295,6 +331,142 @@ impl AirCatProducerSecurityState {
         Ok(entry.nonce)
     }
 
+    /// Returns the current monotonic authorization generation for `client_michi_id`.
+    /// Callers authenticating a Home session capture this BEFORE reading SQLite and pass it
+    /// to `try_record_home_session_checked` so any concurrent revocation or re-enrollment
+    /// aborts publication atomically (zero TOCTOU window, zero locks held across async I/O).
+    pub fn member_auth_generation(&self, client_michi_id: &str) -> u64 {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.member_auth_generation.get(client_michi_id).copied())
+            .unwrap_or(0)
+    }
+
+    /// Returns the monotonic minimum accepted membership serial observed in RAM for `client_michi_id`.
+    pub fn member_min_serial(&self, client_michi_id: &str) -> u64 {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.member_min_serial.get(client_michi_id).copied())
+            .unwrap_or(0)
+    }
+
+    /// Atomically raises the monotonic serial floor for `client_michi_id`, bumps its
+    /// authorization generation, and invalidates all active Home sessions and activity markers.
+    /// Must be called after committing an enrollment approval or direct re-enrollment.
+    pub fn advance_member_serial_and_expire(&self, client_michi_id: &str, new_serial: u64) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let entry = inner
+                .member_min_serial
+                .entry(client_michi_id.to_string())
+                .or_insert(0);
+            if new_serial > *entry {
+                *entry = new_serial;
+            }
+            let gen = inner
+                .member_auth_generation
+                .entry(client_michi_id.to_string())
+                .or_insert(0);
+            *gen = gen.saturating_add(1);
+            inner
+                .home_sessions
+                .retain(|_, rec| rec.client_michi_id != client_michi_id);
+            inner.member_last_activity_ms.remove(client_michi_id);
+        }
+    }
+
+    /// Atomically validates revocation state, authorization generation, and monotonic serial
+    /// floor under the in-memory lock before publishing a new Home session (R1.7.3.2 Fase C).
+    ///
+    /// Preserves R15-09 single-active-session rotation without holding any lock across async I/O.
+    pub fn try_record_home_session_checked(
+        &self,
+        token: String,
+        client_michi_id: String,
+        membership_serial: u64,
+        expected_generation: u64,
+        now_ms: i64,
+        ttl_ms: i64,
+    ) -> Result<(), HomeSessionPublishError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| HomeSessionPublishError::LockPoisoned)?;
+        Self::prune(&mut inner, now_ms);
+
+        if inner.revoked_members.contains(&client_michi_id) {
+            return Err(HomeSessionPublishError::Revoked);
+        }
+        let current_gen = inner
+            .member_auth_generation
+            .get(&client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        if current_gen != expected_generation {
+            return Err(HomeSessionPublishError::StaleGeneration);
+        }
+        let min_serial = inner
+            .member_min_serial
+            .get(&client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        if membership_serial < min_serial {
+            return Err(HomeSessionPublishError::StaleSerial);
+        }
+
+        // Raise in-RAM monotonic serial floor to prevent rollback even if external DB is restored.
+        let floor = inner
+            .member_min_serial
+            .entry(client_michi_id.clone())
+            .or_insert(0);
+        if membership_serial > *floor {
+            *floor = membership_serial;
+        }
+
+        // R15-09: Invalidate any older sessions for the same cryptographic device identity.
+        inner
+            .home_sessions
+            .retain(|_, rec| rec.client_michi_id != client_michi_id);
+        if inner.home_sessions.len() >= MAX_ACTIVE && !inner.home_sessions.contains_key(&token) {
+            if let Some(evict_key) = inner
+                .home_sessions
+                .iter()
+                .min_by_key(|(_, rec)| rec.expires_at_ms)
+                .map(|(k, _)| k.clone())
+            {
+                inner.home_sessions.remove(&evict_key);
+            }
+        }
+        inner.home_sessions.insert(
+            token,
+            HomeSessionRecord {
+                client_michi_id: client_michi_id.clone(),
+                expires_at_ms: now_ms.saturating_add(ttl_ms),
+                membership_serial,
+                auth_generation: current_gen,
+            },
+        );
+        if inner.member_last_activity_ms.len() >= MAX_ACTIVE
+            && !inner.member_last_activity_ms.contains_key(&client_michi_id)
+        {
+            if let Some(oldest_key) = inner
+                .member_last_activity_ms
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+            {
+                inner.member_last_activity_ms.remove(&oldest_key);
+            }
+        }
+        inner
+            .member_last_activity_ms
+            .insert(client_michi_id, now_ms);
+        Ok(())
+    }
+
+    /// Records a newly authenticated Home session for `client_michi_id` (legacy/test helper).
+    /// Refuses silently if `client_michi_id` is already marked revoked in memory.
     pub fn record_home_session(
         &self,
         token: String,
@@ -302,33 +474,116 @@ impl AirCatProducerSecurityState {
         now_ms: i64,
         ttl_ms: i64,
     ) {
-        if let Ok(mut inner) = self.inner.lock() {
-            Self::prune(&mut inner, now_ms);
-            if inner.home_sessions.len() >= MAX_ACTIVE && !inner.home_sessions.contains_key(&token)
-            {
-                if let Some(evict_key) = inner
-                    .home_sessions
-                    .iter()
-                    .min_by_key(|(_, (_, exp))| *exp)
-                    .map(|(k, _)| k.clone())
-                {
-                    inner.home_sessions.remove(&evict_key);
-                }
-            }
-            inner
-                .home_sessions
-                .insert(token, (client_michi_id, now_ms.saturating_add(ttl_ms)));
-        }
+        let current_gen = self.member_auth_generation(&client_michi_id);
+        let floor = self.member_min_serial(&client_michi_id);
+        let _ = self.try_record_home_session_checked(
+            token,
+            client_michi_id,
+            floor,
+            current_gen,
+            now_ms,
+            ttl_ms,
+        );
     }
 
     pub fn lookup_home_session(&self, token: &str, now_ms: i64) -> Option<String> {
         let mut inner = self.inner.lock().ok()?;
         Self::prune(&mut inner, now_ms);
-        inner
+        let rec = inner
             .home_sessions
             .get(token)
-            .filter(|(_, exp)| *exp > now_ms)
-            .map(|(id, _)| id.clone())
+            .filter(|rec| rec.expires_at_ms > now_ms)?
+            .clone();
+        if inner.revoked_members.contains(&rec.client_michi_id) {
+            inner.home_sessions.remove(token);
+            return None;
+        }
+        let current_gen = inner
+            .member_auth_generation
+            .get(&rec.client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        let min_serial = inner
+            .member_min_serial
+            .get(&rec.client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        if rec.auth_generation != current_gen || rec.membership_serial < min_serial {
+            inner.home_sessions.remove(token);
+            return None;
+        }
+        inner
+            .member_last_activity_ms
+            .insert(rec.client_michi_id.clone(), now_ms);
+        Some(rec.client_michi_id)
+    }
+
+    /// Returns true ONLY if `client_michi_id` holds at least one currently active,
+    /// non-expired Home session in RAM and is not revoked in memory.
+    pub fn has_active_home_session(&self, client_michi_id: &str, now_ms: i64) -> bool {
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        Self::prune(&mut inner, now_ms);
+        if inner.revoked_members.contains(client_michi_id) {
+            return false;
+        }
+        let current_gen = inner
+            .member_auth_generation
+            .get(client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        let min_serial = inner
+            .member_min_serial
+            .get(client_michi_id)
+            .copied()
+            .unwrap_or(0);
+        inner.home_sessions.values().any(|rec| {
+            rec.client_michi_id == client_michi_id
+                && rec.expires_at_ms > now_ms
+                && rec.auth_generation == current_gen
+                && rec.membership_serial >= min_serial
+        })
+    }
+
+    /// Returns the RAM-only timestamp (epoch ms) of the last verified authenticated activity
+    /// for `client_michi_id` during the current server process lifetime, or `None` if absent/revoked.
+    pub fn last_authenticated_activity_ms(
+        &self,
+        client_michi_id: &str,
+        now_ms: i64,
+    ) -> Option<i64> {
+        let mut inner = self.inner.lock().ok()?;
+        Self::prune(&mut inner, now_ms);
+        if inner.revoked_members.contains(client_michi_id) {
+            return None;
+        }
+        inner.member_last_activity_ms.get(client_michi_id).copied()
+    }
+
+    /// Removes all active Home sessions and live activity markers for `client_michi_id`
+    /// and bumps its authorization generation without revoking membership.
+    pub fn expire_home_sessions_for_member(&self, client_michi_id: &str) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let gen = inner
+                .member_auth_generation
+                .entry(client_michi_id.to_string())
+                .or_insert(0);
+            *gen = gen.saturating_add(1);
+            inner
+                .home_sessions
+                .retain(|_, rec| rec.client_michi_id != client_michi_id);
+            inner.member_last_activity_ms.remove(client_michi_id);
+        }
+    }
+
+    /// Adjusts the recorded last activity timestamp for deterministic TTL expiration testing.
+    pub fn override_member_last_activity_ms(&self, client_michi_id: &str, timestamp_ms: i64) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner
+                .member_last_activity_ms
+                .insert(client_michi_id.to_string(), timestamp_ms);
+        }
     }
 
     pub fn cached_original_if_fresh(
@@ -367,11 +622,15 @@ impl AirCatProducerSecurityState {
         }
     }
 
+    pub fn is_lock_poisoned(&self) -> bool {
+        self.inner.is_poisoned()
+    }
+
     pub fn is_member_revoked_in_memory(&self, member: &str) -> bool {
         self.inner
             .lock()
             .map(|inner| inner.revoked_members.contains(member))
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     pub fn record_download_started(&self) {
@@ -424,12 +683,75 @@ impl AirCatProducerSecurityState {
             if inner.revoked_members.len() < MAX_DIGEST_CACHE {
                 inner.revoked_members.insert(member.to_string());
             }
+            let gen = inner
+                .member_auth_generation
+                .entry(member.to_string())
+                .or_insert(0);
+            *gen = gen.saturating_add(1);
             inner.nonces.retain(|(id, _), _| id != member);
             inner
                 .snapshots
                 .retain(|_, s| s.authenticated_destination_michi_id != member);
-            inner.home_sessions.retain(|_, (id, _)| id != member);
+            inner
+                .home_sessions
+                .retain(|_, rec| rec.client_michi_id != member);
+            inner.member_last_activity_ms.remove(member);
+            inner
+                .enrollment_challenges
+                .retain(|_, c| c.client_michi_id != member);
         }
+    }
+
+    pub fn issue_enrollment_challenge(
+        &self,
+        home_id: &str,
+        client_michi_id: &str,
+        client_public_key: &str,
+        nonce: String,
+        now_ms: i64,
+        ttl_ms: i64,
+    ) -> Result<uuid::Uuid, Refusal> {
+        let mut inner = self.inner.lock().map_err(|_| Refusal::InvalidFields)?;
+        Self::prune(&mut inner, now_ms);
+        if inner.enrollment_challenges.len() >= MAX_ACTIVE {
+            return Err(Refusal::InvalidFields);
+        }
+        let id = uuid::Uuid::new_v4();
+        inner.enrollment_challenges.insert(
+            id,
+            HomeEnrollmentChallengeEntry {
+                home_id: home_id.to_string(),
+                client_michi_id: client_michi_id.to_string(),
+                client_public_key: client_public_key.to_string(),
+                nonce,
+                expires_at_ms: now_ms.saturating_add(ttl_ms),
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn consume_enrollment_challenge(
+        &self,
+        challenge_id: &uuid::Uuid,
+        home_id: &str,
+        client_michi_id: &str,
+        client_public_key: &str,
+        now_ms: i64,
+    ) -> Result<String, Refusal> {
+        let mut inner = self.inner.lock().map_err(|_| Refusal::InvalidFields)?;
+        Self::prune(&mut inner, now_ms);
+        let entry = inner
+            .enrollment_challenges
+            .remove(challenge_id)
+            .ok_or(Refusal::Expired)?;
+        if entry.expires_at_ms <= now_ms
+            || entry.home_id != home_id
+            || entry.client_michi_id != client_michi_id
+            || entry.client_public_key != client_public_key
+        {
+            return Err(Refusal::WrongAudience);
+        }
+        Ok(entry.nonce)
     }
 
     fn prune(inner: &mut Inner, now_ms: i64) {
@@ -438,8 +760,26 @@ impl AirCatProducerSecurityState {
         inner
             .home_challenges
             .retain(|_, c| c.expires_at_ms > now_ms);
-        inner.home_sessions.retain(|_, (_, exp)| *exp > now_ms);
+        inner
+            .enrollment_challenges
+            .retain(|_, c| c.expires_at_ms > now_ms);
+        inner
+            .home_sessions
+            .retain(|_, rec| rec.expires_at_ms > now_ms);
     }
+}
+
+pub fn subtle_eq_str(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[cfg(test)]

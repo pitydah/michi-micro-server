@@ -159,6 +159,8 @@ pub struct DiagnosticsReport {
     pub disk: DiskStatus,
     pub receiver: ReceiverStatus,
     pub whisker: WhiskerStatus,
+    pub discovery_publisher: serde_json::Value,
+    pub ecosystem_peers: Vec<serde_json::Value>,
     pub player_compatibility: PlayerCompatibility,
     pub config: ConfigStatus,
     pub homeassistant: michi_homeassistant::HaRuntimeStatus,
@@ -607,6 +609,124 @@ pub async fn diagnostics_handler(State(state): State<AppState>) -> Json<Diagnost
         }
     };
 
+    let discovery_publisher =
+        crate::routes::v1::server::build_discovery_diagnostics_json(&state).await;
+
+    // R16-10 / R171-03 / R172-02: Project observed ecosystem peers (Mobile ML-006, Player, Stream, Server)
+    // with strictly orthogonal states. Fail CLOSED on Home revocation/membership storage errors:
+    // NEVER default a DB error to `revoked = false` or `home_member = false` as certainty.
+    let home_id = state.home_root_authority.home_id();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let revocations_res = michi_db::list_home_revocations_db(&state.db, &home_id).await;
+    let members_res = michi_db::list_home_members(&state.db, &home_id).await;
+    let home_trust_store_available = revocations_res.is_ok() && members_res.is_ok();
+    let (revoked_ids, enrolled_ids): (
+        std::collections::HashSet<String>,
+        std::collections::HashSet<String>,
+    ) = match (revocations_res, members_res) {
+        (Ok(revs), Ok(members)) => {
+            let rev_set: std::collections::HashSet<String> = revs
+                .into_iter()
+                .map(|r| r.revoked_device_michi_id)
+                .collect();
+            let mem_set: std::collections::HashSet<String> = members
+                .into_iter()
+                .filter(|m| {
+                    !m.revoked && m.home_id == home_id && !rev_set.contains(&m.device_michi_id)
+                })
+                .map(|m| m.device_michi_id)
+                .collect();
+            (rev_set, mem_set)
+        }
+        (rev_err, mem_err) => {
+            tracing::error!(
+                rev_ok = rev_err.is_ok(),
+                mem_ok = mem_err.is_ok(),
+                "diagnostics: Home revocation/membership store unreadable; failing closed"
+            );
+            (
+                std::collections::HashSet::new(),
+                std::collections::HashSet::new(),
+            )
+        }
+    };
+    let degraded = degraded || !home_trust_store_available;
+    let healthy = healthy && home_trust_store_available;
+    let ecosystem_peers: Vec<serde_json::Value> = state
+        .scent_store
+        .list_ecosystem_peers()
+        .into_iter()
+        .map(|p| {
+            let (
+                home_trust_state,
+                revoked_json,
+                home_member_json,
+                is_authenticated,
+                receiver_available,
+                controller_available,
+            ) = if !home_trust_store_available {
+                (
+                    "degraded",
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                    false,
+                    false,
+                    false,
+                )
+            } else {
+                let is_revoked = revoked_ids.contains(&p.michi_id);
+                let is_home_member = !is_revoked && enrolled_ids.contains(&p.michi_id);
+                let is_auth = !is_revoked
+                    && state
+                        .aircat_security
+                        .has_active_home_session(&p.michi_id, now_ms);
+                let recv_avail = !is_revoked && p.roles.iter().any(|r| r == "audio_receiver");
+                let ctrl_avail = !is_revoked
+                    && p.roles.iter().any(|r| {
+                        r == "remote_controller" || r == "mobile_player" || r == "desktop_player"
+                    });
+                (
+                    "verified",
+                    serde_json::Value::Bool(is_revoked),
+                    serde_json::Value::Bool(is_home_member),
+                    is_auth,
+                    recv_avail,
+                    ctrl_avail,
+                )
+            };
+            serde_json::json!({
+                "michi_id": p.michi_id,
+                "device_id": p.device_id,
+                "name": p.name,
+                "service": p.service,
+                "device_type": p.device_type,
+                "version": p.version,
+                "roles": p.roles,
+                "host": p.host,
+                "port": p.port,
+                "observed_source_ip": p.observed_source_ip,
+                "presence_mode": p.presence_mode,
+                "presence_generation": p.presence_generation,
+                "signed_timestamp_ms": p.signed_timestamp_ms,
+                "ttl_seconds": p.ttl_seconds,
+                "capabilities": p.capabilities,
+                "source": p.source,
+                "last_seen_at": p.last_seen_at,
+                "discovered": true,
+                "signed_identity": p.verified,
+                "endpoint_advertised": p.endpoint_advertised,
+                "reachable": p.reachable_http,
+                "verified": p.verified,
+                "home_trust_state": home_trust_state,
+                "home_member": home_member_json,
+                "authenticated": is_authenticated,
+                "revoked": revoked_json,
+                "receiver_available": receiver_available,
+                "controller_available": controller_available,
+            })
+        })
+        .collect();
+
     Json(DiagnosticsReport {
         healthy,
         degraded,
@@ -660,6 +780,8 @@ pub async fn diagnostics_handler(State(state): State<AppState>) -> Json<Diagnost
             registered_receivers,
         },
         whisker,
+        discovery_publisher,
+        ecosystem_peers,
         player_compatibility: PlayerCompatibility::new(
             total_queues > 0,
             playback_restored,

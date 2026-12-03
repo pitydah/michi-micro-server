@@ -16,6 +16,9 @@ use tracing::{debug, info, warn};
 pub struct WhiskerMetrics {
     pub packets_received: AtomicU64,
     pub announces_verified: AtomicU64,
+    pub client_presence_verified: AtomicU64,
+    pub client_presence_rejected: AtomicU64,
+    pub client_presence_stale_rejected: AtomicU64,
     pub signature_rejected: AtomicU64,
     pub timestamp_rejected: AtomicU64,
     pub replay_rejected: AtomicU64,
@@ -106,6 +109,10 @@ pub struct WhiskerDiscoveryListener {
     metrics: Arc<WhiskerMetrics>,
     multicast_group: Ipv4Addr,
     multicast_port: u16,
+    probe_trigger: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    probe_sources: Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, Instant>>>,
+    presence_sources:
+        Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, (u32, Instant)>>>,
 }
 
 impl WhiskerDiscoveryListener {
@@ -130,7 +137,18 @@ impl WhiskerDiscoveryListener {
                 .parse()
                 .expect("valid canonical multicast IP"),
             multicast_port: MULTICAST_PORT,
+            probe_trigger: None,
+            probe_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            presence_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
+    }
+
+    /// Attaches a rate-limited callback that triggers a standard link-local multicast
+    /// Announce when a valid R1.7 bounded `discover` probe arrives (anti-amplification:
+    /// NEVER reflects unicast to the sender IP).
+    pub fn with_probe_trigger(mut self, trigger: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.probe_trigger = Some(trigger);
+        self
     }
 
     pub fn with_custom_network(
@@ -148,6 +166,9 @@ impl WhiskerDiscoveryListener {
             metrics,
             multicast_group: group,
             multicast_port: port,
+            probe_trigger: None,
+            probe_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            presence_sources: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -267,6 +288,165 @@ impl WhiskerDiscoveryListener {
             .last_packet_at
             .store(now_epoch_ms, Ordering::Relaxed);
 
+        // R17-01: Optional bounded Whisker fast-discovery probe (<= 256 bytes).
+        // Triggers ONLY a rate-limited link-local multicast Announce (never unicast reflection).
+        if let Some(probe) = michi_identity::WhiskerDiscoveryProbe::parse_and_validate(buf) {
+            let matches_self = probe
+                .service_filter
+                .is_none_or(|f| f == Service::MicroServer);
+            if matches_self {
+                let mut per_source_allowed = true;
+                if let Ok(mut map) = self.probe_sources.lock() {
+                    if map.len() >= 1024 {
+                        map.retain(|_, ts| {
+                            now.saturating_duration_since(*ts)
+                                < michi_identity::DISCOVERY_PROBE_COOLDOWN * 2
+                        });
+                    }
+                    if map.len() >= 1024 && !map.contains_key(&source.ip()) {
+                        per_source_allowed = false;
+                    } else if let Some(prev) = map.get(&source.ip()) {
+                        if now.saturating_duration_since(*prev)
+                            < michi_identity::DISCOVERY_PROBE_COOLDOWN
+                        {
+                            per_source_allowed = false;
+                        }
+                    }
+                    if per_source_allowed {
+                        map.insert(source.ip(), now);
+                    }
+                }
+                if per_source_allowed {
+                    if let Some(ref trigger) = self.probe_trigger {
+                        let triggered = trigger();
+                        debug!(
+                            source = %source.ip(),
+                            triggered,
+                            "Whisker: handled bounded R1.7 discovery probe (multicast-only reply)"
+                        );
+                    }
+                }
+            }
+            return false;
+        }
+
+        // R171-03 / ML-006: Additive signed client_presence over Whisker UDP multicast
+        // (<= 2048 bytes). Allows serverless foreground Mobile clients to advertise presence
+        // without inventing fake HTTP endpoints and without polluting ReceiverRegistry.
+        if let Ok(raw_val) = serde_json::from_slice::<serde_json::Value>(buf) {
+            if raw_val.get("type").and_then(|v| v.as_str()) == Some("client_presence") {
+                if buf.len() > michi_identity::MAX_CLIENT_PRESENCE_BYTES {
+                    self.metrics
+                        .client_presence_rejected
+                        .fetch_add(1, Ordering::Relaxed);
+                    self.metrics
+                        .signature_rejected
+                        .fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+                // Bounded per-source rate limit (max 12 presence packets / 10s / IP, hard cap 1024 IPs)
+                let mut allowed = true;
+                if let Ok(mut map) = self.presence_sources.lock() {
+                    if map.len() >= 1024 {
+                        map.retain(|_, (_, ts)| now.saturating_duration_since(*ts).as_secs() < 10);
+                    }
+                    if map.len() >= 1024 && !map.contains_key(&source.ip()) {
+                        allowed = false;
+                    } else {
+                        let entry = map.entry(source.ip()).or_insert((0u32, now));
+                        if now.saturating_duration_since(entry.1).as_secs() >= 10 {
+                            *entry = (1, now);
+                        } else if entry.0 >= 12 {
+                            allowed = false;
+                        } else {
+                            entry.0 += 1;
+                        }
+                    }
+                }
+                if !allowed {
+                    self.metrics
+                        .client_presence_rejected
+                        .fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+
+                let presence: michi_identity::WhiskerClientPresence =
+                    match serde_json::from_slice(buf) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            debug!(err = %e, "Whisker: rejected malformed ML-006 client_presence");
+                            self.metrics
+                                .client_presence_rejected
+                                .fetch_add(1, Ordering::Relaxed);
+                            self.metrics
+                                .signature_rejected
+                                .fetch_add(1, Ordering::Relaxed);
+                            return false;
+                        }
+                    };
+
+                match self.engine.verify_client_presence(&presence, Some(source)) {
+                    Ok(TrustLevel::Verified(_michi_id)) => {
+                        match self.scent.observe_client_presence(&presence, source, now) {
+                            crate::scent_store::PresenceObservationOutcome::Accepted => {
+                                self.metrics
+                                    .client_presence_verified
+                                    .fetch_add(1, Ordering::Relaxed);
+                                self.metrics
+                                    .announces_verified
+                                    .fetch_add(1, Ordering::Relaxed);
+                                self.metrics
+                                    .last_verified_announce_at
+                                    .store(now_epoch_ms, Ordering::Relaxed);
+                                return true;
+                            }
+                            crate::scent_store::PresenceObservationOutcome::RejectedStaleGeneration
+                            | crate::scent_store::PresenceObservationOutcome::RejectedStaleTimestamp => {
+                                self.metrics
+                                    .client_presence_stale_rejected
+                                    .fetch_add(1, Ordering::Relaxed);
+                                self.metrics
+                                    .client_presence_rejected
+                                    .fetch_add(1, Ordering::Relaxed);
+                                return false;
+                            }
+                            crate::scent_store::PresenceObservationOutcome::RejectedCapacity => {
+                                self.metrics
+                                    .client_presence_rejected
+                                    .fetch_add(1, Ordering::Relaxed);
+                                return false;
+                            }
+                        }
+                    }
+                    Err(michi_identity::IdentityError::TimestampOutOfWindow) => {
+                        self.metrics
+                            .timestamp_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .client_presence_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        return false;
+                    }
+                    Err(michi_identity::IdentityError::ReplayDetected) => {
+                        self.metrics.replay_rejected.fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .client_presence_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        return false;
+                    }
+                    Ok(_) | Err(_) => {
+                        self.metrics
+                            .signature_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.metrics
+                            .client_presence_rejected
+                            .fetch_add(1, Ordering::Relaxed);
+                        return false;
+                    }
+                }
+            }
+        }
+
         let announce: Announce = match serde_json::from_slice(buf) {
             Ok(ann) => ann,
             Err(e) => {
@@ -280,7 +460,28 @@ impl WhiskerDiscoveryListener {
 
         match self.engine.verify_announce(&announce, Some(source)) {
             Ok(TrustLevel::Verified(michi_id)) => {
-                // Filter strictly for Music Stream services with audio_receiver role
+                // Always record verified Michi ecosystem peers (Mobile, Player, Stream, Server)
+                // keyed by cryptographic michi_id without polluting ReceiverRegistry (R16-10).
+                let all_roles_str: Vec<String> = announce
+                    .roles
+                    .iter()
+                    .map(|r| r.as_str().to_string())
+                    .collect();
+                self.scent.observe_ecosystem_peer(
+                    michi_id.clone(),
+                    announce.device_id.clone(),
+                    announce.name.clone(),
+                    announce.service.as_str().to_string(),
+                    all_roles_str,
+                    announce.host.clone(),
+                    announce.port,
+                    true,
+                    announce.michi_home_id.clone(),
+                    "WHISKER",
+                    now,
+                );
+
+                // Filter strictly for Music Stream services with audio_receiver role for ReceiverRegistry
                 let is_stream = matches!(
                     announce.service,
                     Service::StreamStandard | Service::StreamHiFi
@@ -291,7 +492,7 @@ impl WhiskerDiscoveryListener {
                     debug!(
                         service = ?announce.service,
                         roles = ?announce.roles,
-                        "Whisker: verified peer is not a Michi Music Stream receiver, filtered"
+                        "Whisker: verified peer is not a Michi Music Stream receiver, tracked in ecosystem_peers only"
                     );
                     self.metrics
                         .non_stream_filtered

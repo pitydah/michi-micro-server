@@ -1,0 +1,16 @@
+# Michi Micro Server — R1.7.3.1 Final Interoperability Implementation (`R1731_MICRO_SERVER_IMPLEMENTATION.md`)
+
+## 1. Summary of Implemented Changes (On Top of `a1d04ec7`)
+
+| Phase | Files Modified | Concrete Change |
+|---|---|---|
+| **Fase B (TLS & WSS — P0)** | `apps/michi-server/src/main.rs` | Set `tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()]` on the `tokio-rustls` listener and switched `.serve_connection(io, svc)` → `.serve_connection_with_upgrades(io, svc)` to enable real RFC 6455 `wss://` upgrades over HTTPS. |
+| **Fase B (TLS & WSS — P0)** | `crates/michi-api/Cargo.toml`, `Cargo.lock`, `crates/michi-api/src/lib.rs` | Enabled `tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }` (pure `rustls 0.23`, zero OpenSSL) and updated outbound sync peer URL derivation to preserve `wss://`/`https://` without downgrading to `ws://`. |
+| **Fase B/C (WSS Auth — P0)** | `crates/michi-api/src/routes/v1/events.rs` | Updated `events_handler` to validate `Cookie: michi_web_session` or `Authorization: Bearer` on the HTTP Upgrade handshake (`preauth_token`), eliminating the browser `HttpOnly` cookie auth deadlock while keeping 100% backward-compatible first-frame `{"token":"..."}` auth and 2-second revocation enforcement. |
+| **Fase C (Live Pairing & 429 — P1)** | `crates/michi-api/src/routes/v1/pair.rs`, `crates/michi-api/src/routes/v1/aircat.rs`, `crates/michi-api/static/app.js` | Broadcast safe metadata-only (ZERO-PIN, ZERO-secret) `pairing_sessions_updated` and `home_enrollments_updated` events on `state.tx`; added `Retry-After: 60` on all `429` responses in `pair/start` and `pair/confirm` (matching Mobile LOTE 07.1 `LinkClient.kt`); wired debounced live refresh + reconnect resync in `app.js`. |
+| **Fase E (Home Anti-Rollback — P1)** | `crates/michi-db/src/lib.rs`, `crates/michi-api/src/routes/v1/aircat.rs` | Added `get_home_member_by_id`; enforced monotonic `membership.serial` check (`403 MEMBERSHIP_STALE`) and persisted revocation check (`403 MEMBER_REVOKED`) in `home_auth_session_handler`; expired prior active RAM `michi_home_*` sessions on enrollment approval/re-issuance. |
+| **Fase G (WebUI & Visual Identity — P1)** | `crates/michi-api/static/styles.css` | Preserved `.brand-mark` / `.sidebar-logo-img` (`michi-micro-server.svg`) centered at `40x40` in collapsed sidebar mode while cleanly hiding `.sidebar-brand` text; added `aspect-ratio: 1 / 1` on `.sidebar-logo-img` and `aspect-ratio: 2 / 1` on `.hero-cat-media img` to prevent CLS. |
+| **Fase J (Certification Suites)** | `crates/michi-api/tests/interop_r1_7_3_1_security_tests.rs`, `tests/e2e/test_r173_pairing_browser_e2e.py` | Added real TLS+WSS `tokio-tungstenite` rustls test, `Retry-After: 60` test, Home serial anti-rollback & revocation test, Chromium live WSS auto-push PIN test (no manual refresh), and multi-viewport visual identity regression checks. |
+
+## 2. Preserved Existing Services (Fase H)
+- Zero regressions in Snapcast, Home Assistant, playback engine, queue coordinator, volume controls, device management, Michi Stream (`44/44` contract drift checks), Michi Link (`c21692c8` unmodified), library scanning, persistent config, and `transcoding=false` AirCat original-byte transfer invariants.

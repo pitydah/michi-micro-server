@@ -1,26 +1,40 @@
+# Michi Micro Server — Zero-Configuration LAN Deployment (Linux / ZimaOS / CasaOS)
+#
+# Uses `network_mode: host` (NO `privileged: true`, NO extra capabilities) so
+# Whisker UDP multicast (224.0.0.167:53318) and mDNS (_michi-link._tcp.local.)
+# reach Michi Music Mobile and Michi Stream receivers on the LAN automatically
+# without manual IP entry.
+#
+# If you must run behind Docker bridge networking (e.g., Docker Desktop on macOS/Windows
+# or an isolated reverse proxy), use `docker-compose.bridge.yml` instead and note that
+# LAN multicast/mDNS will not traverse bridge NAT.
+
 services:
   michi:
     build: .
     image: ghcr.io/pitydah/michi-micro-server:1.0.0-rc.4
     container_name: michi
-    ports:
-      - "9090:9090"
-      - "9443:9443"
+    network_mode: host
     volumes:
       - ./music:/music:ro
       - ./config:/config
       - ./cache:/cache
     environment:
       - MICHI_DEPLOYMENT_PLATFORM=docker
-      - MICHI_PORT=9090
-      - MICHI_TLS_PORT=9443
+      - MICHI_PORT=${MICHI_PORT:-9090}
+      - MICHI_TLS_PORT=${MICHI_TLS_PORT:-9443}
+      - MICHI_PUBLIC_HTTPS_URL=${MICHI_PUBLIC_HTTPS_URL:-}
+      - MICHI_ADVERTISE_HOST=${MICHI_ADVERTISE_HOST:-}
       - MICHI_MUSIC_PATH=/music
-      - MICHI_DATABASE=sqlite:///config/michi.db
+      - MICHI_CONFIG_PATH=/config
       - MICHI_CACHE_PATH=/cache
-      - MICHI_SYNC_NAME=michiserver
+      - MICHI_DATABASE=sqlite:///config/michi.db
+      - MICHI_SYNC_NAME=${MICHI_SYNC_NAME:-michiserver}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${MICHI_PORT:-9090}/health/live || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${MICHI_PORT:-9090}/health/ready || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3

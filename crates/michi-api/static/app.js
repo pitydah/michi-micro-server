@@ -64,6 +64,7 @@ const MichiAPI = {
         const errBody = await res.json().catch(() => ({}));
         let rawMsg = errBody?.error?.message || errBody?.message || errBody?.error?.code;
         let msg = rawMsg;
+        const errCode = errBody?.error?.code || null;
         if (res.status === 401) {
           if (path === '/api/auth/login' && rawMsg) {
             msg = rawMsg;
@@ -71,12 +72,17 @@ const MichiAPI = {
             msg = 'Sign in to continue.';
           }
         } else if (res.status === 403) {
-          msg = 'You do not have permission to perform this action.';
+          if (errCode === 'TLS_REQUIRED' && rawMsg) {
+            msg = rawMsg;
+          } else {
+            msg = 'You do not have permission to perform this action.';
+          }
         } else if (!msg) {
           msg = `HTTP ${res.status}`;
         }
         const err = new Error(msg);
         err.status = res.status;
+        err.code = errCode;
         err.details = errBody?.error?.details || errBody;
         throw err;
       }
@@ -333,8 +339,41 @@ const MichiAPI = {
       body: { device_michi_id, reason }
     });
   },
-  aircatStatus() { return this.request('/api/v1/aircat/status'); },
-  aircatEnrollmentQr() { return this.request('/api/v1/aircat/enrollment-qr'); },
+  aircatStatus() { return this.request('/api/v1/aircat/status', { cache: 'no-store' }); },
+  aircatEnrollmentQr() { return this.request('/api/v1/aircat/enrollment-qr', { cache: 'no-store' }); },
+  aircatEnrollmentQrSvg(payload) {
+    return this.request('/api/v1/aircat/enrollment-qr/svg', {
+      method: 'POST',
+      body: payload,
+      cache: 'no-store'
+    }).then(function (res) {
+      if (res && typeof res.text === 'function') {
+        return res.text();
+      }
+      throw new Error('Unexpected SVG QR response');
+    });
+  },
+  pairingSessions() { return this.request('/api/v1/pair/sessions', { cache: 'no-store' }); },
+  cancelPairingSession(sessionId) {
+    return this.request('/api/v1/pair/sessions/' + encodeURIComponent(sessionId) + '/cancel', {
+      method: 'POST',
+      body: {},
+      cache: 'no-store'
+    });
+  },
+  homePendingEnrollments() { return this.request('/api/v1/home/enrollment/pending', { cache: 'no-store' }); },
+  approveHomeEnrollment(requestId) {
+    return this.request('/api/v1/home/enrollment/' + encodeURIComponent(requestId) + '/approve', {
+      method: 'POST',
+      body: {}
+    });
+  },
+  rejectHomeEnrollment(requestId) {
+    return this.request('/api/v1/home/enrollment/' + encodeURIComponent(requestId) + '/reject', {
+      method: 'POST',
+      body: {}
+    });
+  },
   homeOutbox() { return this.request('/api/v1/home/outbox'); },
   homeRetryOutbox(revocation_id) {
     return this.request('/api/v1/home/outbox/retry', {
@@ -951,6 +990,10 @@ async function submitAuth() {
       showToast('Registered and signed in');
     }
     closeAuthModal();
+    _authEpoch += 1;
+    if (typeof _liveRefreshCoordinator !== 'undefined' && _liveRefreshCoordinator) {
+      _liveRefreshCoordinator.reset();
+    }
     await AuthSession.check();
     await bootstrapPublic();
     await bootstrapProtected();
@@ -1188,7 +1231,14 @@ function showSection(section) {
   // Lazy loaders for sections
   if (section === 'playlists') loadPlaylists();
   if (section === 'settings') { loadSettings(); setTimeout(loadRoomGroups, 100); }
-  if (section === 'michilink') setTimeout(loadEcosystemDevices, 200);
+  if (section === 'michilink') {
+    setTimeout(function () {
+      loadEcosystemDevices();
+      refreshHomeEnrollmentRequests();
+      refreshHomeRoster();
+      loadPairingSessions();
+    }, 150);
+  }
   if (section === 'history') { _historyOffset = 0; loadHistory(); }
   if (section === 'chains') { _currentChainId = null; loadChains(); }
   if (section === 'broadcast') loadSources();
@@ -1233,6 +1283,12 @@ async function bootstrapProtected() {
 }
 
 function teardownProtected() {
+  _authEpoch += 1;
+  _pairingSessionsReqSeq += 1;
+  _homeEnrollmentsReqSeq += 1;
+  if (typeof _liveRefreshCoordinator !== 'undefined' && _liveRefreshCoordinator) {
+    _liveRefreshCoordinator.reset();
+  }
   if (State.polling) { clearInterval(State.polling); State.polling = null; }
   if (ServerPlayback.pollTimer) { clearInterval(ServerPlayback.pollTimer); ServerPlayback.pollTimer = null; }
   if (State.eventWs) {
@@ -1248,6 +1304,17 @@ function teardownProtected() {
   renderTracks([], 'tracks-table');
   renderTracks([], 'library-table');
   renderQueue([], 0);
+  if (typeof closeHomeEnrollmentQr === 'function') {
+    closeHomeEnrollmentQr();
+  }
+  var pinListEl = $('#pin-sessions-list');
+  if (pinListEl) {
+    pinListEl.textContent = 'Inicia sesión como administrador en HTTPS para ver solicitudes de PIN.';
+  }
+  var pendingListEl = $('#home-pending-enrollments-list');
+  if (pendingListEl) {
+    pendingListEl.textContent = 'Inicia sesión como administrador en HTTPS para gestionar solicitudes Home.';
+  }
   reevaluateCurrentSectionAccess();
 }
 
@@ -1273,12 +1340,169 @@ async function init() {
 document.addEventListener('DOMContentLoaded', init);
 
 // ── Live Events (WebSocket / SSE) ────────────────────────────────
+var _authEpoch = 0;
+function createLiveRefreshCoordinator(handlers, options) {
+  var opts = options || {};
+  var delayMs = typeof opts.delayMs === 'number' ? opts.delayMs : 150;
+  var maxWaitMs = typeof opts.maxWaitMs === 'number' ? opts.maxWaitMs : 1000;
+  var nowFn = typeof opts.now === 'function' ? opts.now : function () { return Date.now(); };
+  var canRun = typeof opts.canRun === 'function' ? opts.canRun : function () { return true; };
+  var scheduleTimer = typeof opts.setTimeout === 'function' ? opts.setTimeout : setTimeout;
+  var cancelTimer = typeof opts.clearTimeout === 'function' ? opts.clearTimeout : clearTimeout;
+  var onError = typeof opts.onError === 'function'
+    ? opts.onError
+    : function (cat, err) {
+        console.warn('live refresh failed [' + cat + ']:', err && err.message ? err.message : err);
+      };
+
+  var categories = Object.keys(handlers || {});
+  var pending = {};
+  var inFlight = {};
+  var dirty = {};
+  var timerId = null;
+  var firstScheduledAt = null;
+
+  function addCategory(cat) {
+    if (cat === 'all') {
+      categories.forEach(function (c) { pending[c] = true; });
+    } else if (Object.prototype.hasOwnProperty.call(handlers, cat)) {
+      pending[cat] = true;
+    }
+  }
+
+  function runCategory(cat) {
+    if (!canRun()) {
+      dirty[cat] = false;
+      return;
+    }
+    if (inFlight[cat]) {
+      dirty[cat] = true;
+      return;
+    }
+    inFlight[cat] = true;
+    dirty[cat] = false;
+    Promise.resolve()
+      .then(function () { return handlers[cat](); })
+      .catch(function (err) { onError(cat, err); })
+      .finally(function () {
+        inFlight[cat] = false;
+        if (dirty[cat]) {
+          dirty[cat] = false;
+          if (canRun()) {
+            schedule(cat);
+          }
+        }
+      });
+  }
+
+  function flush() {
+    timerId = null;
+    firstScheduledAt = null;
+    if (!canRun()) {
+      categories.forEach(function (c) { pending[c] = false; });
+      return;
+    }
+    var toRun = [];
+    categories.forEach(function (c) {
+      if (pending[c]) {
+        pending[c] = false;
+        toRun.push(c);
+      }
+    });
+    toRun.forEach(runCategory);
+  }
+
+  function schedule(kind) {
+    addCategory(kind);
+    var now = nowFn();
+    if (firstScheduledAt === null) {
+      firstScheduledAt = now;
+    }
+    var nextDelay = delayMs;
+    if (maxWaitMs > 0) {
+      var remainingMax = maxWaitMs - (now - firstScheduledAt);
+      if (remainingMax <= 0) {
+        if (timerId !== null) {
+          cancelTimer(timerId);
+          timerId = null;
+        }
+        flush();
+        return;
+      }
+      if (remainingMax < nextDelay) {
+        nextDelay = remainingMax;
+      }
+    }
+    if (timerId !== null) {
+      cancelTimer(timerId);
+    }
+    timerId = scheduleTimer(flush, nextDelay);
+  }
+
+  function reset() {
+    if (timerId !== null) {
+      cancelTimer(timerId);
+      timerId = null;
+    }
+    firstScheduledAt = null;
+    categories.forEach(function (c) {
+      pending[c] = false;
+      dirty[c] = false;
+    });
+  }
+
+  return {
+    schedule: schedule,
+    flushNow: function () {
+      if (timerId !== null) {
+        cancelTimer(timerId);
+        timerId = null;
+      }
+      flush();
+    },
+    reset: reset,
+    isInFlight: function (cat) { return !!inFlight[cat]; }
+  };
+}
+if (typeof window !== 'undefined') {
+  window.__MichiCreateLiveRefreshCoordinator = createLiveRefreshCoordinator;
+}
+
+var _liveRefreshCoordinator = createLiveRefreshCoordinator({
+  pairing: function () {
+    var tasks = [];
+    if (typeof loadPairingSessions === 'function') tasks.push(loadPairingSessions());
+    if (typeof loadEcosystemDevices === 'function') tasks.push(loadEcosystemDevices());
+    return Promise.allSettled(tasks);
+  },
+  home_enrollment: function () {
+    var tasks = [];
+    if (typeof refreshHomeEnrollmentRequests === 'function') tasks.push(refreshHomeEnrollmentRequests());
+    if (typeof refreshHomeRoster === 'function') tasks.push(refreshHomeRoster());
+    if (typeof loadHomeTrustInfo === 'function') tasks.push(loadHomeTrustInfo());
+    return Promise.allSettled(tasks);
+  }
+}, {
+  delayMs: 150,
+  canRun: function () { return canPerformProtectedAction(); }
+});
+
+function scheduleLivePairingRefresh(kind) {
+  _liveRefreshCoordinator.schedule(kind);
+}
+
 function setupLiveEvents() {
   if (State.eventWs) return;
   try {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = protocol + '//' + window.location.host + '/api/v1/events';
     State.eventWs = new WebSocket(wsUrl);
+
+    State.eventWs.onopen = function () {
+      if (State.eventWsEverDisconnected && canPerformProtectedAction()) {
+        scheduleLivePairingRefresh('all');
+      }
+    };
 
     State.eventWs.onmessage = function (ev) {
       try {
@@ -1292,17 +1516,28 @@ function setupLiveEvents() {
         } else if (data.type === 'scan_completed' || data.event === 'library') {
           loadDashboard();
           loadTracks();
+        } else if (data.type === 'pairing_sessions_updated' || data.event === 'pairing' || data.type === 'device_paired') {
+          scheduleLivePairingRefresh('pairing');
+        } else if (data.type === 'home_enrollments_updated' || data.event === 'home_enrollment') {
+          scheduleLivePairingRefresh('home_enrollment');
+        } else if (data.type === 'events_lagged') {
+          scheduleLivePairingRefresh('all');
         }
-      } catch (e) {}
+      } catch (e) {
+        console.warn('live event parse failed:', e && e.message ? e.message : e);
+      }
     };
 
     State.eventWs.onclose = function () {
       State.eventWs = null;
+      State.eventWsEverDisconnected = true;
       if (AuthSession.state !== 'anonymous') {
-        setTimeout(setupLiveEvents, 10000);
+        setTimeout(setupLiveEvents, 5000);
       }
     };
-  } catch (e) {}
+  } catch (e) {
+    console.warn('live event websocket setup failed:', e && e.message ? e.message : e);
+  }
 }
 
 // ── Status & Connection State Machine ────────────────────────────
@@ -2363,28 +2598,632 @@ async function testMichiLink() {
   }
 }
 
+// ── Michi Home Administrative Enrollment QR & Pending Approvals (R1.7.3 S3 / S5 / S6) ──
+var _homeQrPayload = null;
+var _homeQrBlobUrl = null;
+var _homeQrTimer = null;
+var _homeQrCopyTimer = null;
+var _homeQrLastCopyMsg = '';
+var _homeQrControlsBound = false;
+
+function bindMichiHomeQrControls() {
+  if (_homeQrControlsBound) return;
+  _homeQrControlsBound = true;
+  var regenBtn = $('#btn-home-qr-regenerate');
+  if (regenBtn) {
+    regenBtn.addEventListener('click', function () {
+      generateHomeEnrollmentQr();
+    });
+  }
+  var closeBtn = $('#btn-home-qr-close');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', function () {
+      closeHomeEnrollmentQr();
+    });
+  }
+  var copyBtn = $('#btn-home-qr-copy');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      copyHomeEnrollmentQrJson();
+    });
+  }
+}
+
+function setHomePairingDiagnostic(kind, text, httpsLinkUrl) {
+  var el = $('#home-pairing-diagnostic');
+  if (!el) return;
+  el.textContent = '';
+  if (!text) {
+    el.className = 'pairing-banner hidden';
+    return;
+  }
+  el.className = 'pairing-banner pairing-banner--' + (kind || 'warn');
+  var span = document.createElement('span');
+  span.textContent = text;
+  el.appendChild(span);
+  if (httpsLinkUrl && /^https:\/\//i.test(httpsLinkUrl)) {
+    el.appendChild(document.createTextNode(' '));
+    var link = document.createElement('a');
+    link.href = httpsLinkUrl;
+    link.textContent = 'Abrir WebUI HTTPS (' + httpsLinkUrl + ')';
+    link.style.color = 'inherit';
+    link.style.textDecoration = 'underline';
+    link.style.fontWeight = '600';
+    el.appendChild(link);
+  }
+}
+
+function setHomeEnrollmentFeedback(kind, text) {
+  var el = $('#home-enrollment-feedback');
+  if (!el) return;
+  if (!text) {
+    el.textContent = '';
+    el.className = 'pairing-banner hidden';
+    return;
+  }
+  el.className = 'pairing-banner pairing-banner--' + (kind || 'ok');
+  el.textContent = text;
+}
+
+function revokeHomeQrBlobUrl() {
+  if (_homeQrBlobUrl) {
+    try {
+      URL.revokeObjectURL(_homeQrBlobUrl);
+    } catch (err) {
+      console.warn('revokeObjectURL failed:', err);
+    }
+    _homeQrBlobUrl = null;
+  }
+}
+
+function closeHomeEnrollmentQr() {
+  _homeQrPayload = null;
+  if (_homeQrTimer) {
+    clearInterval(_homeQrTimer);
+    _homeQrTimer = null;
+  }
+  revokeHomeQrBlobUrl();
+  var container = $('#home-qr-container');
+  var img = $('#home-qr-img');
+  var regenBtn = $('#btn-home-qr-regenerate');
+  var closeBtn = $('#btn-home-qr-close');
+  var copyBtn = $('#btn-home-qr-copy');
+  var genBtn = $('#btn-home-qr-generate');
+  var countdown = $('#home-qr-countdown');
+  if (img) img.removeAttribute('src');
+  if (container) container.classList.add('hidden');
+  if (regenBtn) regenBtn.classList.add('hidden');
+  if (closeBtn) closeBtn.classList.add('hidden');
+  if (copyBtn) copyBtn.classList.add('hidden');
+  if (genBtn) genBtn.classList.remove('hidden');
+  if (countdown) countdown.textContent = '--';
+}
+window.closeHomeEnrollmentQr = closeHomeEnrollmentQr;
+
+function updateHomeQrCountdown() {
+  var countdown = $('#home-qr-countdown');
+  if (!countdown || !_homeQrPayload) return;
+  var remainingSec = Math.max(0, Math.floor((Number(_homeQrPayload.expiresAtMillis || 0) - Date.now()) / 1000));
+  if (remainingSec <= 0) {
+    if (_homeQrTimer) {
+      clearInterval(_homeQrTimer);
+      _homeQrTimer = null;
+    }
+    _homeQrPayload = null;
+    revokeHomeQrBlobUrl();
+    var img = $('#home-qr-img');
+    if (img) img.removeAttribute('src');
+    countdown.textContent = 'QR expirado — regenera un nuevo QR Home';
+    setHomePairingDiagnostic('warn', 'El QR administrativo Home expiró (vigencia máxima 10 minutos). Pulsa «Regenerar QR Home» para emitir un nuevo nonce.');
+    return;
+  }
+  var m = Math.floor(remainingSec / 60);
+  var s = remainingSec % 60;
+  countdown.textContent = 'Expira en ' + m + 'm ' + (s < 10 ? '0' : '') + s + 's';
+}
+
+async function copyHomeEnrollmentQrJson() {
+  var statusEl = $('#home-qr-copy-status');
+  if (!_homeQrPayload) {
+    if (statusEl) statusEl.textContent = 'No hay QR activo para copiar.';
+    return;
+  }
+  var text = JSON.stringify(_homeQrPayload);
+  var copied = false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch (clipErr) {
+    console.warn('Async clipboard failed, trying fallback:', clipErr);
+  }
+  if (!copied) {
+    var prevFocus = document.activeElement;
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      copied = document.execCommand('copy');
+    } catch (execErr) {
+      console.warn('Fallback copy failed:', execErr);
+      copied = false;
+    } finally {
+      ta.remove();
+      if (prevFocus && typeof prevFocus.focus === 'function') {
+        prevFocus.focus({ preventScroll: true });
+      }
+    }
+  }
+  if (statusEl) {
+    clearTimeout(_homeQrCopyTimer);
+    var msg = copied ? 'JSON Home copiado' : 'No se pudo copiar';
+    if (msg === _homeQrLastCopyMsg) msg += '\u00A0';
+    _homeQrLastCopyMsg = msg;
+    statusEl.textContent = '';
+    requestAnimationFrame(function () {
+      statusEl.textContent = msg;
+    });
+    _homeQrCopyTimer = setTimeout(function () {
+      statusEl.textContent = '';
+    }, 2500);
+  }
+}
+
+async function generateHomeEnrollmentQr() {
+  bindMichiHomeQrControls();
+  if (!canPerformProtectedAction()) {
+    setHomePairingDiagnostic('warn', 'Inicia sesión como administrador para generar el QR administrativo Michi Home.');
+    return;
+  }
+  var genBtn = $('#btn-home-qr-generate');
+  var regenBtn = $('#btn-home-qr-regenerate');
+  if (genBtn) genBtn.disabled = true;
+  if (regenBtn) regenBtn.disabled = true;
+  setHomeEnrollmentFeedback(null, '');
+
+  try {
+    var st = await MichiAPI.aircatStatus();
+    if (!st || !st.tls_listener_ready) {
+      closeHomeEnrollmentQr();
+      setHomePairingDiagnostic('error', 'HTTPS/TLS no está configurado en este servidor. Configura /config/tls/fullchain.pem y /config/tls/server.key (o proxy HTTPS autorizado) antes de generar un QR Michi Home.');
+      showToast('HTTPS/TLS requerido para QR Michi Home', true);
+      return;
+    }
+
+    var payload = await MichiAPI.aircatEnrollmentQr();
+    if (!payload || payload.type !== 'michi.aircat.home.enrollment.v1') {
+      throw new Error('Payload de QR Home incompatible con michi.aircat.home.enrollment.v1');
+    }
+
+    var svgText = await MichiAPI.aircatEnrollmentQrSvg(payload);
+    revokeHomeQrBlobUrl();
+    var svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+    _homeQrBlobUrl = URL.createObjectURL(svgBlob);
+    _homeQrPayload = payload;
+
+    var img = $('#home-qr-img');
+    var container = $('#home-qr-container');
+    var closeBtn = $('#btn-home-qr-close');
+    var copyBtn = $('#btn-home-qr-copy');
+
+    if (img) {
+      img.src = _homeQrBlobUrl;
+      img.alt = 'Código QR administrativo Michi Home para ' + String(payload.pinnedBaseUrl || '');
+    }
+    var typeEl = $('#home-qr-type');
+    var homeIdEl = $('#home-qr-home-id');
+    var sourceIdEl = $('#home-qr-source-id');
+    var pinnedUrlEl = $('#home-qr-pinned-url');
+    var spkiEl = $('#home-qr-spki');
+    if (typeEl) typeEl.textContent = payload.type || 'michi.aircat.home.enrollment.v1';
+    if (homeIdEl) homeIdEl.textContent = payload.homeId || '--';
+    if (sourceIdEl) sourceIdEl.textContent = payload.sourceMichiId || '--';
+    if (pinnedUrlEl) pinnedUrlEl.textContent = payload.pinnedBaseUrl || '--';
+    if (spkiEl) spkiEl.textContent = payload.tlsSpkiSha256 || '--';
+
+    if (container) container.classList.remove('hidden');
+    if (genBtn) genBtn.classList.add('hidden');
+    if (regenBtn) regenBtn.classList.remove('hidden');
+    if (closeBtn) closeBtn.classList.remove('hidden');
+    if (copyBtn) copyBtn.classList.remove('hidden');
+
+    if (_homeQrTimer) clearInterval(_homeQrTimer);
+    updateHomeQrCountdown();
+    _homeQrTimer = setInterval(updateHomeQrCountdown, 1000);
+
+    var profile = st.certificate_profile || 'unknown';
+    if (profile === 'self_signed_verified' || profile === 'self_issued_unverified' || profile === 'incomplete_chain') {
+      setHomePairingDiagnostic('warn', 'QR Home generado. Aviso TLS Android: el certificado actual es autofirmado o incompleto; Android requiere una CA instalada o build debug con CA de laboratorio para confiar en el endpoint HTTPS.');
+    } else if (st.android_trust_verification_status !== 'verified_with_explicit_trust_roots') {
+      setHomePairingDiagnostic('ok', 'QR administrativo Home activo sobre HTTPS (' + String(payload.pinnedBaseUrl || '') + '). Si usas una CA privada LAN, asegúrate de que Android confíe en esa CA.');
+    } else {
+      setHomePairingDiagnostic('ok', 'QR administrativo Home activo sobre HTTPS (' + String(payload.pinnedBaseUrl || '') + ').');
+    }
+    showToast('QR Michi Home generado');
+  } catch (err) {
+    closeHomeEnrollmentQr();
+    var pinnedHint = (State.serverInfo && State.serverInfo.tls_ready && State.serverInfo.tls_port)
+      ? ('https://' + window.location.hostname + ':' + State.serverInfo.tls_port + '/')
+      : null;
+    if (err.code === 'TLS_REQUIRED' || (err.status === 403 && window.location.protocol !== 'https:')) {
+      setHomePairingDiagnostic('error', 'No se permite generar el QR Home por HTTP sin cifrar. Abre la WebUI mediante HTTPS autenticado.', pinnedHint);
+    } else if (err.code === 'TLS_NOT_CONFIGURED' || err.status === 503) {
+      setHomePairingDiagnostic('error', 'HTTPS/TLS no está configurado en el servidor. Configura certificados TLS antes de generar el QR Home.');
+    } else if (err.status === 401 || err.status === 403) {
+      setHomePairingDiagnostic('error', 'Se requiere sesión de administrador autenticada para generar el QR Home.');
+    } else {
+      setHomePairingDiagnostic('error', 'Error al generar QR Home: ' + String(err.message || err));
+    }
+    showToast('No se pudo generar el QR Home: ' + (err.message || 'Error'), true);
+  } finally {
+    if (genBtn) genBtn.disabled = false;
+    if (regenBtn) regenBtn.disabled = false;
+  }
+}
+window.generateHomeEnrollmentQr = generateHomeEnrollmentQr;
+
+var _homeEnrollmentsReqSeq = 0;
+async function refreshHomeEnrollmentRequests() {
+  bindMichiHomeQrControls();
+  var reqSeq = ++_homeEnrollmentsReqSeq;
+  var authEpoch = _authEpoch;
+  var listEl = $('#home-pending-enrollments-list');
+  if (!canPerformProtectedAction()) {
+    if (listEl) listEl.textContent = 'Inicia sesión como administrador para consultar solicitudes Home pendientes.';
+    return;
+  }
+  if (listEl && !listEl.querySelector('.chain-item')) {
+    listEl.textContent = 'Consultando solicitudes Home pendientes...';
+  }
+
+  try {
+    var st = await MichiAPI.aircatStatus();
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
+    if (!st || !st.tls_listener_ready) {
+      setHomePairingDiagnostic('warn', 'HTTPS/TLS no está configurado. El descubrimiento LAN funciona, pero Michi Home (QR y solicitudes) requiere configurar certificados TLS.');
+      if (listEl) listEl.textContent = 'HTTPS/TLS no configurado. Las solicitudes Home solo operan sobre HTTPS.';
+      return;
+    }
+
+    var pendRes = await MichiAPI.homePendingEnrollments();
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
+    var requests = (pendRes && Array.isArray(pendRes.requests)) ? pendRes.requests : [];
+    if (!_homeQrPayload) {
+      var profile = st.certificate_profile || 'unknown';
+      if (profile === 'self_signed_verified' || profile === 'incomplete_chain') {
+        setHomePairingDiagnostic('warn', 'HTTPS activo (' + String(st.pinned_base_url || '') + '), pero el certificado puede no ser confiable por defecto en Android sin instalar la CA.');
+      } else {
+        setHomePairingDiagnostic('ok', 'HTTPS activo (' + String(st.pinned_base_url || '') + '). Pulsa «Generar QR Home» para mostrar el código administrativo.');
+      }
+    }
+
+    if (!listEl) return;
+    listEl.textContent = '';
+    if (requests.length === 0) {
+      var emptyP = document.createElement('p');
+      emptyP.style.cssText = 'color:var(--text-dim);font-size:.78rem';
+      emptyP.textContent = 'No hay solicitudes Home pendientes. Escanea el QR Home desde Michi Music Mobile para recibir una solicitud aquí.';
+      listEl.appendChild(emptyP);
+      return;
+    }
+
+    requests.forEach(function (req) {
+      var card = document.createElement('div');
+      card.className = 'chain-item';
+      card.style.cssText = 'cursor:default;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px';
+
+      var info = document.createElement('div');
+      info.className = 'info';
+
+      var titleRow = document.createElement('div');
+      titleRow.className = 'name';
+      titleRow.textContent = (req.device_name || 'Dispositivo') + ' ';
+      var typeBadge = document.createElement('span');
+      typeBadge.className = 'badge beta';
+      typeBadge.textContent = req.device_type || 'unknown';
+      var pendingBadge = document.createElement('span');
+      pendingBadge.className = 'badge';
+      pendingBadge.style.marginLeft = '6px';
+      pendingBadge.textContent = 'PENDIENTE';
+      titleRow.appendChild(typeBadge);
+      titleRow.appendChild(pendingBadge);
+
+      var meta = document.createElement('div');
+      meta.className = 'meta';
+      var rolesText = Array.isArray(req.requested_roles) && req.requested_roles.length
+        ? req.requested_roles.join(', ')
+        : 'sin roles declarados';
+      var expiresText = req.expires_at ? (' · Expira: ' + req.expires_at) : '';
+      meta.textContent = 'Michi ID: ' + (req.client_michi_id || '--') + ' · Roles solicitados: ' + rolesText + expiresText;
+
+      info.appendChild(titleRow);
+      info.appendChild(meta);
+
+      var actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;gap:6px';
+
+      var approveBtn = document.createElement('button');
+      approveBtn.type = 'button';
+      approveBtn.className = 'btn btn-sm btn-primary';
+      approveBtn.textContent = 'Aprobar';
+      approveBtn.setAttribute('data-home-enroll-approve', String(req.request_id || ''));
+      approveBtn.addEventListener('click', function () {
+        approveHomeEnrollmentRequest(String(req.request_id || ''), req.device_name || req.client_michi_id || '');
+      });
+
+      var rejectBtn = document.createElement('button');
+      rejectBtn.type = 'button';
+      rejectBtn.className = 'btn btn-sm btn-ghost';
+      rejectBtn.textContent = 'Rechazar';
+      rejectBtn.setAttribute('data-home-enroll-reject', String(req.request_id || ''));
+      rejectBtn.addEventListener('click', function () {
+        rejectHomeEnrollmentRequest(String(req.request_id || ''), req.device_name || req.client_michi_id || '');
+      });
+
+      actions.appendChild(approveBtn);
+      actions.appendChild(rejectBtn);
+      card.appendChild(info);
+      card.appendChild(actions);
+      listEl.appendChild(card);
+    });
+  } catch (err) {
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
+    var pinnedHint = (State.serverInfo && State.serverInfo.tls_ready && State.serverInfo.tls_port)
+      ? ('https://' + window.location.hostname + ':' + State.serverInfo.tls_port + '/')
+      : null;
+    if (err.code === 'TLS_REQUIRED' || (err.status === 403 && window.location.protocol !== 'https:')) {
+      setHomePairingDiagnostic('warn', 'Las solicitudes Home y el QR administrativo solo están disponibles desde la WebUI HTTPS.', pinnedHint);
+      if (listEl) listEl.textContent = 'Abre la WebUI por HTTPS para ver y aprobar solicitudes Home pendientes.';
+    } else {
+      if (listEl) listEl.textContent = 'Error al consultar solicitudes Home: ' + String(err.message || err);
+    }
+  }
+}
+window.refreshHomeEnrollmentRequests = refreshHomeEnrollmentRequests;
+
+async function approveHomeEnrollmentRequest(requestId, deviceLabel) {
+  if (!canPerformProtectedAction() || !requestId) {
+    return;
+  }
+  try {
+    await MichiAPI.approveHomeEnrollment(requestId);
+    setHomeEnrollmentFeedback('ok', 'Solicitud aprobada explícitamente' + (deviceLabel ? (' para ' + deviceLabel) : '') + '. El dispositivo ya es Miembro Home autorizado y puede completar la autenticación mutua.');
+    showToast('Home enrollment approved');
+    await refreshHomeEnrollmentRequests();
+    if (typeof refreshHomeRoster === 'function') {
+      await refreshHomeRoster();
+    }
+  } catch (err) {
+    setHomeEnrollmentFeedback('error', 'No se pudo aprobar la solicitud: ' + String(err.message || 'Error'));
+    showToast('Failed to approve enrollment: ' + (err.message || 'Error'), true);
+  }
+}
+
+async function rejectHomeEnrollmentRequest(requestId, deviceLabel) {
+  if (!canPerformProtectedAction() || !requestId) {
+    return;
+  }
+  try {
+    await MichiAPI.rejectHomeEnrollment(requestId);
+    setHomeEnrollmentFeedback('warn', 'Solicitud rechazada' + (deviceLabel ? (' para ' + deviceLabel) : '') + '. No se emitió ninguna membresía.');
+    showToast('Home enrollment rejected');
+    await refreshHomeEnrollmentRequests();
+  } catch (err) {
+    setHomeEnrollmentFeedback('error', 'No se pudo rechazar la solicitud: ' + String(err.message || 'Error'));
+    showToast('Failed to reject enrollment: ' + (err.message || 'Error'), true);
+  }
+}
+
+// ── SERVER_CODE Numeric PIN Sessions (HTTPS Admin Only — R1.7.3 S2) ──
+var _pairingSessionsReqSeq = 0;
+async function loadPairingSessions() {
+  var reqSeq = ++_pairingSessionsReqSeq;
+  var authEpoch = _authEpoch;
+  var listEl = $('#pin-sessions-list');
+  if (!canPerformProtectedAction()) {
+    if (listEl) listEl.textContent = 'Inicia sesión como administrador en HTTPS para gestionar sesiones de PIN.';
+    return;
+  }
+  if (listEl && !listEl.querySelector('.pin-session-card')) {
+    listEl.textContent = 'Consultando sesiones activas de pairing por PIN...';
+  }
+
+  try {
+    var data = await MichiAPI.pairingSessions();
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
+    var sessions = (data && Array.isArray(data.sessions)) ? data.sessions : [];
+    if (!listEl) return;
+    listEl.textContent = '';
+
+    if (sessions.length === 0) {
+      var empty = document.createElement('p');
+      empty.style.cssText = 'color:var(--text-dim);font-size:.78rem';
+      empty.textContent = 'No hay solicitudes de pairing por PIN activas. Cuando un cliente llame a POST /api/v1/pair/start aparecerá aquí el PIN de 6 dígitos asociado a su sesión.';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    sessions.forEach(function (sess) {
+      var card = document.createElement('div');
+      card.className = 'pin-session-card';
+
+      var info = document.createElement('div');
+      info.style.cssText = 'flex:1;min-width:220px';
+
+      var title = document.createElement('div');
+      title.style.cssText = 'font-weight:600;margin-bottom:4px';
+      title.textContent = (sess.device_name || 'Dispositivo') + ' ';
+
+      var stBadge = document.createElement('span');
+      var status = String(sess.status || 'unknown');
+      stBadge.className = 'badge ' + (status === 'pending' ? 'beta' : (status === 'confirmed' ? 'stable' : 'disabled'));
+      stBadge.textContent = status.toUpperCase();
+      title.appendChild(stBadge);
+
+      var meta1 = document.createElement('div');
+      meta1.className = 'panel-mono';
+      meta1.style.cssText = 'font-size:.74rem;color:var(--text-3);word-break:break-all';
+      meta1.textContent = 'Sesión: ' + (sess.session_id || '--') + ' · Michi ID: ' + (sess.client_michi_id || '--');
+
+      var meta2 = document.createElement('div');
+      meta2.style.cssText = 'font-size:.75rem;color:var(--text-3);margin-top:3px';
+      var rem = typeof sess.expires_in_seconds === 'number' ? sess.expires_in_seconds : 0;
+      var remLabel = status === 'pending'
+        ? ('Caduca en ' + Math.floor(rem / 60) + 'm ' + (rem % 60 < 10 ? '0' : '') + (rem % 60) + 's · Intentos restantes: ' + (sess.attempts_remaining ?? 0))
+        : ('Estado final: ' + status);
+      meta2.textContent = 'Tipo: ' + (sess.device_type || 'unknown') + ' · IP: ' + (sess.source_ip || '--') + ' · ' + remLabel;
+
+      info.appendChild(title);
+      info.appendChild(meta1);
+      info.appendChild(meta2);
+      card.appendChild(info);
+
+      var right = document.createElement('div');
+      right.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+
+      if (status === 'pending' && sess.pin) {
+        var pinBox = document.createElement('div');
+        pinBox.className = 'pin-code-display';
+        pinBox.setAttribute('aria-label', 'PIN numérico de pairing');
+        pinBox.textContent = String(sess.pin);
+        right.appendChild(pinBox);
+
+        var cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn btn-sm btn-ghost';
+        cancelBtn.textContent = 'Cancelar sesión';
+        cancelBtn.setAttribute('data-pin-cancel-session', String(sess.session_id || ''));
+        cancelBtn.addEventListener('click', function () {
+          cancelPairingSession(String(sess.session_id || ''));
+        });
+        right.appendChild(cancelBtn);
+      } else {
+        var cleared = document.createElement('span');
+        cleared.style.cssText = 'font-size:.75rem;color:var(--text-dim)';
+        cleared.textContent = 'PIN eliminado de memoria';
+        right.appendChild(cleared);
+      }
+
+      card.appendChild(right);
+      listEl.appendChild(card);
+    });
+  } catch (err) {
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
+    if (!listEl) return;
+    listEl.textContent = '';
+    var banner = document.createElement('div');
+    banner.className = 'pairing-banner pairing-banner--warn';
+    if (err.code === 'TLS_REQUIRED' || (err.status === 403 && window.location.protocol !== 'https:')) {
+      banner.textContent = 'Por seguridad del contrato Michi Link, los PINs numéricos SERVER_CODE solo se muestran desde una sesión administrativa HTTPS (no por HTTP sin cifrar).';
+    } else if (err.code === 'TLS_NOT_CONFIGURED' || err.status === 503) {
+      banner.textContent = 'HTTPS/TLS no está configurado. Configura certificados TLS para visualizar PINs SERVER_CODE desde la WebUI administrativa.';
+    } else {
+      banner.className = 'pairing-banner pairing-banner--error';
+      banner.textContent = 'Error al cargar sesiones PIN: ' + String(err.message || err);
+    }
+    listEl.appendChild(banner);
+  }
+}
+window.loadPairingSessions = loadPairingSessions;
+
+async function cancelPairingSession(sessionId) {
+  if (!canPerformProtectedAction() || !sessionId) return;
+  try {
+    await MichiAPI.cancelPairingSession(sessionId);
+    showToast('Sesión de pairing cancelada');
+    await loadPairingSessions();
+  } catch (err) {
+    showToast('No se pudo cancelar la sesión: ' + (err.message || 'Error'), true);
+  }
+}
+window.cancelPairingSession = cancelPairingSession;
+
+async function loadDiscoveryDiagnostics() {
+  var out = $('#discovery-status-panel');
+  if (out) out.innerHTML = '<p style="color:var(--text-dim);font-size:.78rem">Inspecting Whisker, mDNS, and LAN interfaces...</p>';
+  try {
+    var resp = await fetch('/api/v1/discovery/status');
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    var d = await resp.json();
+    if (!out) return;
+    var w = d.whisker || {};
+    var m = d.mdns || {};
+    var addrs = Array.isArray(d.advertised_addresses) && d.advertised_addresses.length
+      ? d.advertised_addresses.join(', ')
+      : 'none';
+    var warns = Array.isArray(d.warnings) && d.warnings.length
+      ? '<div style="margin-top:8px;padding:8px;border-radius:6px;background:rgba(245,158,11,.12);color:#f59e0b;font-size:.76rem">' +
+        d.warnings.map(function (msg) { return '<div>⚠ ' + escapeHtml(String(msg)) + '</div>'; }).join('') +
+        '</div>'
+      : '';
+    out.innerHTML =
+      '<div style="font-size:.8rem;line-height:1.55">' +
+      '<div><strong>Readiness:</strong> ' + (d.ready ? 'READY' : 'STARTING') + ' · <strong>HTTP Port:</strong> ' + escapeHtml(String(d.http_port || '')) + ' · <strong>TLS:</strong> ' + (d.tls_ready ? ('ACTIVE (:' + escapeHtml(String(d.tls_port || '')) + ')') : 'NOT CONFIGURED (Discovery still active)') + '</div>' +
+      '<div><strong>Whisker UDP:</strong> ' + (w.announcing ? 'ANNOUNCING' : (w.enabled ? 'ENABLED' : 'IDLE')) + ' (' + escapeHtml(String(w.multicast_group || '224.0.0.167')) + ':' + escapeHtml(String(w.multicast_port || 53318)) + ', sent=' + escapeHtml(String(w.announces_sent || 0)) + ')</div>' +
+      '<div><strong>mDNS Publisher:</strong> ' + (m.publishing ? 'PUBLISHING' : (m.enabled ? 'ERROR/IDLE' : 'IDLE')) + ' (' + escapeHtml(String(m.service_type || '_michi-link._tcp.local.')) + (m.hostname ? (' · ' + escapeHtml(String(m.hostname))) : '') + ')</div>' +
+      '<div><strong>Advertised LAN IPs:</strong> <code>' + escapeHtml(addrs) + '</code></div>' +
+      (w.last_error ? ('<div style="color:#ef4444"><strong>Whisker Error:</strong> ' + escapeHtml(String(w.last_error)) + '</div>') : '') +
+      (m.last_error ? ('<div style="color:#ef4444"><strong>mDNS Error:</strong> ' + escapeHtml(String(m.last_error)) + '</div>') : '') +
+      warns +
+      '</div>';
+  } catch (err) {
+    if (out) out.innerHTML = '<p style="color:#ef4444;font-size:.78rem">Failed to load discovery status: ' + escapeHtml(String(err.message || err)) + '</p>';
+  }
+}
+
 async function loadAirCatStatus() {
   if (!canPerformProtectedAction()) {
     return;
   }
   var out = $('#aircat-status-panel');
-  if (out) out.innerHTML = '<p style="color:var(--text-dim);font-size:.78rem">Inspecting AirCat producer...</p>';
+  if (out) out.innerHTML = '<p style="color:var(--text-dim);font-size:.78rem">Inspecting AirCat producer &amp; TLS SPKI readiness...</p>';
   try {
     var st = await MichiAPI.aircatStatus();
-    var qrPayload = null;
-    if (st && st.tls_configured) {
-      qrPayload = await MichiAPI.aircatEnrollmentQr();
-    }
     if (out && st) {
       var stats = st.stats || {};
+      var profile = st.certificate_profile || 'unknown';
+      var androidStatus = st.android_trust_verification_status || 'not_verified';
+      var trustLabel = 'NOT CONFIGURED';
+      var trustBadge = 'disabled';
+      if (st.tls_configured) {
+        if (profile === 'ca_issued_chain_present') {
+          trustLabel = 'CA CHAIN PRESENT — ANDROID TRUST NOT VERIFIED';
+          trustBadge = 'warning';
+        } else if (profile === 'incomplete_chain') {
+          trustLabel = 'INCOMPLETE / UNVERIFIED CHAIN';
+          trustBadge = 'warning';
+        } else if (profile === 'self_signed_verified') {
+          trustLabel = 'SELF-SIGNED — REJECTED BY ANDROID DEFAULT';
+          trustBadge = 'warning';
+        } else if (profile === 'self_issued_unverified') {
+          trustLabel = 'SELF-ISSUED (UNVERIFIED SIGNATURE)';
+          trustBadge = 'disabled';
+        } else {
+          trustLabel = 'UNKNOWN CERTIFICATE PROFILE';
+          trustBadge = 'disabled';
+        }
+      }
+      var androidTrustLabel = androidStatus === 'verified_with_explicit_trust_roots'
+        ? 'VERIFIED WITH EXPLICIT ROOTS (NOT ANDROID DEFAULT)'
+        : (androidStatus === 'verification_failed' ? 'VERIFICATION FAILED' : 'NOT VERIFIED');
+      var androidTrustBadge = androidStatus === 'verification_failed' ? 'disabled' : 'warning';
+
       out.innerHTML =
         '<div class="panel-row"><span class="panel-label">Protocol</span><span class="panel-mono">' + esc(st.protocol || 'michi.aircat.original.v1') + '</span></div>' +
-        '<div class="panel-row"><span class="panel-label">TLS Ready</span><span class="badge ' + (st.tls_configured ? 'stable' : 'disabled') + '">' + (st.tls_configured ? 'HTTPS ACTIVE' : 'TLS NOT CONFIGURED') + '</span></div>' +
+        '<div class="panel-row"><span class="panel-label">TLS Ready</span><span class="badge ' + (st.tls_listener_ready ? 'stable' : 'disabled') + '">' + (st.tls_listener_ready ? 'HTTPS ACTIVE' : 'TLS NOT CONFIGURED') + '</span></div>' +
+        '<div class="panel-row"><span class="panel-label">X.509 Profile</span><span class="badge ' + trustBadge + '">' + esc(trustLabel) + '</span></div>' +
+        '<div class="panel-row"><span class="panel-label">Android Trust</span><span class="badge ' + androidTrustBadge + '">' + esc(androidTrustLabel) + '</span></div>' +
+        '<div class="panel-row"><span class="panel-label">Chain Signature</span><span class="panel-mono">' + (st.chain_cryptographically_verified ? 'VERIFIED (' + (st.cert_chain_len || 0) + ' certs)' : 'NOT VERIFIED (' + (st.cert_chain_len || 0) + ' certs)') + '</span></div>' +
         '<div class="panel-row"><span class="panel-label">Pinned URL</span><span class="panel-mono">' + esc(st.pinned_base_url || 'N/A (configure tls.crt / tls.key)') + '</span></div>' +
-        '<div class="panel-row"><span class="panel-label">SPKI Pin</span><span class="panel-mono">' + esc(st.tls_spki_sha256 || 'N/A') + '</span></div>' +
+        '<div class="panel-row"><span class="panel-label">TLS SPKI Fingerprint</span><span class="panel-mono">' + esc(st.tls_spki_sha256 || 'N/A') + '</span></div>' +
+        (st.cert_not_after ? '<div class="panel-row"><span class="panel-label">Cert Valid Until</span><span class="panel-mono">' + esc(st.cert_not_after) + '</span></div>' : '') +
         '<div class="panel-row"><span class="panel-label">Snapshots / Cache</span><span class="panel-mono">' + (stats.active_snapshots || 0) + ' active · ' + (stats.cached_digests || 0) + ' cached (' + (stats.digest_cache_hits || 0) + ' hits)</span></div>' +
-        '<div class="panel-row"><span class="panel-label">Transfers / Revocations</span><span class="panel-mono">' + (stats.downloads_started || 0) + ' downloads · ' + (stats.bytes_served || 0) + ' B · ' + (stats.midstream_revocations || 0) + ' aborts</span></div>' +
-        (qrPayload ? '<div class="panel-row"><span class="panel-label">Home ID</span><span class="panel-mono">' + esc(qrPayload.homeId || '') + '</span></div>' : '');
+        '<div class="panel-row"><span class="panel-label">Transfers / Pending</span><span class="panel-mono">' + (stats.downloads_started || 0) + ' downloads · ' + (stats.bytes_served || 0) + ' B · ' + (stats.midstream_revocations || 0) + ' aborts · ' + (st.pending_enrollments || 0) + ' pending</span></div>' +
+        '<div class="panel-row"><span class="panel-label">Home Pairing QR</span><span style="color:var(--text-3);font-size:.78rem">Usa el panel superior <strong>Michi Home — Vincular dispositivo</strong> para generar el QR escaneable y aprobar solicitudes.</span></div>';
     }
   } catch (err) {
     if (out) {
@@ -4058,35 +4897,40 @@ async function loadHomeTrustInfo() {
 window.loadHomeTrustInfo = loadHomeTrustInfo;
 
 async function refreshHomeRoster() {
-  var listEl = $('#home-roster-list');
-  if (!listEl) return;
-  if (!listEl.__michi_revoke_bound) {
-    listEl.__michi_revoke_bound = true;
-    listEl.addEventListener('click', async function(ev) {
-      var revokeBtn = ev.target.closest ? ev.target.closest('.action-revoke-device') : null;
-      if (revokeBtn && !revokeBtn.disabled) {
-        var mid = revokeBtn.getAttribute('data-michi-id');
-        if (mid) {
-          revokeDevicePrompt(mid);
+  var targets = [$('#home-roster-list'), $('#michilink-home-roster-list')].filter(Boolean);
+  if (targets.length === 0) return;
+  targets.forEach(function (listEl) {
+    if (!listEl.__michi_revoke_bound) {
+      listEl.__michi_revoke_bound = true;
+      listEl.addEventListener('click', async function (ev) {
+        var revokeBtn = ev.target.closest ? ev.target.closest('.action-revoke-device') : null;
+        if (revokeBtn && !revokeBtn.disabled) {
+          var mid = revokeBtn.getAttribute('data-michi-id');
+          if (mid) {
+            revokeDevicePrompt(mid);
+          }
+          return;
         }
-        return;
-      }
-      var retryBtn = ev.target.closest ? ev.target.closest('.action-retry-outbox') : null;
-      if (retryBtn && !retryBtn.disabled) {
-        try {
-          retryBtn.disabled = true;
-          var specificRevId = retryBtn.getAttribute('data-revocation-id') || null;
-          await MichiAPI.homeRetryOutbox(specificRevId);
-          showToast('Revocation sync retried');
-          await refreshHomeRoster();
-        } catch (e) {
-          showToast('Retry failed: ' + (e.message || e), true);
-        } finally {
-          retryBtn.disabled = false;
+        var retryBtn = ev.target.closest ? ev.target.closest('.action-retry-outbox') : null;
+        if (retryBtn && !retryBtn.disabled) {
+          try {
+            retryBtn.disabled = true;
+            var specificRevId = retryBtn.getAttribute('data-revocation-id') || null;
+            await MichiAPI.homeRetryOutbox(specificRevId);
+            showToast('Revocation sync retried');
+            await refreshHomeRoster();
+          } catch (e) {
+            showToast('Retry failed: ' + (e.message || e), true);
+          } finally {
+            retryBtn.disabled = false;
+          }
         }
-      }
-    });
-  }
+      });
+    }
+  });
+  var setAllTargetsHtml = function (htmlStr) {
+    targets.forEach(function (el) { el.innerHTML = htmlStr; });
+  };
   try {
     var rosterRes = await MichiAPI.homeRoster();
     var revocationsRes = await MichiAPI.homeRevocations();
@@ -4100,27 +4944,37 @@ async function refreshHomeRoster() {
     var devices = rosterRes.devices || [];
     var revocations = revocationsRes.revocations || [];
     var outbox = (outboxRes && outboxRes.outbox) || [];
-    var revokedIds = new Set(revocations.map(function(r) { return r.revoked_device_michi_id; }));
+    var revokedIds = new Set(revocations.map(function (r) { return r.revoked_device_michi_id; }));
 
     if (devices.length === 0) {
-      listEl.innerHTML = '<div style="color:var(--text-3);font-size:0.85rem">No devices currently registered in this home roster.</div>';
+      setAllTargetsHtml('<div style="color:var(--text-3);font-size:0.85rem">No devices currently registered in this home roster.</div>');
       return;
     }
 
-    var hasFailedOutbox = outbox.some(function(o) { return o.status === 'failed'; });
+    var hasFailedOutbox = outbox.some(function (o) { return o.status === 'failed'; });
     var retryHeaderBtn = hasFailedOutbox
-      ? '<button class="btn btn-sm btn-ghost action-retry-outbox" style="margin-left:8px;font-size:0.75rem">Retry Pending Delivery</button>'
+      ? '<button type="button" class="btn btn-sm btn-ghost action-retry-outbox" style="margin-left:8px;font-size:0.75rem">Retry Pending Delivery</button>'
       : '';
 
     var html = (retryHeaderBtn ? '<div style="text-align:right;margin-bottom:8px">' + retryHeaderBtn + '</div>' : '') +
       '<table class="table" style="width:100%;font-size:0.85rem">' +
-      '<thead><tr><th>Device</th><th>Michi ID</th><th>Status</th><th>Outbox Delivery</th><th>Action</th></tr></thead><tbody>';
-    devices.forEach(function(d) {
+      '<thead><tr><th scope="col">Device</th><th scope="col">Michi ID</th><th scope="col">Status</th><th scope="col">Outbox Delivery</th><th scope="col">Action</th></tr></thead><tbody>';
+    devices.forEach(function (d) {
       var mid = d.device_michi_id || d.michi_id || d.receiver_id || '';
       var isRev = d.revoked || (mid && revokedIds.has(mid));
-      var statusBadge = isRev
-        ? '<span class="device-badge device-badge--danger">Revoked</span>'
-        : (d.authenticated ? '<span class="device-badge device-badge--verified">Authenticated</span>' : '<span class="device-badge device-badge--warning">Pending</span>');
+      var presenceState = d.presence_state || (isRev ? 'revoked' : (d.online ? 'online' : 'offline'));
+      var statusBadge = '';
+      if (isRev) {
+        statusBadge = '<span class="device-badge device-badge--danger">Revoked</span>';
+      } else {
+        var presenceBadge = presenceState === 'online'
+          ? '<span class="device-badge device-badge--verified">Online</span>'
+          : '<span class="device-badge device-badge--muted">Offline</span>';
+        var authBadge = d.authenticated
+          ? '<span class="device-badge device-badge--verified">Authenticated</span>'
+          : '<span class="device-badge device-badge--warning">Authorized (Enrolled)</span>';
+        statusBadge = presenceBadge + ' ' + authBadge;
+      }
 
       var outboxBadge = '<span style="color:var(--text-3)">--</span>';
       if (d.outbox_status) {
@@ -4136,14 +4990,14 @@ async function refreshHomeRoster() {
       var actionBtn = '';
       if (isRev) {
         if (d.outbox_status === 'failed') {
-          var matchedOutbox = outbox.find(function(o) { return o.receiver_michi_id === mid || o.receiver_id === (d.receiver_id || mid); });
+          var matchedOutbox = outbox.find(function (o) { return o.receiver_michi_id === mid || o.receiver_id === (d.receiver_id || mid); });
           var revIdAttr = (matchedOutbox && matchedOutbox.revocation_id) ? ' data-revocation-id="' + esc(matchedOutbox.revocation_id) + '"' : '';
-          actionBtn = '<button class="btn btn-sm btn-ghost action-retry-outbox"' + revIdAttr + ' style="font-size:0.75rem">Retry Sync</button>';
+          actionBtn = '<button type="button" class="btn btn-sm btn-ghost action-retry-outbox"' + revIdAttr + ' style="font-size:0.75rem">Retry Sync</button>';
         } else {
           actionBtn = '<span style="color:var(--text-3)">Revoked</span>';
         }
       } else {
-        actionBtn = '<button class="btn btn-sm btn-ghost action-revoke-device" data-michi-id="' + esc(mid) + '">Revoke</button>';
+        actionBtn = '<button type="button" class="btn btn-sm btn-ghost action-revoke-device" data-michi-id="' + esc(mid) + '">Revoke</button>';
       }
 
       html += '<tr>' +
@@ -4155,9 +5009,9 @@ async function refreshHomeRoster() {
         '</tr>';
     });
     html += '</tbody></table>';
-    listEl.innerHTML = html;
+    setAllTargetsHtml(html);
   } catch (err) {
-    listEl.innerHTML = '<div style="color:var(--danger);font-size:0.85rem">Error loading roster: ' + esc(err.message || err) + '</div>';
+    setAllTargetsHtml('<div style="color:var(--danger);font-size:0.85rem">Error loading roster: ' + esc(err.message || err) + '</div>');
   }
 }
 window.refreshHomeRoster = refreshHomeRoster;
