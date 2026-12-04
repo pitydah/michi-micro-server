@@ -11,6 +11,7 @@ Enforces semantic contract conformance:
 """
 
 import ast
+from html.parser import HTMLParser
 import glob
 import json
 import re
@@ -215,6 +216,93 @@ def check_html_handlers(html_data, actions):
     return violations
 
 
+
+def check_static_action_bindings(html, js, actions):
+    """Validate declarative static DOM bindings in addition to legacy checks.
+
+    Fixed registry keys are not executable strings. For migrated manifest
+    selectors, verify actual matching static controls and dispatch targets.
+    Dynamic controls remain covered by their functional browser tests.
+    """
+    violations = []
+    class Inventory(HTMLParser):
+        def __init__(self):
+            super().__init__(); self.nodes = []
+        def handle_starttag(self, tag, attrs):
+            self.nodes.append((tag, dict(attrs)))
+        handle_startendtag = handle_starttag
+    inv = Inventory(); inv.feed(html)
+    region = re.search(r'const QH_STATIC_ACTIONS=Object\.freeze\(\{(.*?)\}\);', js, re.S)
+    if not region:
+        return ['Missing declarative static action registry']
+    pairs = re.findall(r"^  '([^']+)': function\(event\) \{ (.*) \},$", region.group(1), re.M)
+    bindings = dict(pairs)
+    if len(bindings) != len(pairs): violations.append('Duplicate static action key')
+    nodes = []
+    for tag, attrs in inv.nodes:
+        for name, key in attrs.items():
+            if name.startswith('on'): violations.append(f'Executable static attribute {name}')
+            if name in ('data-qh-click','data-qh-change','data-qh-input','data-qh-keydown'):
+                if key not in bindings: violations.append(f'Unknown static action {key}')
+                if name == 'data-qh-click': nodes.append((tag, key))
+    for key, body in bindings.items():
+        if re.search(r'\b(?:eval|Function)\s*\(', body): violations.append(f'Evaluated action {key}')
+    for action in actions:
+        selector = action.get('element','')
+        if 'data-qh-click' not in selector: continue
+        m = re.fullmatch(r"([\w-]+)\[data-qh-click(\^?=)'([^']+)'\]", selector)
+        if not m:
+            violations.append(f"Unsupported static selector {selector}"); continue
+        tag, op, value = m.groups()
+        matched = [key for t,key in nodes if t == tag and (key.startswith(value) if op == '^=' else key == value)]
+        if not matched: violations.append(f"Manifest selector missing: {action['id']}")
+        for key in matched:
+            body = bindings.get(key, '')
+            handler = action.get('frontend_handler','')
+            if not re.search(r'\b'+re.escape(handler)+r'\s*\(', body):
+                violations.append(f"Wrong dispatch {action['id']}: {key}")
+    return violations
+
+def check_handler_authorization(action, js):
+    """Shared structural check; full checker additionally verifies routes and registered tests."""
+    aid=action.get("id"); handler=action.get("frontend_handler"); auth_level=action.get("auth")
+    errors=[]; protected_guards_verified_count=0; conditional_guards_verified_count=0
+    # Structural JS handler checks based on auth level
+    if handler:
+        fn_body = extract_function_body(handler, js)
+        if fn_body:
+            if auth_level == "protected":
+                guard_pos = fn_body.find("canPerformProtectedAction()")
+                michi_pos = fn_body.find("MichiAPI.")
+                if guard_pos == -1:
+                    errors.append(f"Action '{aid}' (protected) handler '{handler}' is missing 'canPerformProtectedAction()' guard")
+                elif michi_pos != -1 and guard_pos > michi_pos:
+                    errors.append(f"Action '{aid}' (protected) handler '{handler}' calls MichiAPI before 'canPerformProtectedAction()' guard")
+                else:
+                    protected_guards_verified_count += 1
+            elif auth_level == "conditional":
+                cond = action.get("auth_condition")
+                cond_ok = True
+                if not cond or not str(cond).strip():
+                    errors.append(f"Action '{aid}' is conditional but missing non-empty 'auth_condition' declaration")
+                    cond_ok = False
+                michi_pos = fn_body.find("MichiAPI.")
+                if michi_pos != -1:
+                    guard_pos = fn_body.find("canPerformProtectedAction()")
+                    if guard_pos == -1:
+                        errors.append(f"Action '{aid}' (conditional) handler '{handler}' calls MichiAPI but is missing 'canPerformProtectedAction()' guard")
+                    elif guard_pos > michi_pos:
+                        errors.append(f"Action '{aid}' (conditional) handler '{handler}' calls MichiAPI before 'canPerformProtectedAction()' guard")
+                    elif cond_ok:
+                        conditional_guards_verified_count += 1
+                elif cond_ok:
+                    conditional_guards_verified_count += 1
+            elif auth_level == "local_only":
+                if "MichiAPI." in fn_body:
+                    errors.append(f"Action '{aid}' is local_only but handler '{handler}' makes MichiAPI network calls")
+    return errors, protected_guards_verified_count, conditional_guards_verified_count
+
+
 def main():
     print("======================================================================")
     print("MICHI MICRO SERVER — WEBUI ACTION CONTRACT VERIFIER")
@@ -367,39 +455,10 @@ def main():
         elif auth_level not in ("public", "protected", "conditional", "local_only"):
             errors.append(f"Action '{aid}' has invalid auth value '{auth_level}' (expected 'public', 'protected', 'conditional', or 'local_only')")
 
-        # Structural JS handler checks based on auth level
-        if handler:
-            fn_body = extract_function_body(handler, js_data["js"])
-            if fn_body:
-                if auth_level == "protected":
-                    guard_pos = fn_body.find("canPerformProtectedAction()")
-                    michi_pos = fn_body.find("MichiAPI.")
-                    if guard_pos == -1:
-                        errors.append(f"Action '{aid}' (protected) handler '{handler}' is missing 'canPerformProtectedAction()' guard")
-                    elif michi_pos != -1 and guard_pos > michi_pos:
-                        errors.append(f"Action '{aid}' (protected) handler '{handler}' calls MichiAPI before 'canPerformProtectedAction()' guard")
-                    else:
-                        protected_guards_verified_count += 1
-                elif auth_level == "conditional":
-                    cond = action.get("auth_condition")
-                    cond_ok = True
-                    if not cond or not str(cond).strip():
-                        errors.append(f"Action '{aid}' is conditional but missing non-empty 'auth_condition' declaration")
-                        cond_ok = False
-                    michi_pos = fn_body.find("MichiAPI.")
-                    if michi_pos != -1:
-                        guard_pos = fn_body.find("canPerformProtectedAction()")
-                        if guard_pos == -1:
-                            errors.append(f"Action '{aid}' (conditional) handler '{handler}' calls MichiAPI but is missing 'canPerformProtectedAction()' guard")
-                        elif guard_pos > michi_pos:
-                            errors.append(f"Action '{aid}' (conditional) handler '{handler}' calls MichiAPI before 'canPerformProtectedAction()' guard")
-                        elif cond_ok:
-                            conditional_guards_verified_count += 1
-                    elif cond_ok:
-                        conditional_guards_verified_count += 1
-                elif auth_level == "local_only":
-                    if "MichiAPI." in fn_body:
-                        errors.append(f"Action '{aid}' is local_only but handler '{handler}' makes MichiAPI network calls")
+        violations, protected, conditional = check_handler_authorization(action, js_data["js"])
+        errors.extend(violations)
+        protected_guards_verified_count += protected
+        conditional_guards_verified_count += conditional
 
         # Verify endpoint matches Axum router
         ep = action.get("endpoint")
@@ -414,7 +473,7 @@ def main():
                 )
 
     # 2. Check HTML event handlers
-    html_violations = check_html_handlers(html_data, actions)
+    html_violations = check_html_handlers(html_data, actions) + check_static_action_bindings(html_data["html"], js_data["js"], actions)
     for v in html_violations:
         errors.append(f"HTML_EVENT: {v}")
 

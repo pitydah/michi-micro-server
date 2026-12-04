@@ -109,7 +109,7 @@ def test_webui_full_browser_lifecycle(browser_context):
     expect(auth_btn_label).to_contain_text(ADMIN_USERNAME)
 
     # 8. Test Scan triggering with expect_response (must return 200/202)
-    scan_btn = page.locator("button[onclick='handleScan()']").first
+    scan_btn = page.locator("button[data-qh-click='handle-scan']").first
     expect(scan_btn).to_be_visible()
     with page.expect_response(lambda r: "/api/v1/library/scan" in r.url and r.request.method == "POST", timeout=5000) as scan_resp_info:
         scan_btn.click()
@@ -132,7 +132,7 @@ def test_webui_full_browser_lifecycle(browser_context):
     expect(smart_name_input).to_be_visible()
     smart_name_input.fill("Browser E2E Smart Playlist")
 
-    create_smart_btn = page.locator("button[onclick='createSmartPlaylist()']")
+    create_smart_btn = page.locator("button[data-qh-click='create-smart-playlist']")
     expect(create_smart_btn).to_be_visible()
     with page.expect_response(lambda r: "/api/v1/playlists" in r.url and r.request.method == "POST", timeout=5000) as pl_resp_info:
         create_smart_btn.click()

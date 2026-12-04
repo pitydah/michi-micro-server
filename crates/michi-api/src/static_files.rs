@@ -102,6 +102,68 @@ pub async fn hero_cat_webp() -> impl IntoResponse {
         .unwrap()
 }
 
+// Curated Fluent UI icons, embedded in binary and bounded by an exact allowlist.
+pub async fn fluent_icon_svg(Path(name): Path<String>) -> Result<Response, StatusCode> {
+    let svg: &'static str = match name.as_str() {
+        "overview.svg" => include_str!("../static/assets/icons/fluent/overview.svg"),
+        "general.svg" => include_str!("../static/assets/icons/fluent/general.svg"),
+        "library.svg" => include_str!("../static/assets/icons/fluent/library.svg"),
+        "streaming.svg" => include_str!("../static/assets/icons/fluent/streaming.svg"),
+        "devices.svg" => include_str!("../static/assets/icons/fluent/devices.svg"),
+        "integrations.svg" => include_str!("../static/assets/icons/fluent/integrations.svg"),
+        "maintenance.svg" => include_str!("../static/assets/icons/fluent/maintenance.svg"),
+        "advanced.svg" => include_str!("../static/assets/icons/fluent/advanced.svg"),
+        "empty.svg" => include_str!("../static/assets/icons/fluent/empty.svg"),
+        "warning.svg" => include_str!("../static/assets/icons/fluent/warning.svg"),
+        "lock.svg" => include_str!("../static/assets/icons/fluent/lock.svg"),
+        "star.svg" => include_str!("../static/assets/icons/fluent/star.svg"),
+        "history.svg" => include_str!("../static/assets/icons/fluent/history.svg"),
+        "phone.svg" => include_str!("../static/assets/icons/fluent/phone.svg"),
+        "desktop.svg" => include_str!("../static/assets/icons/fluent/desktop.svg"),
+        "server.svg" => include_str!("../static/assets/icons/fluent/server.svg"),
+        "play.svg" => include_str!("../static/assets/icons/fluent/play.svg"),
+        "stop.svg" => include_str!("../static/assets/icons/fluent/stop.svg"),
+        "shuffle.svg" => include_str!("../static/assets/icons/fluent/shuffle.svg"),
+        "repeat.svg" => include_str!("../static/assets/icons/fluent/repeat.svg"),
+        "list.svg" => include_str!("../static/assets/icons/fluent/list.svg"),
+        "mic.svg" => include_str!("../static/assets/icons/fluent/mic.svg"),
+        "question.svg" => include_str!("../static/assets/icons/fluent/question.svg"),
+        "moon.svg" => include_str!("../static/assets/icons/fluent/moon.svg"),
+        "community.svg" => include_str!("../static/assets/icons/fluent/community.svg"),
+        "check.svg" => include_str!("../static/assets/icons/fluent/check.svg"),
+        "open.svg" => include_str!("../static/assets/icons/fluent/open.svg"),
+        "cast.svg" => include_str!("../static/assets/icons/fluent/cast.svg"),
+        "add.svg" => include_str!("../static/assets/icons/fluent/add.svg"),
+        "album.svg" => include_str!("../static/assets/icons/fluent/album.svg"),
+        "arrow-down.svg" => include_str!("../static/assets/icons/fluent/arrow-down.svg"),
+        "back.svg" => include_str!("../static/assets/icons/fluent/back.svg"),
+        "clock.svg" => include_str!("../static/assets/icons/fluent/clock.svg"),
+        "delete.svg" => include_str!("../static/assets/icons/fluent/delete.svg"),
+        "dismiss.svg" => include_str!("../static/assets/icons/fluent/dismiss.svg"),
+        "error.svg" => include_str!("../static/assets/icons/fluent/error.svg"),
+        "flow.svg" => include_str!("../static/assets/icons/fluent/flow.svg"),
+        "folder.svg" => include_str!("../static/assets/icons/fluent/folder.svg"),
+        "info.svg" => include_str!("../static/assets/icons/fluent/info.svg"),
+        "link.svg" => include_str!("../static/assets/icons/fluent/link.svg"),
+        "menu.svg" => include_str!("../static/assets/icons/fluent/menu.svg"),
+        "pause.svg" => include_str!("../static/assets/icons/fluent/pause.svg"),
+        "person.svg" => include_str!("../static/assets/icons/fluent/person.svg"),
+        "pulse.svg" => include_str!("../static/assets/icons/fluent/pulse.svg"),
+        "refresh.svg" => include_str!("../static/assets/icons/fluent/refresh.svg"),
+        "scan.svg" => include_str!("../static/assets/icons/fluent/scan.svg"),
+        "search.svg" => include_str!("../static/assets/icons/fluent/search.svg"),
+        "star-filled.svg" => include_str!("../static/assets/icons/fluent/star-filled.svg"),
+        "sun.svg" => include_str!("../static/assets/icons/fluent/sun.svg"),
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    Ok(Response::builder()
+        .header("content-type", "image/svg+xml")
+        .header("cache-control", "public, max-age=86400")
+        .header("x-content-type-options", "nosniff")
+        .body(axum::body::Body::from(svg))
+        .unwrap())
+}
+
 pub async fn i18n_handler(
     Path(lang): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {

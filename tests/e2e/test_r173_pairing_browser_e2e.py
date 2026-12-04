@@ -520,8 +520,8 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
         # Refresh Home Roster inside Michi Link panel -> Device 1 visible -> Revoke via WebUI!
         page.locator("#btn-michilink-roster-refresh").click()
         expect(page.locator("#michilink-home-roster-list")).to_contain_text(mid1, timeout=10000)
-        page.once("dialog", lambda d: d.accept())
         page.locator(f'#michilink-home-roster-list button.action-revoke-device[data-michi-id="{mid1}"]').click()
+        page.locator("#modal-confirm-btn").click()
         expect(page.locator("#michilink-home-roster-list")).to_contain_text("Revoked", timeout=10000)
 
         st_rev, _ = https_json_request(
@@ -616,7 +616,7 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
 
         # 7. MS23 (Browser): Legacy QR panel shows clear warning & rendered SVG decodes to exact legacy JSON
         expect(page.locator("#qr-pairing-panel")).to_contain_text("LEGACY · NO HOME / NO AIRCAT")
-        page.locator('#qr-pairing-panel button[onclick="generateQR()"]').click()
+        page.locator('#qr-pairing-panel button[data-qh-click="generate-qr"]').click()
         legacy_img = page.locator("#qr-svg img")
         expect(legacy_img).to_be_visible(timeout=10000)
         page.wait_for_timeout(300)
