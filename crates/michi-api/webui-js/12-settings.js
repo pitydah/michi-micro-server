@@ -497,6 +497,7 @@ function qhRenderSettings() {
     const draft = qhSettingsDraft?.key === key ? qhSettingsDraft : null;
     const editable = AuthSession.state==='authenticated' && state.known && !state.locked && !qhSettingsBusy && !qhServicesBusy && (!qhSettingsDraft || !!draft);
     const value = draft ? draft.value : state.saved;
+    el.dataset.truthState = state.known ? 'known' : 'unknown';
     if (key === 'theme') {
       el.querySelectorAll('button').forEach(btn => {btn.disabled = !editable; btn.setAttribute('aria-pressed',String(btn.dataset.themeOption === document.documentElement.dataset.themePreference));});
     } else if (key === 'sync_peers') {
@@ -511,7 +512,6 @@ function qhRenderSettings() {
       }
       if (state.known && (!draft || qhValidSetting(key,value))) el.value = String(value);
       else if (!draft) el.value = '';
-      el.dataset.truthState = state.known ? 'known' : 'unknown';
       if (key === 'language' && state.known && !draft && localStorage.getItem('michi_lang_manual')) el.value = _currentLang;
       el.disabled = !editable;
     }

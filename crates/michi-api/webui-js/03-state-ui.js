@@ -418,7 +418,13 @@ async function submitAuth() {
   try {
     if(AuthSession.state==='checking'){
       await AuthSession.check();
-      if(AuthSession.state==='authenticated'){closeAuthModal(true);return;}
+      if(AuthSession.state==='authenticated'){
+        closeAuthModal(true);
+        const confirmed=AuthSession.generation;
+        await bootstrapPublic();
+        if(confirmed===AuthSession.generation&&AuthSession.state==='authenticated')await bootstrapProtected();
+        return;
+      }
       if(AuthSession.state!=='anonymous')return;
       generation=AuthSession.generation;
     }

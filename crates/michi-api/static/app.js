@@ -1228,7 +1228,13 @@ async function submitAuth() {
   try {
     if(AuthSession.state==='checking'){
       await AuthSession.check();
-      if(AuthSession.state==='authenticated'){closeAuthModal(true);return;}
+      if(AuthSession.state==='authenticated'){
+        closeAuthModal(true);
+        const confirmed=AuthSession.generation;
+        await bootstrapPublic();
+        if(confirmed===AuthSession.generation&&AuthSession.state==='authenticated')await bootstrapProtected();
+        return;
+      }
       if(AuthSession.state!=='anonymous')return;
       generation=AuthSession.generation;
     }
@@ -1355,9 +1361,16 @@ function qhResetToast(){
 
 // ── Theme / Shell ───────────────────────────────────────────────
 function qhMatchMedia(query) {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  const mql = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia(query)
-    : { matches: false, addEventListener() {} };
+    : null;
+  if (!mql) return { matches: false, addEventListener() {}, removeEventListener() {} };
+  if (typeof mql.addEventListener === 'function') return mql;
+  return {
+    get matches() { return !!mql.matches; },
+    addEventListener(type, fn) { if (type === 'change' && typeof mql.addListener === 'function') mql.addListener(fn); },
+    removeEventListener(type, fn) { if (type === 'change' && typeof mql.removeListener === 'function') mql.removeListener(fn); },
+  };
 }
 
 function resolvedTheme(theme) {
@@ -1705,25 +1718,30 @@ function teardownProtected(options = {}) {
   reevaluateCurrentSectionAccess();
 }
 
-async function init() {
-  setTheme(localStorage.getItem('michi_theme') || 'dark', false);
-  await loadI18n();
-  updateServerUrlDisplay();
-  showSection('dashboard');
+let qhInitFlight = null;
+function init() {
+  if (qhInitFlight) return qhInitFlight;
+  qhInitFlight = (async () => {
+    setTheme(localStorage.getItem('michi_theme') || 'dark', false);
+    await loadI18n();
+    updateServerUrlDisplay();
+    showSection('dashboard');
 
-  await bootstrapPublic();
-  if (!qhAuthBusy) {
-    const authState = await AuthSession.check();
-    if (authState === 'authenticated') {
-      await bootstrapProtected();
-    } else if (!qhAuthBusy && AuthSession.state !== 'authenticated') {
-      teardownProtected({ preserveAuthDraft: authState === 'anonymous' });
+    await bootstrapPublic();
+    if (!qhAuthBusy) {
+      const authState = await AuthSession.check();
+      if (authState === 'authenticated') {
+        await bootstrapProtected();
+      } else if (!qhAuthBusy && AuthSession.state !== 'authenticated') {
+        teardownProtected({ preserveAuthDraft: authState === 'anonymous' });
+      }
     }
-  }
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(function () {});
-  }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(function () {});
+    }
+  })();
+  return qhInitFlight;
 }
 
 document.addEventListener('DOMContentLoaded', init);
@@ -5741,6 +5759,7 @@ function qhRenderSettings() {
     const draft = qhSettingsDraft?.key === key ? qhSettingsDraft : null;
     const editable = AuthSession.state==='authenticated' && state.known && !state.locked && !qhSettingsBusy && !qhServicesBusy && (!qhSettingsDraft || !!draft);
     const value = draft ? draft.value : state.saved;
+    el.dataset.truthState = state.known ? 'known' : 'unknown';
     if (key === 'theme') {
       el.querySelectorAll('button').forEach(btn => {btn.disabled = !editable; btn.setAttribute('aria-pressed',String(btn.dataset.themeOption === document.documentElement.dataset.themePreference));});
     } else if (key === 'sync_peers') {
@@ -5755,7 +5774,6 @@ function qhRenderSettings() {
       }
       if (state.known && (!draft || qhValidSetting(key,value))) el.value = String(value);
       else if (!draft) el.value = '';
-      el.dataset.truthState = state.known ? 'known' : 'unknown';
       if (key === 'language' && state.known && !draft && localStorage.getItem('michi_lang_manual')) el.value = _currentLang;
       el.disabled = !editable;
     }
