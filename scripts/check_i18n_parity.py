@@ -19,6 +19,41 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_DIR = os.path.join(ROOT_DIR, "crates", "michi-api", "static")
 I18N_DIR = os.path.join(STATIC_DIR, "i18n")
 
+# Concatenated first arguments are not literal keys. Enumerate the finite
+# source-controlled suffix families rather than accepting a prefix or inventing
+# a translation entry for it. Unknown families fail closed.
+def extract_js_referenced_keys(js):
+    literal = set(re.findall(r"\bt\(\s*['\"]([a-zA-Z0-9_.]+)['\"]\s*(?=[,)])", js))
+    prefixes = set(re.findall(r"\bt\(\s*['\"]([a-zA-Z0-9_.]+)['\"]\s*\+", js))
+    families = {
+        'qh.history.': ('total', 'unique', 'today', 'week', 'month'),
+        'qh.link.qr.': ('idle', 'generating', 'waiting_for_scan', 'expired', 'claimed', 'error'),
+        'qh.scan.': ('running', 'reported', 'unknown', 'error', 'no_paths'),
+        'qh.settings.scrobble_': ('on', 'off', 'unknown', 'different'),
+        'qh.source.': ('radio_title', 'radio_artist', 'podcast_title', 'podcast_artist'),
+    }
+    if 'qh.category.' in prefixes:
+        tabs = re.search(r'const QH_FIND_TABS\s*=\s*\[([^\]]+)\]', js)
+        if not tabs:
+            raise ValueError('Missing QH_FIND_TABS inventory')
+        values = tuple(re.findall(r"['\"]([a-z_]+)['\"]", tabs.group(1)))
+        if not values:
+            raise ValueError('Empty QH_FIND_TABS inventory')
+        families['qh.category.'] = values
+    if prefixes & {'qh.field.', 'qh.help.'}:
+        controls = re.search(r'const QH_SETTING_CONTROLS\s*=\s*\{([^}]+)\}', js)
+        if not controls:
+            raise ValueError('Missing QH_SETTING_CONTROLS inventory')
+        values = tuple(re.findall(r'\b([a-z_]+)\s*:', controls.group(1)))
+        if not values:
+            raise ValueError('Empty QH_SETTING_CONTROLS inventory')
+        families['qh.field.'] = families['qh.help.'] = values
+    unknown = prefixes - families.keys()
+    if unknown:
+        raise ValueError('Unaccounted dynamic t() family: ' + ', '.join(sorted(unknown)))
+    return literal | {prefix + suffix for prefix in prefixes for suffix in families[prefix]}
+
+
 def extract_ui_referenced_keys():
     referenced = set()
     
@@ -35,8 +70,7 @@ def extract_ui_referenced_keys():
     if os.path.exists(app_js_path):
         with open(app_js_path, "r", encoding="utf-8") as f:
             js = f.read()
-        for k in re.findall(r'\bt\(\s*[\x27\x22]([a-zA-Z0-9_.]+)[\x27\x22]', js):
-            referenced.add(k)
+        referenced.update(extract_js_referenced_keys(js))
 
     return referenced
 
@@ -56,7 +90,11 @@ def verify_i18n_parity():
     failures = []
 
     # Verify UI referenced keys are in canonical en.json
-    ui_keys = extract_ui_referenced_keys()
+    try:
+        ui_keys = extract_ui_referenced_keys()
+    except ValueError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return False
     for uk in sorted(ui_keys):
         if uk not in en:
             failures.append(f"en missing referenced UI key {uk}")

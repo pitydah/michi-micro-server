@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::routes::v1::settings::{
+    persist_config_snapshot, read_config_snapshot, CONFIG_WRITE_LOCK,
+};
 use crate::AppState;
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -147,22 +150,11 @@ pub async fn record_play_handler(
         return Ok(Json(resp));
     }
 
-    // If scrobbling is configured, submit scrobble asynchronously using live config
-    let disk_cfg = state.config.read_file_config();
-    let scrobble_enabled = disk_cfg
-        .as_ref()
-        .map(|d| d.scrobble_enabled)
-        .unwrap_or(state.config.scrobble_enabled);
-
-    let lb_token = disk_cfg
-        .as_ref()
-        .and_then(|d| d.listenbrainz_token.clone())
-        .or_else(|| state.config.listenbrainz_token.clone());
-
-    let lfm_token = disk_cfg
-        .as_ref()
-        .and_then(|d| d.lastfm_token.clone())
-        .or_else(|| state.config.lastfm_token.clone());
+    // Local history remains recorded even if provider configuration is unavailable.
+    let live = live_scrobble_config(&state);
+    let scrobble_enabled = live.as_ref().is_some_and(|c| c.enabled);
+    let lb_token = live.as_ref().and_then(|c| c.listenbrainz.clone());
+    let lfm_token = live.as_ref().and_then(|c| c.lastfm.clone());
 
     if scrobble_enabled {
         if let Some(token) = lb_token {
@@ -452,10 +444,79 @@ async fn submit_lastfm(db: &sqlx::SqlitePool, token: &str, track_id: &Uuid, list
     }
 }
 
+// A valid persisted None is authoritative; only an absent file permits startup fallback.
+// An unreadable config suppresses external submission; local history remains independent.
+struct LiveScrobbleConfig {
+    enabled: bool,
+    listenbrainz: Option<String>,
+    lastfm: Option<String>,
+    lb_managed: bool,
+    lfm_managed: bool,
+}
+fn nonempty_token(token: Option<String>) -> Option<String> {
+    token.filter(|t| !t.trim().is_empty())
+}
+fn resolve_provider_token(
+    configured: Option<String>,
+    environment: Option<String>,
+) -> (Option<String>, bool) {
+    let environment = nonempty_token(environment);
+    let managed = environment.is_some();
+    (environment.or_else(|| nonempty_token(configured)), managed)
+}
+fn live_scrobble_config(state: &AppState) -> Option<LiveScrobbleConfig> {
+    let cfg = read_config_snapshot(&state.config).ok()?;
+    let (listenbrainz, lb_managed) = resolve_provider_token(
+        cfg.listenbrainz_token,
+        std::env::var("MICHI_LISTENBRAINZ_TOKEN").ok(),
+    );
+    let (lastfm, lfm_managed) =
+        resolve_provider_token(cfg.lastfm_token, std::env::var("MICHI_LASTFM_TOKEN").ok());
+    let enabled = std::env::var("MICHI_SCROBBLE_ENABLED")
+        .map(|v| v == "1" || v.to_lowercase() == "true")
+        .unwrap_or(cfg.scrobble_enabled);
+    Some(LiveScrobbleConfig {
+        enabled,
+        listenbrainz,
+        lastfm,
+        lb_managed,
+        lfm_managed,
+    })
+}
+fn reject_managed_provider(var: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if nonempty_token(std::env::var(var).ok()).is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(
+                serde_json::json!({"error":{"code":"ENV_OVERRIDE","message":"Provider credential is managed by the environment"}}),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod qh_provider_config_tests {
+    use super::*;
+    #[test]
+    fn explicit_removal_does_not_restore_startup_and_environment_wins() {
+        assert_eq!(resolve_provider_token(None, None), (None, false));
+        assert_eq!(
+            resolve_provider_token(Some("file".into()), Some("env".into())),
+            (Some("env".into()), true)
+        );
+        assert_eq!(
+            resolve_provider_token(Some("file".into()), Some(" ".into())),
+            (Some("file".into()), false)
+        );
+    }
+}
+
 // ── Integration Management Endpoints ──────────────────────────────
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ScrobbleStatusResponse {
+    pub configuration_available: bool,
     pub scrobble_enabled: bool,
     pub listenbrainz_configured: bool,
     pub listenbrainz_ready: bool,
@@ -471,33 +532,20 @@ pub struct ScrobbleStatusResponse {
 pub async fn get_scrobble_status_handler(
     State(state): State<AppState>,
 ) -> Json<ScrobbleStatusResponse> {
-    let disk_cfg = state.config.read_file_config();
-    let scrobble_enabled = disk_cfg
-        .as_ref()
-        .map(|d| d.scrobble_enabled)
-        .unwrap_or(state.config.scrobble_enabled);
-    let listenbrainz_configured = disk_cfg
-        .as_ref()
-        .and_then(|d| d.listenbrainz_token.as_ref())
-        .or(state.config.listenbrainz_token.as_ref())
-        .is_some();
+    let live = live_scrobble_config(&state);
+    let scrobble_enabled = live.as_ref().is_some_and(|c| c.enabled);
+    let listenbrainz_configured = live.as_ref().is_some_and(|c| c.listenbrainz.is_some());
     let listenbrainz_ready = scrobble_enabled && listenbrainz_configured;
-    let lb_env = std::env::var("MICHI_LISTENBRAINZ_TOKEN")
-        .ok()
-        .filter(|t| !t.trim().is_empty());
-    let listenbrainz_managed_by = if lb_env.is_some() {
-        Some("environment".to_string())
-    } else if listenbrainz_configured {
-        Some("config".to_string())
-    } else {
-        None
-    };
-
-    let lastfm_configured = disk_cfg
-        .as_ref()
-        .and_then(|d| d.lastfm_token.as_ref())
-        .or(state.config.lastfm_token.as_ref())
-        .is_some();
+    let listenbrainz_managed_by = live.as_ref().and_then(|c| {
+        if c.lb_managed {
+            Some("environment".to_string())
+        } else if c.listenbrainz.is_some() {
+            Some("config".to_string())
+        } else {
+            None
+        }
+    });
+    let lastfm_configured = live.as_ref().is_some_and(|c| c.lastfm.is_some());
     let has_lfm_key = std::env::var("MICHI_LASTFM_API_KEY")
         .map(|k| !k.trim().is_empty())
         .unwrap_or(false);
@@ -505,18 +553,18 @@ pub async fn get_scrobble_status_handler(
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
     let lastfm_ready = scrobble_enabled && lastfm_configured && has_lfm_key && has_lfm_secret;
-    let lfm_env = std::env::var("MICHI_LASTFM_TOKEN")
-        .ok()
-        .filter(|t| !t.trim().is_empty());
-    let lastfm_managed_by = if lfm_env.is_some() {
-        Some("environment".to_string())
-    } else if lastfm_configured {
-        Some("config".to_string())
-    } else {
-        None
-    };
+    let lastfm_managed_by = live.as_ref().and_then(|c| {
+        if c.lfm_managed {
+            Some("environment".to_string())
+        } else if c.lastfm.is_some() {
+            Some("config".to_string())
+        } else {
+            None
+        }
+    });
 
     Json(ScrobbleStatusResponse {
+        configuration_available: live.is_some(),
         scrobble_enabled,
         listenbrainz_configured,
         listenbrainz_ready,
@@ -537,6 +585,7 @@ pub async fn set_listenbrainz_handler(
     State(state): State<AppState>,
     Json(input): Json<ListenBrainzConfigRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    reject_managed_provider("MICHI_LISTENBRAINZ_TOKEN")?;
     let trimmed = input.token.trim();
     if trimmed.is_empty() {
         return Err((
@@ -567,20 +616,13 @@ pub async fn set_listenbrainz_handler(
     }
 
     // Persist token in config.json and enable scrobbling
-    let mut cfg = state
-        .config
-        .read_file_config()
-        .unwrap_or_else(|| state.config.clone());
+    let lock = state.get_module_transition_lock(CONFIG_WRITE_LOCK).await;
+    let _guard = lock.lock().await;
+    reject_managed_provider("MICHI_LISTENBRAINZ_TOKEN")?;
+    let mut cfg = read_config_snapshot(&state.config)?;
     cfg.listenbrainz_token = Some(trimmed.to_string());
     cfg.scrobble_enabled = true;
-    cfg.save_to_file().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "error": { "code": "SAVE_ERROR", "message": e }
-            })),
-        )
-    })?;
+    persist_config_snapshot(&cfg)?;
 
     Ok(Json(serde_json::json!({
         "status": "configured",
@@ -598,6 +640,7 @@ pub async fn set_lastfm_handler(
     State(state): State<AppState>,
     Json(input): Json<LastFmConfigRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    reject_managed_provider("MICHI_LASTFM_TOKEN")?;
     let trimmed = input.token.trim();
     if trimmed.is_empty() {
         return Err((
@@ -609,20 +652,13 @@ pub async fn set_lastfm_handler(
     }
 
     // Persist token in config.json and enable scrobbling
-    let mut cfg = state
-        .config
-        .read_file_config()
-        .unwrap_or_else(|| state.config.clone());
+    let lock = state.get_module_transition_lock(CONFIG_WRITE_LOCK).await;
+    let _guard = lock.lock().await;
+    reject_managed_provider("MICHI_LASTFM_TOKEN")?;
+    let mut cfg = read_config_snapshot(&state.config)?;
     cfg.lastfm_token = Some(trimmed.to_string());
     cfg.scrobble_enabled = true;
-    cfg.save_to_file().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "error": { "code": "SAVE_ERROR", "message": e }
-            })),
-        )
-    })?;
+    persist_config_snapshot(&cfg)?;
 
     Ok(Json(serde_json::json!({
         "status": "configured",
@@ -645,19 +681,11 @@ pub async fn disconnect_listenbrainz_handler(
         ));
     }
 
-    let mut cfg = state
-        .config
-        .read_file_config()
-        .unwrap_or_else(|| state.config.clone());
+    let lock = state.get_module_transition_lock(CONFIG_WRITE_LOCK).await;
+    let _guard = lock.lock().await;
+    let mut cfg = read_config_snapshot(&state.config)?;
     cfg.listenbrainz_token = None;
-    cfg.save_to_file().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "error": { "code": "SAVE_ERROR", "message": e }
-            })),
-        )
-    })?;
+    persist_config_snapshot(&cfg)?;
 
     Ok(Json(serde_json::json!({
         "status": "disconnected",
@@ -668,11 +696,8 @@ pub async fn disconnect_listenbrainz_handler(
 pub async fn test_listenbrainz_handler(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let disk_cfg = state.config.read_file_config();
-    let token = disk_cfg
-        .as_ref()
-        .and_then(|c| c.listenbrainz_token.as_ref())
-        .or(state.config.listenbrainz_token.as_ref());
+    let live = live_scrobble_config(&state);
+    let token = live.as_ref().and_then(|c| c.listenbrainz.as_ref());
 
     let token = match token {
         Some(t) if !t.trim().is_empty() => t.trim(),
@@ -726,19 +751,11 @@ pub async fn disconnect_lastfm_handler(
         ));
     }
 
-    let mut cfg = state
-        .config
-        .read_file_config()
-        .unwrap_or_else(|| state.config.clone());
+    let lock = state.get_module_transition_lock(CONFIG_WRITE_LOCK).await;
+    let _guard = lock.lock().await;
+    let mut cfg = read_config_snapshot(&state.config)?;
     cfg.lastfm_token = None;
-    cfg.save_to_file().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "error": { "code": "SAVE_ERROR", "message": e }
-            })),
-        )
-    })?;
+    persist_config_snapshot(&cfg)?;
 
     Ok(Json(serde_json::json!({
         "status": "disconnected",
@@ -749,11 +766,8 @@ pub async fn disconnect_lastfm_handler(
 pub async fn test_lastfm_handler(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let disk_cfg = state.config.read_file_config();
-    let token = disk_cfg
-        .as_ref()
-        .and_then(|c| c.lastfm_token.as_ref())
-        .or(state.config.lastfm_token.as_ref());
+    let live = live_scrobble_config(&state);
+    let token = live.as_ref().and_then(|c| c.lastfm.as_ref());
 
     let token = match token {
         Some(t) if !t.trim().is_empty() => t.trim(),

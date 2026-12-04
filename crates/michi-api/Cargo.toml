@@ -64,6 +64,7 @@ rustls-pemfile = "2"
 rustls-webpki = { version = "0.103", features = ["ring", "std"] }
 webpki-roots = "0.26"
 ring = "0.17"
+tempfile = "3"
 
 [features]
 default = []
@@ -74,7 +75,6 @@ tower = "0.5"
 tokio.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
-tempfile = "3"
 urlencoding = "2"
 futures-util.workspace = true
 michi-m3u = { path = "../michi-m3u" }

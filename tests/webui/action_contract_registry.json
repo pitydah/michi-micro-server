@@ -73,7 +73,7 @@
       "test_function": "test_playback_actions_contract",
       "auth": "conditional",
       "auth_condition": "active_output_target == 'server'",
-      "frontend_handler": "playTrack"
+      "frontend_handler": "qhPlayTrack"
     },
     "library.add_to_queue": {
       "test_id": "WEBUI-ACT-PB-002",
@@ -81,7 +81,7 @@
       "test_function": "test_playback_actions_contract",
       "auth": "conditional",
       "auth_condition": "active_output_target == 'server'",
-      "frontend_handler": "addToQueue"
+      "frontend_handler": "qhAddToQueue"
     },
     "library.star": {
       "test_id": "WEBUI-ACT-LIB-003",
@@ -89,7 +89,7 @@
       "test_function": "test_library_actions_contract",
       "auth": "protected",
       "auth_condition": null,
-      "frontend_handler": "toggleStar"
+      "frontend_handler": "qhToggleStar"
     },
     "library.rate": {
       "test_id": "WEBUI-ACT-LIB-004",
@@ -706,6 +706,54 @@
       "auth": "protected",
       "auth_condition": null,
       "frontend_handler": "disconnectLastFm"
+    },
+    "playback.previous": {
+      "test_id": "K18-FF-TRANSPORT-001",
+      "test_file": "tests/e2e/test_webui_qh_finalfix.py",
+      "test_function": "test_transport_actions",
+      "auth": "protected",
+      "auth_condition": null,
+      "frontend_handler": "qhTransportStep"
+    },
+    "playback.next": {
+      "test_id": "K18-FF-TRANSPORT-002",
+      "test_file": "tests/e2e/test_webui_qh_finalfix.py",
+      "test_function": "test_transport_actions",
+      "auth": "protected",
+      "auth_condition": null,
+      "frontend_handler": "qhTransportStep"
+    },
+    "playback.browser_seek": {
+      "test_id": "K18-FF-TRANSPORT-003",
+      "test_file": "tests/e2e/test_webui_qh_finalfix.py",
+      "test_function": "test_transport_actions",
+      "auth": "protected",
+      "auth_condition": null,
+      "frontend_handler": "qhCommitTransportValue"
+    },
+    "playback.browser_volume": {
+      "test_id": "K18-FF-TRANSPORT-004",
+      "test_file": "tests/e2e/test_webui_qh_finalfix.py",
+      "test_function": "test_transport_actions",
+      "auth": "protected",
+      "auth_condition": null,
+      "frontend_handler": "qhCommitTransportValue"
+    },
+    "library.page_previous": {
+      "test_id": "K18-FF-PAGE-001",
+      "test_file": "tests/e2e/test_webui_qh_finalfix.py",
+      "test_function": "test_page_actions",
+      "auth": "protected",
+      "auth_condition": null,
+      "frontend_handler": "qhPageLibrary"
+    },
+    "library.page_next": {
+      "test_id": "K18-FF-PAGE-002",
+      "test_file": "tests/e2e/test_webui_qh_finalfix.py",
+      "test_function": "test_page_actions",
+      "auth": "protected",
+      "auth_condition": null,
+      "frontend_handler": "qhPageLibrary"
     }
   }
 }

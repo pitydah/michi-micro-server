@@ -270,6 +270,10 @@ test('7. Out-of-order responses in loadPairingSessions cannot overwrite newer DO
     _authEpoch: 0,
     $: () => listEl,
     canPerformProtectedAction: () => true,
+    qhHomeAdmin: () => true,
+    qhDeviceRows: (data,key) => data[key],
+    qhLocaleText: (node,key) => { node.textContent = key; },
+    qhLocaleValue: (node,value) => { node.textContent = value; },
     cancelPairingSession: () => {},
     MichiAPI: {
       pairingSessions() {
@@ -302,7 +306,7 @@ test('7. Out-of-order responses in loadPairingSessions cannot overwrite newer DO
   fastFresh.resolve({ sessions: [] });
   await p2;
   assert.equal(dom.children.length, 1);
-  assert.ok(dom.children[0].textContent.includes('No hay solicitudes de pairing por PIN activas'));
+  assert.equal(dom.children[0].textContent, 'qh.compat.pin_empty');
 
   // Older response (#1: stale active PIN 999999) arrives LATE — MUST be discarded!
   slowStale.resolve({
@@ -451,6 +455,10 @@ test('11. Logout during in-flight loadPairingSessions prevents stale protected P
     _authEpoch: 1,
     $: () => listEl,
     canPerformProtectedAction: () => loggedIn,
+    qhHomeAdmin: () => loggedIn,
+    qhDeviceRows: (data,key) => data[key],
+    qhLocaleText: (node,key) => { node.textContent = key; },
+    qhLocaleValue: (node,value) => { node.textContent = value; },
     cancelPairingSession: () => {},
     MichiAPI: { pairingSessions: () => inflight.promise },
     document: {
@@ -517,6 +525,10 @@ test('12. User switch / re-authentication (_authEpoch bump) discards previous se
     _authEpoch: 1,
     $: () => listEl,
     canPerformProtectedAction: () => true,
+    qhHomeAdmin: () => true,
+    qhDeviceRows: (data,key) => data[key],
+    qhLocaleText: (node,key) => { node.textContent = key; },
+    qhLocaleValue: (node,value) => { node.textContent = value; },
     cancelPairingSession: () => {},
     MichiAPI: { pairingSessions: () => prevUserFetch.promise },
     document: {
