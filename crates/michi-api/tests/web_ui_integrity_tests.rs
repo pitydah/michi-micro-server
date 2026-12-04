@@ -1668,9 +1668,10 @@ async fn test_webui_static_asset_invariants() {
         "index.html must not hardcode initial 'Online' state"
     );
     assert!(
-        index_html.contains("class=\"status-pill checking\" id=\"status-pill\"")
-            || index_html.contains("Checking..."),
-        "index.html must indicate initial checking state"
+        index_html.contains(
+            "<span class=\"status-pill checking\" id=\"status-pill\"><span class=\"server-status-dot\"></span><span id=\"status-pill-text\">—</span></span>"
+        ),
+        "index.html must indicate initial checking state with truthful placeholder"
     );
 
     // 2. app.js must use credentials: 'same-origin'

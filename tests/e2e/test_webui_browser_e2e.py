@@ -672,16 +672,29 @@ def test_feature_capability_unknown_badge(browser_context):
         const bStableNull = featureBadge(null, stableMeta);
         const bStableFalse = featureBadge(false, stableMeta);
 
-        return { bNull, bUndef, bTrue, bFalse, bStableNull, bStableFalse };
+        return {
+            bNull, bUndef, bTrue, bFalse, bStableNull, bStableFalse,
+            expected: {
+                unknown: t('qh.link.device.unknown'),
+                on: t('qh.settings.on'),
+                planned: t('qh.feature.planned'),
+                off: t('qh.settings.off'),
+            }
+        };
     }""")
 
-    assert badges["bNull"]["cls"] == "disabled"
-    assert badges["bUndef"] == badges["bNull"]
-    assert badges["bStableNull"] == badges["bNull"]
-    assert badges["bNull"]["text"] != badges["bStableFalse"]["text"]
-    assert badges["bTrue"]["cls"] == "stable"
-    assert badges["bFalse"]["cls"] == "experimental"
-    assert badges["bStableFalse"]["cls"] == "disabled"
+    exp = badges["expected"]
+    for key, text in exp.items():
+        assert isinstance(text, str) and len(text.strip()) > 0, f"Empty i18n label for {key}"
+        assert not text.startswith("qh."), f"Raw i18n key leaked for {key}: {text}"
+    assert len(set(exp.values())) == 4, f"Expected 4 distinct capability badge labels, got {exp}"
+
+    assert badges["bNull"] == {"cls": "disabled", "text": exp["unknown"]}
+    assert badges["bUndef"] == {"cls": "disabled", "text": exp["unknown"]}
+    assert badges["bTrue"] == {"cls": "stable", "text": exp["on"]}
+    assert badges["bFalse"] == {"cls": "experimental", "text": exp["planned"]}
+    assert badges["bStableNull"] == {"cls": "disabled", "text": exp["unknown"]}
+    assert badges["bStableFalse"] == {"cls": "disabled", "text": exp["off"]}
 
     page.close()
 
@@ -819,6 +832,17 @@ def test_load_settings_truthful_final_dom_pipeline(browser_context):
         assert resF["job_max_concurrent"]["value"] == "1"
         assert resF["job_max_concurrent"]["truthState"] == "known"
         assert resF["job_max_concurrent"]["disabled"] is False
+
+        # Case F0: job_max_concurrent = 0 (out-of-range for [1, 32]) -> rejected as unknown & disabled, never silently coerced
+        resF0 = run_pipeline_with_settings({
+            "configured_available": True,
+            "active": {"job_max_concurrent": 0},
+            "configured": {"job_max_concurrent": 0},
+            "effective_sources": {"job_max_concurrent": "config"}
+        })
+        assert resF0["job_max_concurrent"]["value"] == ""
+        assert resF0["job_max_concurrent"]["truthState"] == "unknown"
+        assert resF0["job_max_concurrent"]["disabled"] is True
     finally:
         isolated_ctx.close()
 

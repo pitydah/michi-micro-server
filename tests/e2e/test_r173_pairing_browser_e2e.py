@@ -405,8 +405,8 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
 
         # Verify displayed metadata matches decoded QR exactly (expand K19 technical details disclosure)
         details_summary = page.locator("#home-pairing-panel details.qh-link-details summary")
-        if details_summary.count() > 0:
-            details_summary.first.click()
+        expect(details_summary).to_have_count(1)
+        details_summary.first.click()
         assert page.locator("#home-qr-home-id").inner_text().strip() == decoded_home_qr["homeId"]
         assert page.locator("#home-qr-pinned-url").inner_text().strip() == decoded_home_qr["pinnedBaseUrl"]
         assert page.locator("#home-qr-spki").inner_text().strip() == decoded_home_qr["tlsSpkiSha256"]

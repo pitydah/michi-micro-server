@@ -4745,10 +4745,8 @@ async fn test_root_references_official_browser_icons() {
     assert!(
         html.contains(
             "src=\"/static/assets/michi-micro-server.svg\" alt=\"Michi Micro Server\" class=\"sidebar-logo-img\""
-        ) || html.contains(
-            "src=\"/static/assets/michi-micro-server.svg\" alt=\"\" class=\"sidebar-logo-img\""
         ),
-        "index.html must reference official Michi Micro Server sidebar SVG logo"
+        "index.html must reference official Michi Micro Server sidebar SVG logo with accessible alt text"
     );
 }
 
