@@ -404,7 +404,7 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
         validate_kotlin_aircat_trusted_enrollment_policy(decoded_home_qr, spki_pin)
 
         # Verify displayed metadata matches decoded QR exactly (expand K19 technical details disclosure)
-        details_summary = page.locator("#home-pairing-panel details.qh-link-details summary")
+        details_summary = page.locator("#home-pairing-panel .home-qr-meta details.qh-link-details summary")
         expect(details_summary).to_have_count(1)
         details_summary.first.click()
         assert page.locator("#home-qr-home-id").inner_text().strip() == decoded_home_qr["homeId"]
