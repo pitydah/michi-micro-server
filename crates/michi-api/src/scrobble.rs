@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::routes::v1::settings::{
+    persist_config_snapshot, read_config_snapshot, CONFIG_WRITE_LOCK,
+};
 use crate::AppState;
-use crate::routes::v1::settings::{read_config_snapshot, persist_config_snapshot, CONFIG_WRITE_LOCK};
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RecordPlayRequest {
@@ -454,21 +456,41 @@ struct LiveScrobbleConfig {
 fn nonempty_token(token: Option<String>) -> Option<String> {
     token.filter(|t| !t.trim().is_empty())
 }
-fn resolve_provider_token(configured: Option<String>, environment: Option<String>) -> (Option<String>, bool) {
+fn resolve_provider_token(
+    configured: Option<String>,
+    environment: Option<String>,
+) -> (Option<String>, bool) {
     let environment = nonempty_token(environment);
     let managed = environment.is_some();
     (environment.or_else(|| nonempty_token(configured)), managed)
 }
 fn live_scrobble_config(state: &AppState) -> Option<LiveScrobbleConfig> {
     let cfg = read_config_snapshot(&state.config).ok()?;
-    let (listenbrainz, lb_managed) = resolve_provider_token(cfg.listenbrainz_token, std::env::var("MICHI_LISTENBRAINZ_TOKEN").ok());
-    let (lastfm, lfm_managed) = resolve_provider_token(cfg.lastfm_token, std::env::var("MICHI_LASTFM_TOKEN").ok());
-    let enabled = std::env::var("MICHI_SCROBBLE_ENABLED").map(|v| v == "1" || v.to_lowercase() == "true").unwrap_or(cfg.scrobble_enabled);
-    Some(LiveScrobbleConfig { enabled, listenbrainz, lastfm, lb_managed, lfm_managed })
+    let (listenbrainz, lb_managed) = resolve_provider_token(
+        cfg.listenbrainz_token,
+        std::env::var("MICHI_LISTENBRAINZ_TOKEN").ok(),
+    );
+    let (lastfm, lfm_managed) =
+        resolve_provider_token(cfg.lastfm_token, std::env::var("MICHI_LASTFM_TOKEN").ok());
+    let enabled = std::env::var("MICHI_SCROBBLE_ENABLED")
+        .map(|v| v == "1" || v.to_lowercase() == "true")
+        .unwrap_or(cfg.scrobble_enabled);
+    Some(LiveScrobbleConfig {
+        enabled,
+        listenbrainz,
+        lastfm,
+        lb_managed,
+        lfm_managed,
+    })
 }
 fn reject_managed_provider(var: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     if nonempty_token(std::env::var(var).ok()).is_some() {
-        return Err((StatusCode::CONFLICT, Json(serde_json::json!({"error":{"code":"ENV_OVERRIDE","message":"Provider credential is managed by the environment"}}))));
+        return Err((
+            StatusCode::CONFLICT,
+            Json(
+                serde_json::json!({"error":{"code":"ENV_OVERRIDE","message":"Provider credential is managed by the environment"}}),
+            ),
+        ));
     }
     Ok(())
 }
@@ -479,8 +501,14 @@ mod qh_provider_config_tests {
     #[test]
     fn explicit_removal_does_not_restore_startup_and_environment_wins() {
         assert_eq!(resolve_provider_token(None, None), (None, false));
-        assert_eq!(resolve_provider_token(Some("file".into()), Some("env".into())), (Some("env".into()), true));
-        assert_eq!(resolve_provider_token(Some("file".into()), Some(" ".into())), (Some("file".into()), false));
+        assert_eq!(
+            resolve_provider_token(Some("file".into()), Some("env".into())),
+            (Some("env".into()), true)
+        );
+        assert_eq!(
+            resolve_provider_token(Some("file".into()), Some(" ".into())),
+            (Some("file".into()), false)
+        );
     }
 }
 
@@ -508,7 +536,15 @@ pub async fn get_scrobble_status_handler(
     let scrobble_enabled = live.as_ref().is_some_and(|c| c.enabled);
     let listenbrainz_configured = live.as_ref().is_some_and(|c| c.listenbrainz.is_some());
     let listenbrainz_ready = scrobble_enabled && listenbrainz_configured;
-    let listenbrainz_managed_by = live.as_ref().and_then(|c| if c.lb_managed { Some("environment".to_string()) } else if c.listenbrainz.is_some() { Some("config".to_string()) } else { None });
+    let listenbrainz_managed_by = live.as_ref().and_then(|c| {
+        if c.lb_managed {
+            Some("environment".to_string())
+        } else if c.listenbrainz.is_some() {
+            Some("config".to_string())
+        } else {
+            None
+        }
+    });
     let lastfm_configured = live.as_ref().is_some_and(|c| c.lastfm.is_some());
     let has_lfm_key = std::env::var("MICHI_LASTFM_API_KEY")
         .map(|k| !k.trim().is_empty())
@@ -517,7 +553,15 @@ pub async fn get_scrobble_status_handler(
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
     let lastfm_ready = scrobble_enabled && lastfm_configured && has_lfm_key && has_lfm_secret;
-    let lastfm_managed_by = live.as_ref().and_then(|c| if c.lfm_managed { Some("environment".to_string()) } else if c.lastfm.is_some() { Some("config".to_string()) } else { None });
+    let lastfm_managed_by = live.as_ref().and_then(|c| {
+        if c.lfm_managed {
+            Some("environment".to_string())
+        } else if c.lastfm.is_some() {
+            Some("config".to_string())
+        } else {
+            None
+        }
+    });
 
     Json(ScrobbleStatusResponse {
         configuration_available: live.is_some(),

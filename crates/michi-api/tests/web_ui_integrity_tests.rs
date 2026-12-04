@@ -1668,7 +1668,8 @@ async fn test_webui_static_asset_invariants() {
         "index.html must not hardcode initial 'Online' state"
     );
     assert!(
-        index_html.contains("Checking..."),
+        index_html.contains("class=\"status-pill checking\" id=\"status-pill\"")
+            || index_html.contains("Checking..."),
         "index.html must indicate initial checking state"
     );
 

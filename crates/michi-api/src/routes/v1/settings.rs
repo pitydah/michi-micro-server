@@ -32,16 +32,32 @@ fn settings_values(cfg: &michi_config::Config) -> serde_json::Value {
 pub(crate) const CONFIG_WRITE_LOCK: &str = "webui_settings_write";
 
 // Caller holds CONFIG_WRITE_LOCK for mutations. Read-only callers may use the atomic snapshot.
-pub(crate) fn read_config_snapshot(startup: &michi_config::Config) -> Result<michi_config::Config, (StatusCode, Json<serde_json::Value>)> {
+pub(crate) fn read_config_snapshot(
+    startup: &michi_config::Config,
+) -> Result<michi_config::Config, (StatusCode, Json<serde_json::Value>)> {
     let disk = startup.read_file_config();
     if !configured_file_available(&startup.config_path.join("config.json"), disk.is_some()) {
-        return Err(v1_error(StatusCode::CONFLICT, "SETTINGS_CONFLICT", "saved configuration could not be read", None));
+        return Err(v1_error(
+            StatusCode::CONFLICT,
+            "SETTINGS_CONFLICT",
+            "saved configuration could not be read",
+            None,
+        ));
     }
     Ok(disk.unwrap_or_else(|| startup.clone()))
 }
 
-pub(crate) fn persist_config_snapshot(cfg: &michi_config::Config) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    let save_error = || v1_error(StatusCode::INTERNAL_SERVER_ERROR, "SAVE_ERROR", "configuration could not be persisted or durability could not be confirmed", None);
+pub(crate) fn persist_config_snapshot(
+    cfg: &michi_config::Config,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let save_error = || {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SAVE_ERROR",
+            "configuration could not be persisted or durability could not be confirmed",
+            None,
+        )
+    };
     let json = serde_json::to_vec_pretty(cfg).map_err(|_| save_error())?;
     atomic_settings_write(&cfg.config_path.join("config.json"), &json).map_err(|_| save_error())
 }
@@ -56,7 +72,9 @@ fn configured_file_available(path: &std::path::Path, has_config: bool) -> bool {
 // Write an entire validated snapshot in the same directory; never truncate the live file.
 fn atomic_settings_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let parent = path.parent().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
     std::fs::create_dir_all(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
@@ -69,9 +87,10 @@ fn atomic_settings_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Resul
 
 fn sync_peers_revision(peers: &[String]) -> String {
     // JSON preserves exact order and string boundaries; this is a concurrency token, not authorization.
-    hex::encode(Sha256::digest(serde_json::to_vec(peers).expect("string list serialization")))
+    hex::encode(Sha256::digest(
+        serde_json::to_vec(peers).expect("string list serialization"),
+    ))
 }
-
 
 fn v1_error(
     status: StatusCode,
@@ -235,14 +254,22 @@ pub async fn get_settings_handler(State(state): State<AppState>) -> Json<Setting
     let restart_required = !pending_restart_fields.is_empty();
 
     let active_val = settings_values(cfg);
-    let configured_val = disk_cfg.as_ref().map(settings_values).unwrap_or_else(|| active_val.clone());
-    let configured_available = configured_file_available(&cfg.config_path.join("config.json"), disk_cfg.is_some());
+    let configured_val = disk_cfg
+        .as_ref()
+        .map(settings_values)
+        .unwrap_or_else(|| active_val.clone());
+    let configured_available =
+        configured_file_available(&cfg.config_path.join("config.json"), disk_cfg.is_some());
 
-    let revision = if !configured_available { None } else if let Some(ref disk) = disk_cfg {
+    let revision = if !configured_available {
+        None
+    } else if let Some(ref disk) = disk_cfg {
         Some(sync_peers_revision(&disk.sync_peers))
     } else if matches!(cfg.config_path.join("config.json").try_exists(), Ok(false)) {
         Some(sync_peers_revision(&cfg.sync_peers))
-    } else { None };
+    } else {
+        None
+    };
     let mut env_overrides_list: Vec<String> = env_overrides_set.into_iter().collect();
     env_overrides_list.sort();
 
@@ -342,16 +369,37 @@ fn validate_scalar_precondition(
     configured: &serde_json::Value,
     overrides: &std::collections::HashSet<String>,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    let Some(expected) = &body.expected_setting_value else { return Ok(()); };
+    let Some(expected) = &body.expected_setting_value else {
+        return Ok(());
+    };
     let serialized = serde_json::to_value(body).expect("settings request serialization");
-    let fields: Vec<_> = serialized.as_object().expect("settings object").iter()
+    let fields: Vec<_> = serialized
+        .as_object()
+        .expect("settings object")
+        .iter()
         .filter(|(key, value)| !key.starts_with("expected_") && !value.is_null())
-        .map(|(key, _)| key.as_str()).collect();
-    if fields.as_slice() != [expected.field.as_str()] || expected.field == "sync_peers" || body.expected_sync_peers_revision.is_some() {
-        return Err(v1_error(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", "scalar precondition must match exactly one scalar setting", None));
+        .map(|(key, _)| key.as_str())
+        .collect();
+    if fields.as_slice() != [expected.field.as_str()]
+        || expected.field == "sync_peers"
+        || body.expected_sync_peers_revision.is_some()
+    {
+        return Err(v1_error(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+            "scalar precondition must match exactly one scalar setting",
+            None,
+        ));
     }
-    if overrides.contains(&expected.field) || configured.get(expected.field.as_str()) != Some(&expected.value) {
-        return Err(v1_error(StatusCode::CONFLICT, "SETTINGS_CONFLICT", "setting changed or is managed by the environment; reload before editing", Some(&expected.field)));
+    if overrides.contains(&expected.field)
+        || configured.get(expected.field.as_str()) != Some(&expected.value)
+    {
+        return Err(v1_error(
+            StatusCode::CONFLICT,
+            "SETTINGS_CONFLICT",
+            "setting changed or is managed by the environment; reload before editing",
+            Some(&expected.field),
+        ));
     }
     Ok(())
 }
@@ -470,19 +518,30 @@ pub async fn update_settings_handler(
     // Serialize GET/PUT within this API instance. This is not a lock on external file writers.
     let lock = state.get_module_transition_lock(CONFIG_WRITE_LOCK).await;
     let _guard = lock.lock().await;
-    if body.sync_peers.is_some() {
-        if michi_config::Config::get_env_overrides().contains("sync_peers") {
-            return Err(v1_error(StatusCode::CONFLICT, "SETTINGS_CONFLICT",
-                "sync peers are managed by the environment", Some("sync_peers")));
-        }
+    if body.sync_peers.is_some() && michi_config::Config::get_env_overrides().contains("sync_peers")
+    {
+        return Err(v1_error(
+            StatusCode::CONFLICT,
+            "SETTINGS_CONFLICT",
+            "sync peers are managed by the environment",
+            Some("sync_peers"),
+        ));
     }
     // Every settings mutation persists the whole config, not only the requested field.
     let mut cfg = read_config_snapshot(&state.config)?;
-    validate_scalar_precondition(&body, &settings_values(&cfg), &michi_config::Config::get_env_overrides())?;
+    validate_scalar_precondition(
+        &body,
+        &settings_values(&cfg),
+        &michi_config::Config::get_env_overrides(),
+    )?;
     if let Some(ref expected) = body.expected_sync_peers_revision {
         if body.sync_peers.is_none() || expected != &sync_peers_revision(&cfg.sync_peers) {
-            return Err(v1_error(StatusCode::CONFLICT, "SETTINGS_CONFLICT",
-                "sync peers changed; reload before editing", Some("sync_peers")));
+            return Err(v1_error(
+                StatusCode::CONFLICT,
+                "SETTINGS_CONFLICT",
+                "sync peers changed; reload before editing",
+                Some("sync_peers"),
+            ));
         }
     }
 
@@ -582,17 +641,49 @@ mod qh_sync_peer_revision_tests {
         let configured = serde_json::json!({"theme":"dark", "job_max_concurrent":2});
         let mut overrides = std::collections::HashSet::new();
         let request = |value| serde_json::from_value::<UpdateSettingsBody>(value).unwrap();
-        let good = request(serde_json::json!({"theme":"light", "expected_setting_value":{"field":"theme","value":"dark"}}));
+        let good = request(
+            serde_json::json!({"theme":"light", "expected_setting_value":{"field":"theme","value":"dark"}}),
+        );
         assert!(validate_scalar_precondition(&good, &configured, &overrides).is_ok());
-        assert_eq!(validate_scalar_precondition(&good, &serde_json::json!({"theme":"system"}), &overrides).unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(
+            validate_scalar_precondition(&good, &serde_json::json!({"theme":"system"}), &overrides)
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
         overrides.insert("theme".into());
-        assert_eq!(validate_scalar_precondition(&good, &configured, &overrides).unwrap_err().0, StatusCode::CONFLICT);
-        for invalid in [serde_json::json!({"theme":"light","job_max_concurrent":3,"expected_setting_value":{"field":"theme","value":"dark"}}), serde_json::json!({"theme":"light","expected_setting_value":{"field":"job_max_concurrent","value":2}})] {
-            assert_eq!(validate_scalar_precondition(&request(invalid), &configured, &overrides).unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            validate_scalar_precondition(&good, &configured, &overrides)
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        for invalid in [
+            serde_json::json!({"theme":"light","job_max_concurrent":3,"expected_setting_value":{"field":"theme","value":"dark"}}),
+            serde_json::json!({"theme":"light","expected_setting_value":{"field":"job_max_concurrent","value":2}}),
+        ] {
+            assert_eq!(
+                validate_scalar_precondition(&request(invalid), &configured, &overrides)
+                    .unwrap_err()
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
         }
-        let wrong_type = request(serde_json::json!({"job_max_concurrent":3,"expected_setting_value":{"field":"job_max_concurrent","value":"2"}}));
-        assert_eq!(validate_scalar_precondition(&wrong_type, &configured, &overrides).unwrap_err().0, StatusCode::CONFLICT);
-        assert!(validate_scalar_precondition(&request(serde_json::json!({"theme":"light"})), &configured, &overrides).is_ok());
+        let wrong_type = request(
+            serde_json::json!({"job_max_concurrent":3,"expected_setting_value":{"field":"job_max_concurrent","value":"2"}}),
+        );
+        assert_eq!(
+            validate_scalar_precondition(&wrong_type, &configured, &overrides)
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert!(validate_scalar_precondition(
+            &request(serde_json::json!({"theme":"light"})),
+            &configured,
+            &overrides
+        )
+        .is_ok());
     }
     #[test]
     fn atomic_write_replaces_complete_content_and_keeps_failed_destination() {

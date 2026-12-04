@@ -44,8 +44,8 @@ mod static_files;
 mod status;
 mod stream;
 mod sync_api;
-pub mod sync_ws;
 mod sync_peer_transport;
+pub mod sync_ws;
 mod transcode;
 mod ws;
 
@@ -2529,20 +2529,45 @@ pub fn build_outbound_ws_tls_connector(
 /// Translate a server origin into the existing synchronization endpoint.
 /// Bare legacy host[:port] is retained; TLS origins are never downgraded.
 fn sync_peer_endpoint(peer: &str) -> Option<String> {
-    if peer.is_empty() || peer.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '?' | '#' | '@')) {
+    if peer.is_empty()
+        || peer
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '?' | '#' | '@'))
+    {
         return None;
     }
-    let raw = if peer.contains("://") { peer.to_owned() } else { format!("http://{peer}") };
+    let raw = if peer.contains("://") {
+        peer.to_owned()
+    } else {
+        format!("http://{peer}")
+    };
     let (_, authority_and_path) = raw.split_once("://")?;
-    if authority_and_path.is_empty() || authority_and_path.starts_with('/') { return None; }
-    let raw_path = authority_and_path.find('/').map(|i| &authority_and_path[i..]).unwrap_or("");
-    if !matches!(raw_path, "" | "/" | "/api/sync") { return None; }
-    let mut url = reqwest::Url::parse(&raw).ok()?;
-    if url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() ||
-        url.port() == Some(0) || url.query().is_some() || url.fragment().is_some() || !matches!(url.path(), "/" | "/api/sync") {
+    if authority_and_path.is_empty() || authority_and_path.starts_with('/') {
         return None;
     }
-    let scheme = match url.scheme() { "http" | "ws" => "ws", "https" | "wss" => "wss", _ => return None };
+    let raw_path = authority_and_path
+        .find('/')
+        .map(|i| &authority_and_path[i..])
+        .unwrap_or("");
+    if !matches!(raw_path, "" | "/" | "/api/sync") {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(&raw).ok()?;
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port() == Some(0)
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "/" | "/api/sync")
+    {
+        return None;
+    }
+    let scheme = match url.scheme() {
+        "http" | "ws" => "ws",
+        "https" | "wss" => "wss",
+        _ => return None,
+    };
     url.set_scheme(scheme).ok()?;
     url.set_path("/api/sync");
     Some(url.to_string())
@@ -2554,16 +2579,38 @@ mod qh_sync_peer_endpoint_tests {
     #[test]
     fn maps_origins_without_tls_downgrade() {
         for (input, expected) in [
-            ("http://server.local:9090", "ws://server.local:9090/api/sync"),
+            (
+                "http://server.local:9090",
+                "ws://server.local:9090/api/sync",
+            ),
             ("https://server.local", "wss://server.local/api/sync"),
             ("server.local:9090", "ws://server.local:9090/api/sync"),
             ("http://[::1]:9090/", "ws://[::1]:9090/api/sync"),
-            ("https://server.local/api/sync", "wss://server.local/api/sync"),
-        ] { assert_eq!(sync_peer_endpoint(input).as_deref(), Some(expected)); }
+            (
+                "https://server.local/api/sync",
+                "wss://server.local/api/sync",
+            ),
+        ] {
+            assert_eq!(sync_peer_endpoint(input).as_deref(), Some(expected));
+        }
     }
     #[test]
     fn rejects_credentials_and_ambiguous_urls() {
-        for input in ["", "https://user:secret@host", "ftp://host", "http://host/path", "http://host?x=1", "http://host/#secret", "http://host\\path", "http://host:99999", "http://host/a b", "http://host:0", "http://host/a/..", "http:///api/sync", "https://@host"] {
+        for input in [
+            "",
+            "https://user:secret@host",
+            "ftp://host",
+            "http://host/path",
+            "http://host?x=1",
+            "http://host/#secret",
+            "http://host\\path",
+            "http://host:99999",
+            "http://host/a b",
+            "http://host:0",
+            "http://host/a/..",
+            "http:///api/sync",
+            "https://@host",
+        ] {
             assert!(sync_peer_endpoint(input).is_none(), "invalid peer accepted");
         }
     }
@@ -2571,8 +2618,12 @@ mod qh_sync_peer_endpoint_tests {
 
 // Both directions belong to the worker future: finishing either direction or cancelling
 // drops both, including an in-flight send/receive, without spawning descendant tasks.
-async fn wait_sync_peer_io<S, R>(send: S, receive: R, shutdown: &CancellationToken, cancel: &CancellationToken)
-where
+async fn wait_sync_peer_io<S, R>(
+    send: S,
+    receive: R,
+    shutdown: &CancellationToken,
+    cancel: &CancellationToken,
+) where
     S: std::future::Future<Output = ()>,
     R: std::future::Future<Output = ()>,
 {
@@ -2588,14 +2639,21 @@ where
 #[cfg(test)]
 mod qh_sync_peer_lifecycle_tests {
     use super::*;
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
     struct DropProbe(Arc<AtomicUsize>);
     impl Drop for DropProbe {
-        fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
     async fn direction(probe: DropProbe, finish: bool) {
         let _probe = probe;
-        if !finish { std::future::pending::<()>().await; }
+        if !finish {
+            std::future::pending::<()>().await;
+        }
     }
     #[tokio::test]
     async fn both_directions_dropped_on_completion_or_cancellation() {
@@ -2603,11 +2661,20 @@ mod qh_sync_peer_lifecycle_tests {
             let shutdown = CancellationToken::new();
             let cancel = CancellationToken::new();
             let count = Arc::new(AtomicUsize::new(0));
-            if mode == 2 { cancel.cancel(); }
-            if mode == 3 { shutdown.cancel(); }
+            if mode == 2 {
+                cancel.cancel();
+            }
+            if mode == 3 {
+                shutdown.cancel();
+            }
             let send = direction(DropProbe(count.clone()), mode == 0);
             let receive = direction(DropProbe(count.clone()), mode == 1);
-            tokio::time::timeout(Duration::from_secs(2), wait_sync_peer_io(send, receive, &shutdown, &cancel)).await.expect("peer I/O must stop");
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                wait_sync_peer_io(send, receive, &shutdown, &cancel),
+            )
+            .await
+            .expect("peer I/O must stop");
             assert_eq!(count.load(Ordering::SeqCst), 2);
         }
     }
@@ -2618,9 +2685,17 @@ mod qh_sync_peer_lifecycle_tests {
         let send = direction(DropProbe(count.clone()), false);
         let receive = direction(DropProbe(count.clone()), false);
         workers.spawn(async move {
-            wait_sync_peer_io(send, receive, &CancellationToken::new(), &CancellationToken::new()).await;
+            wait_sync_peer_io(
+                send,
+                receive,
+                &CancellationToken::new(),
+                &CancellationToken::new(),
+            )
+            .await;
         });
-        tokio::time::timeout(Duration::from_secs(2), workers.shutdown()).await.expect("supervisor must drain");
+        tokio::time::timeout(Duration::from_secs(2), workers.shutdown())
+            .await
+            .expect("supervisor must drain");
         assert!(workers.is_empty());
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
