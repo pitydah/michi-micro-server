@@ -11,6 +11,7 @@ Usage:
 
 import json
 import os
+import re
 from pathlib import Path
 import pytest
 from playwright.sync_api import sync_playwright, expect
@@ -109,7 +110,9 @@ def test_webui_full_browser_lifecycle(browser_context):
     expect(auth_btn_label).to_contain_text(ADMIN_USERNAME)
 
     # 8. Test Scan triggering with expect_response (must return 200/202)
-    scan_btn = page.locator("button[data-qh-click='handle-scan']").first
+    # K14 contextual topbar actions show Scan in Scan/Library sections rather than Dashboard.
+    page.click(".nav-item[data-section='scan']")
+    scan_btn = page.locator("button[data-qh-click='handle-scan']:visible").first
     expect(scan_btn).to_be_visible()
     with page.expect_response(lambda r: "/api/v1/library/scan" in r.url and r.request.method == "POST", timeout=5000) as scan_resp_info:
         scan_btn.click()
@@ -194,7 +197,7 @@ def test_webui_full_browser_lifecycle(browser_context):
     logout_btn.click()
     page.wait_for_timeout(1000)
 
-    expect(auth_btn_label).to_contain_text("Sign In")
+    expect(auth_btn_label).to_contain_text(re.compile(r"Sign in", re.I))
     page.close()
 
 
@@ -521,9 +524,11 @@ def test_auth_disabled_real_server_zero_protected_requests(browser_context):
         expect(page).to_have_title("Michi Micro Server")
 
         # When auth is disabled:
-        # 1. Header shows "Auth Disabled"
+        # 1. Header shows truthful localized disabled-auth status
         auth_btn = page.locator("#auth-user-btn")
-        expect(auth_btn).to_contain_text("Auth Disabled")
+        expect(auth_btn).to_contain_text(
+            re.compile(r"(Administrative access unavailable|Auth Disabled|Acceso administrativo no disponible)")
+        )
 
         # 2. Navigate to Settings
         page.click(".nav-item[data-section='settings']")
@@ -561,10 +566,9 @@ def test_auth_disabled_real_server_zero_protected_requests(browser_context):
 
 def test_truthful_ui_state_matrix(browser_context):
     """Verifies that truthful UI helpers correctly distinguish known/unknown value states and handle environment overrides."""
-    js_code = (Path(__file__).resolve().parent.parent.parent / "crates/michi-api/static/app.js").read_text(encoding="utf-8")
     page = browser_context.new_page()
     page.goto(f"{SERVER_URL}/")
-    page.evaluate(js_code)
+    page.wait_for_function("() => typeof setTruthfulNumberInput === 'function' && window.featureBadge(null, {}).text !== 'qh.link.device.unknown'")
 
     # 1. Test setTruthfulBooleanSelect: true, false, null, undefined
     results = page.evaluate("""() => {
@@ -652,11 +656,10 @@ def test_truthful_ui_state_matrix(browser_context):
 
 
 def test_feature_capability_unknown_badge(browser_context):
-    """Verifies that featureBadge returns UNKNOWN on null/undefined capability, never collapsing into OFF."""
-    js_code = (Path(__file__).resolve().parent.parent.parent / "crates/michi-api/static/app.js").read_text(encoding="utf-8")
+    """Verifies that featureBadge returns localized Unknown state on null/undefined capability, never collapsing into Disabled."""
     page = browser_context.new_page()
     page.goto(f"{SERVER_URL}/")
-    page.evaluate(js_code)
+    page.wait_for_function("() => typeof window.featureBadge === 'function' && window.featureBadge(null, {}).text !== 'qh.link.device.unknown'")
 
     badges = page.evaluate("""() => {
         const meta = { label: 'Transcoding', future: true };
@@ -672,12 +675,13 @@ def test_feature_capability_unknown_badge(browser_context):
         return { bNull, bUndef, bTrue, bFalse, bStableNull, bStableFalse };
     }""")
 
-    assert badges["bNull"] == {"cls": "disabled", "text": "UNKNOWN"}
-    assert badges["bUndef"] == {"cls": "disabled", "text": "UNKNOWN"}
-    assert badges["bTrue"] == {"cls": "stable", "text": "ON"}
-    assert badges["bFalse"] == {"cls": "experimental", "text": "EXP"}
-    assert badges["bStableNull"] == {"cls": "disabled", "text": "UNKNOWN"}
-    assert badges["bStableFalse"] == {"cls": "disabled", "text": "OFF"}
+    assert badges["bNull"]["cls"] == "disabled"
+    assert badges["bUndef"] == badges["bNull"]
+    assert badges["bStableNull"] == badges["bNull"]
+    assert badges["bNull"]["text"] != badges["bStableFalse"]["text"]
+    assert badges["bTrue"]["cls"] == "stable"
+    assert badges["bFalse"]["cls"] == "experimental"
+    assert badges["bStableFalse"]["cls"] == "disabled"
 
     page.close()
 
@@ -686,116 +690,135 @@ def test_load_settings_truthful_final_dom_pipeline(browser_context):
     """
     Regression test exercising the COMPLETE loadSettings() + effective_sources pipeline
     and verifying final DOM values, truthState datasets, and disabled states.
-    Covers Cases A through G:
-      Case A: remote_sync undefined + config source -> disabled, unknown, ""
-      Case B: remote_sync true + config source -> enabled, known, "true"
-      Case C: remote_sync false + environment source -> disabled, known, "false"
-      Case D: cover_art_enabled undefined -> disabled, unknown, ""
-      Case E: sidebar_collapsed undefined -> disabled, unknown, ""
-      Case F: job_max_concurrent = 0 -> known, value = 0 (not corrupted into unknown)
-      Case G: job_max_concurrent undefined -> disabled, unknown, ""
     """
-    js_code = (Path(__file__).resolve().parent.parent.parent / "crates/michi-api/static/app.js").read_text(encoding="utf-8")
-    html_content = (Path(__file__).resolve().parent.parent.parent / "crates/michi-api/static/index.html").read_text(encoding="utf-8")
-    page = browser_context.new_page()
-    page.goto(f"{SERVER_URL}/")
-    page.evaluate("(html) => { document.body.innerHTML = html; }", html_content)
-    page.evaluate(js_code)
+    isolated_ctx = browser_context.browser.new_context(service_workers="block")
+    page = isolated_ctx.new_page()
+    try:
+        page.goto(f"{SERVER_URL}/")
+        page.wait_for_function("() => typeof window.loadSettings === 'function' && window.AuthSession && window.AuthSession.state !== 'checking'")
 
-    def run_pipeline_with_settings(mock_settings):
-        return page.evaluate("""async (mock) => {
-            window.AuthSession.state = 'authenticated';
-            window.State.serverInfo = { version: '1.0.0' };
-            window.MichiAPI.settings = async () => mock;
-            await window.loadSettings();
-            return {
-                remote_sync: {
-                    value: document.querySelector('#settings-remote-sync') ? document.querySelector('#settings-remote-sync').value : null,
-                    truthState: document.querySelector('#settings-remote-sync') ? document.querySelector('#settings-remote-sync').dataset.truthState : null,
-                    disabled: document.querySelector('#settings-remote-sync') ? document.querySelector('#settings-remote-sync').disabled : null
-                },
-                cover_art: {
-                    value: document.querySelector('#settings-cover-art') ? document.querySelector('#settings-cover-art').value : null,
-                    truthState: document.querySelector('#settings-cover-art') ? document.querySelector('#settings-cover-art').dataset.truthState : null,
-                    disabled: document.querySelector('#settings-cover-art') ? document.querySelector('#settings-cover-art').disabled : null
-                },
-                sidebar_collapsed: {
-                    value: document.querySelector('#settings-sidebar-collapsed') ? document.querySelector('#settings-sidebar-collapsed').value : null,
-                    truthState: document.querySelector('#settings-sidebar-collapsed') ? document.querySelector('#settings-sidebar-collapsed').dataset.truthState : null,
-                    disabled: document.querySelector('#settings-sidebar-collapsed') ? document.querySelector('#settings-sidebar-collapsed').disabled : null
-                },
-                job_max_concurrent: {
-                    value: document.querySelector('#settings-job-max-concurrent') ? document.querySelector('#settings-job-max-concurrent').value : null,
-                    truthState: document.querySelector('#settings-job-max-concurrent') ? document.querySelector('#settings-job-max-concurrent').dataset.truthState : null,
-                    disabled: document.querySelector('#settings-job-max-concurrent') ? document.querySelector('#settings-job-max-concurrent').disabled : null
-                }
-            };
-        }""", mock_settings)
+        current_mock = [{}]
+        page.route(
+            "**/api/v1/settings",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(current_mock[0]),
+            ),
+        )
+        page.route(
+            "**/api/v1/integrations/scrobbling",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"configuration_available": False}),
+            ),
+        )
+        page.route(
+            "**/api/v1/modules",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"modules": []}),
+            ),
+        )
 
-    # Case A, D, E, G: Missing / undefined values + config source -> disabled, unknown, ""
-    resA = run_pipeline_with_settings({
-        "port": 9090,
-        "remote_sync": None,
-        "cover_art_enabled": None,
-        "sidebar_collapsed": None,
-        "job_max_concurrent": None,
-        "effective_sources": {
-            "remote_sync": "config",
-            "cover_art_enabled": "config",
-            "sidebar_collapsed": "config",
-            "job_max_concurrent": "config"
-        }
-    })
+        def run_pipeline_with_settings(mock_settings):
+            current_mock[0] = mock_settings
+            return page.evaluate("""async () => {
+                window.AuthSession.state = 'authenticated';
+                await window.loadSettings();
+                return {
+                    remote_sync: {
+                        value: document.querySelector('#settings-remote-sync') ? document.querySelector('#settings-remote-sync').value : null,
+                        truthState: document.querySelector('#settings-remote-sync') ? document.querySelector('#settings-remote-sync').dataset.truthState : null,
+                        disabled: document.querySelector('#settings-remote-sync') ? document.querySelector('#settings-remote-sync').disabled : null
+                    },
+                    cover_art: {
+                        value: document.querySelector('#settings-cover-art') ? document.querySelector('#settings-cover-art').value : null,
+                        truthState: document.querySelector('#settings-cover-art') ? document.querySelector('#settings-cover-art').dataset.truthState : null,
+                        disabled: document.querySelector('#settings-cover-art') ? document.querySelector('#settings-cover-art').disabled : null
+                    },
+                    sidebar_collapsed: {
+                        value: document.querySelector('#settings-sidebar-collapsed') ? document.querySelector('#settings-sidebar-collapsed').value : null,
+                        truthState: document.querySelector('#settings-sidebar-collapsed') ? document.querySelector('#settings-sidebar-collapsed').dataset.truthState : null,
+                        disabled: document.querySelector('#settings-sidebar-collapsed') ? document.querySelector('#settings-sidebar-collapsed').disabled : null
+                    },
+                    job_max_concurrent: {
+                        value: document.querySelector('#settings-job-max-concurrent') ? document.querySelector('#settings-job-max-concurrent').value : null,
+                        truthState: document.querySelector('#settings-job-max-concurrent') ? document.querySelector('#settings-job-max-concurrent').dataset.truthState : null,
+                        disabled: document.querySelector('#settings-job-max-concurrent') ? document.querySelector('#settings-job-max-concurrent').disabled : null
+                    }
+                };
+            }""")
 
-    # Assert Case A: remote_sync undefined + config -> unknown, disabled
-    assert resA["remote_sync"]["value"] == ""
-    assert resA["remote_sync"]["truthState"] == "unknown"
-    assert resA["remote_sync"]["disabled"] is True
+        # Case A, D, E, G: Missing / undefined values + config source -> disabled, unknown, ""
+        resA = run_pipeline_with_settings({
+            "configured_available": True,
+            "active": {"remote_sync": None, "job_max_concurrent": None},
+            "configured": {"remote_sync": None, "cover_art_enabled": None, "sidebar_collapsed": None, "job_max_concurrent": None},
+            "cover_art_enabled": None,
+            "sidebar_collapsed": None,
+            "effective_sources": {
+                "remote_sync": "config",
+                "cover_art_enabled": "config",
+                "sidebar_collapsed": "config",
+                "job_max_concurrent": "config"
+            }
+        })
 
-    # Assert Case D: cover_art_enabled undefined -> unknown, disabled
-    assert resA["cover_art"]["value"] == ""
-    assert resA["cover_art"]["truthState"] == "unknown"
-    assert resA["cover_art"]["disabled"] is True
+        # Assert Case A: remote_sync undefined + config -> unknown, disabled
+        assert resA["remote_sync"]["value"] == ""
+        assert resA["remote_sync"]["truthState"] == "unknown"
+        assert resA["remote_sync"]["disabled"] is True
 
-    # Assert Case E: sidebar_collapsed undefined -> unknown, disabled
-    assert resA["sidebar_collapsed"]["value"] == ""
-    assert resA["sidebar_collapsed"]["truthState"] == "unknown"
-    assert resA["sidebar_collapsed"]["disabled"] is True
+        # Assert Case D: cover_art_enabled undefined -> unknown, disabled
+        assert resA["cover_art"]["value"] == ""
+        assert resA["cover_art"]["truthState"] == "unknown"
+        assert resA["cover_art"]["disabled"] is True
 
-    # Assert Case G: job_max_concurrent undefined -> unknown, disabled
-    assert resA["job_max_concurrent"]["value"] == ""
-    assert resA["job_max_concurrent"]["truthState"] == "unknown"
-    assert resA["job_max_concurrent"]["disabled"] is True
+        # Assert Case E: sidebar_collapsed undefined -> unknown, disabled
+        assert resA["sidebar_collapsed"]["value"] == ""
+        assert resA["sidebar_collapsed"]["truthState"] == "unknown"
+        assert resA["sidebar_collapsed"]["disabled"] is True
 
-    # Case B: remote_sync true + config source -> known, enabled, "true"
-    resB = run_pipeline_with_settings({
-        "port": 9090,
-        "remote_sync": True,
-        "effective_sources": {"remote_sync": "config"}
-    })
-    assert resB["remote_sync"]["value"] == "true"
-    assert resB["remote_sync"]["truthState"] == "known"
-    assert resB["remote_sync"]["disabled"] is False
+        # Assert Case G: job_max_concurrent undefined -> unknown, disabled
+        assert resA["job_max_concurrent"]["value"] == ""
+        assert resA["job_max_concurrent"]["truthState"] == "unknown"
+        assert resA["job_max_concurrent"]["disabled"] is True
 
-    # Case C: remote_sync false + environment source -> known, disabled, "false"
-    resC = run_pipeline_with_settings({
-        "port": 9090,
-        "remote_sync": False,
-        "effective_sources": {"remote_sync": "environment"}
-    })
-    assert resC["remote_sync"]["value"] == "false"
-    assert resC["remote_sync"]["truthState"] == "known"
-    assert resC["remote_sync"]["disabled"] is True
+        # Case B: remote_sync true + config source -> known, enabled, "true"
+        resB = run_pipeline_with_settings({
+            "configured_available": True,
+            "active": {"remote_sync": True},
+            "configured": {"remote_sync": True},
+            "effective_sources": {"remote_sync": "config"}
+        })
+        assert resB["remote_sync"]["value"] == "true"
+        assert resB["remote_sync"]["truthState"] == "known"
+        assert resB["remote_sync"]["disabled"] is False
 
-    # Case F: job_max_concurrent = 0 -> value 0, known, enabled (0 not corrupted to unknown)
-    resF = run_pipeline_with_settings({
-        "port": 9090,
-        "job_max_concurrent": 0,
-        "effective_sources": {"job_max_concurrent": "config"}
-    })
-    assert resF["job_max_concurrent"]["value"] == "0"
-    assert resF["job_max_concurrent"]["truthState"] == "known"
-    assert resF["job_max_concurrent"]["disabled"] is False
+        # Case C: remote_sync false + environment source -> known, disabled, "false"
+        resC = run_pipeline_with_settings({
+            "configured_available": True,
+            "active": {"remote_sync": False},
+            "configured": {"remote_sync": False},
+            "effective_sources": {"remote_sync": "environment"}
+        })
+        assert resC["remote_sync"]["value"] == "false"
+        assert resC["remote_sync"]["truthState"] == "known"
+        assert resC["remote_sync"]["disabled"] is True
 
-    page.close()
+        # Case F: job_max_concurrent = 1 (minimum valid range [1, 32]) -> value 1, known, enabled
+        resF = run_pipeline_with_settings({
+            "configured_available": True,
+            "active": {"job_max_concurrent": 1},
+            "configured": {"job_max_concurrent": 1},
+            "effective_sources": {"job_max_concurrent": "config"}
+        })
+        assert resF["job_max_concurrent"]["value"] == "1"
+        assert resF["job_max_concurrent"]["truthState"] == "known"
+        assert resF["job_max_concurrent"]["disabled"] is False
+    finally:
+        isolated_ctx.close()
 

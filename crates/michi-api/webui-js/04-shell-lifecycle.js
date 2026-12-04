@@ -1,8 +1,14 @@
 
 // ── Theme / Shell ───────────────────────────────────────────────
+function qhMatchMedia(query) {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(query)
+    : { matches: false, addEventListener() {} };
+}
+
 function resolvedTheme(theme) {
   if (theme === 'system') {
-    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    return qhMatchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   }
   return theme === 'light' ? 'light' : 'dark';
 }
@@ -40,7 +46,7 @@ function qhPlayerMode(section, wide, hasTrack, choice) {
   return expand ? (wide ? 'expanded' : 'detail') : 'compact';
 }
 function qhRenderShell() {
-  const wide = window.matchMedia('(min-width: 1280px)').matches;
+  const wide = qhMatchMedia('(min-width: 1280px)').matches;
   const mode = qhPlayerMode(currentSection, wide, !!State.currentTrack, qhPlayerChoice);
   const active = document.activeElement;
   const oldMode = document.body.dataset.qhPlayer;
@@ -70,8 +76,8 @@ function qhResetShellPlayer() {
   const current=$('#np-current'),duration=$('#np-duration');if(current)current.textContent='0:00';if(duration)duration.textContent='--:--';
   qhRenderShell();
 }
-window.matchMedia('(min-width: 1280px)').addEventListener('change', qhRenderShell);
-window.matchMedia('(min-width: 768px)').addEventListener('change', e => { if(e.matches) toggleNavigation(false); });
+qhMatchMedia('(min-width: 1280px)').addEventListener('change', qhRenderShell);
+qhMatchMedia('(min-width: 768px)').addEventListener('change', e => { if(e.matches) toggleNavigation(false); });
 document.addEventListener('keydown', e => {
   if(e.defaultPrevented || document.querySelector('.modal-overlay:not(.hidden)')) return;
   if(document.body.classList.contains('nav-open')) {
@@ -89,7 +95,7 @@ document.addEventListener('keydown', e => {
 });
 
 function toggleNavigation(force) {
-  var open = !window.matchMedia('(min-width: 768px)').matches && (typeof force === 'boolean' ? force : !document.body.classList.contains('nav-open'));
+  var open = !qhMatchMedia('(min-width: 768px)').matches && (typeof force === 'boolean' ? force : !document.body.classList.contains('nav-open'));
   const wasOpen = document.body.classList.contains('nav-open');
   document.body.classList.toggle('nav-open', open);
   var button = $('#mobile-menu-btn');
@@ -122,7 +128,7 @@ function reevaluateCurrentSectionAccess() {
 
   var policy = SECTION_POLICY[section] || 'protected';
   var existingAuthGate = page.querySelector('.auth-required-gate');
-  const active=document.activeElement, hadFocus=page.contains(active);
+  const active=document.activeElement, hadFocus=typeof page.contains==='function'&&page.contains(active);
   var isAuthRequired = policy === 'protected' && AuthSession.state !== 'authenticated';
 
   if (isAuthRequired) {
@@ -298,7 +304,7 @@ async function bootstrapProtected() {
   });
 }
 
-function teardownProtected() {
+function teardownProtected(options = {}) {
   qhProtectedBootstrap.reset();qhSessionPolls.stopAll();
   qhInvalidateLiveAuth();
   qhInvalidateLinkReads();
@@ -324,7 +330,10 @@ function teardownProtected() {
   qhResetHistoryReads();qhResetSourceReads();qhResetSmartPresentation();qhResetSourceEpisodes();qhResetHistoryPresentation();qhResetSourcePresentation();
   qhResetLibraryPresentation();
   closeModal();
-  for(const id of ['#modal-title','#modal-message','#auth-error-msg','#auth-username','#auth-password']){const el=$(id);if(el){if('value' in el)el.value='';else qhLocaleValue(el,'');}}
+  const authFields = options?.preserveAuthDraft && !$('#auth-overlay')?.classList.contains('hidden')
+    ? ['#modal-title','#modal-message']
+    : ['#modal-title','#modal-message','#auth-error-msg','#auth-username','#auth-password'];
+  for(const id of authFields){const el=$(id);if(el){if('value' in el)el.value='';else qhLocaleValue(el,'');}}
   qhResetHistoryOffset();
   qhResetServices(); qhResetMaintenance(); qhResetUpdate();
   resetLocalPlaylistCreation();
@@ -349,11 +358,13 @@ async function init() {
   showSection('dashboard');
 
   await bootstrapPublic();
-  const authState = await AuthSession.check();
-  if (authState === 'authenticated') {
-    await bootstrapProtected();
-  } else {
-    teardownProtected();
+  if (!qhAuthBusy) {
+    const authState = await AuthSession.check();
+    if (authState === 'authenticated') {
+      await bootstrapProtected();
+    } else if (!qhAuthBusy && AuthSession.state !== 'authenticated') {
+      teardownProtected({ preserveAuthDraft: authState === 'anonymous' });
+    }
   }
 
   if ('serviceWorker' in navigator) {

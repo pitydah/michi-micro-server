@@ -402,7 +402,7 @@ function switchAuthTab(mode) {
 }
 
 async function submitAuth() {
-  if(qhAuthBusy||AuthSession.state!=='anonymous')return;
+  if(qhAuthBusy||(AuthSession.state!=='anonymous'&&AuthSession.state!=='checking'))return;
   var username = $('#auth-username')?.value.trim();
   var password = $('#auth-password')?.value;
   var errEl = $('#auth-error-msg');
@@ -414,8 +414,14 @@ async function submitAuth() {
   }
 
   const operation={};qhAuthBusy=operation;qhAuthControls();
-  const generation=AuthSession.generation,mode=_authMode;
+  let generation=AuthSession.generation;const mode=_authMode;
   try {
+    if(AuthSession.state==='checking'){
+      await AuthSession.check();
+      if(AuthSession.state==='authenticated'){closeAuthModal(true);return;}
+      if(AuthSession.state!=='anonymous')return;
+      generation=AuthSession.generation;
+    }
     if(mode==='register'&&AuthSession.registrationAllowed===false)throw Error('Registration unavailable');
     await (mode==='login'?MichiAPI.login(username,password):MichiAPI.register(username,password));
     if(generation!==AuthSession.generation)return;

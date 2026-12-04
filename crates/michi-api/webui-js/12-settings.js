@@ -511,6 +511,7 @@ function qhRenderSettings() {
       }
       if (state.known && (!draft || qhValidSetting(key,value))) el.value = String(value);
       else if (!draft) el.value = '';
+      el.dataset.truthState = state.known ? 'known' : 'unknown';
       if (key === 'language' && state.known && !draft && localStorage.getItem('michi_lang_manual')) el.value = _currentLang;
       el.disabled = !editable;
     }
