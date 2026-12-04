@@ -579,8 +579,17 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Run Web UI Client Contract & Invariance Suite (Node Harness)
-        run: node scripts/test_web_ui_e2e.mjs
+      - name: Run Web UI Client Contract & Invariance Suite (K19 Node & Contracts)
+        run: |
+          set -euo pipefail
+          node --check crates/michi-api/static/app.js
+          node --test scripts/test_webui_qh_*.mjs tests/e2e/test_r1732_live_refresh_debounce.mjs
+          python3 scripts/build_webui_qh_js.py --check
+          python3 scripts/build_webui_qh_css.py --check
+          python3 scripts/check_webui_action_contracts.py
+          python3 scripts/test_webui_qh_locale_inventory.py
+          python3 scripts/test_webui_qh_finalfix_contract.py
+          python3 scripts/verify_webui_post_integration.py --self-test
       - name: Record release evidence
         if: always()
         run: |
@@ -640,7 +649,7 @@ jobs:
           export MICHI_AUTH_PASSWORD=admin12345
           export MICHI_RATE_LIMIT_RPS=100
           export MICHI_RATE_LIMIT_BURST=300
-          export MICHI_LOGIN_RATE_LIMIT_PER_MINUTE=100
+          export MICHI_LOGIN_RATE_LIMIT_PER_MINUTE=200
 
           ./target/debug/michi-server &
           PID=$!
@@ -706,6 +715,11 @@ jobs:
           MICHI_ADMIN_USERNAME=admin \
           MICHI_ADMIN_PASSWORD=admin12345 \
           pytest tests/e2e/test_webui_browser_e2e.py -v
+
+          MICHI_SERVER_URL=http://127.0.0.1:9090 \
+          MICHI_ADMIN_USERNAME=admin \
+          MICHI_ADMIN_PASSWORD=admin12345 \
+          pytest tests/e2e/test_webui_early_login_and_guards.py -v
 
           MICHI_SERVER_URL=http://127.0.0.1:9090 \
           MICHI_ADMIN_USERNAME=admin \
