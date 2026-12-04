@@ -361,27 +361,33 @@ function teardownProtected(options = {}) {
 let qhInitFlight = null;
 function init() {
   if (qhInitFlight) return qhInitFlight;
-  qhInitFlight = (async () => {
-    setTheme(localStorage.getItem('michi_theme') || 'dark', false);
-    await loadI18n();
-    updateServerUrlDisplay();
-    showSection('dashboard');
+  const flight = (async () => {
+    try {
+      setTheme(localStorage.getItem('michi_theme') || 'dark', false);
+      await loadI18n();
+      updateServerUrlDisplay();
+      showSection('dashboard');
 
-    await bootstrapPublic();
-    if (!qhAuthBusy) {
-      const authState = await AuthSession.check();
-      if (authState === 'authenticated') {
-        await bootstrapProtected();
-      } else if (!qhAuthBusy && AuthSession.state !== 'authenticated') {
-        teardownProtected({ preserveAuthDraft: authState === 'anonymous' });
+      await bootstrapPublic();
+      if (!qhAuthBusy) {
+        const authState = await AuthSession.check();
+        if (authState === 'authenticated') {
+          await bootstrapProtected();
+        } else if (!qhAuthBusy && AuthSession.state !== 'authenticated') {
+          teardownProtected({ preserveAuthDraft: authState === 'anonymous' });
+        }
       }
-    }
 
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(function () {});
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(function () {});
+      }
+    } catch (err) {
+      if (qhInitFlight === flight) qhInitFlight = null;
+      throw err;
     }
   })();
-  return qhInitFlight;
+  qhInitFlight = flight;
+  return flight;
 }
 
 document.addEventListener('DOMContentLoaded', init);
