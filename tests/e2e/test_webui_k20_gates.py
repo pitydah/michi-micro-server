@@ -160,23 +160,14 @@ def test_g20_02_shell_footer_alignment_and_breakpoints(browser, server):
     st.lang = "es"
     ctx, page = _open_page(browser, url, lang="es", theme="dark", viewport={"width": 1440, "height": 900})
     try:
-        # P01: short values never truncated; full server ID expandable via accessible button
+        # P01: short values never truncated; full server ID completely visible & readable
         footer = page.evaluate("""() => ['#sidebar-server-id', '#sidebar-uptime', '#sidebar-db-status'].map(sel => {
             const el = document.querySelector(sel);
             return { sel, text: el.textContent, sw: Math.round(el.scrollWidth), cw: Math.round(el.clientWidth) };
         })""")
         for item in footer:
             assert item["cw"] >= 12 and item["sw"] <= item["cw"] + 1, f"Truncated footer value: {item}"
-
-        toggle = page.locator("#sidebar-server-id-toggle")
-        assert toggle.get_attribute("aria-expanded") == "false"
-        assert page.locator("#sidebar-server-id-full").is_hidden()
-        toggle.click()
-        assert toggle.get_attribute("aria-expanded") == "true"
-        assert page.locator("#sidebar-server-id-full").is_visible()
-        assert page.locator("#sidebar-server-id-full").inner_text() == "02e806d1-7a27-45db-bc6a-36b4870f72b4"
-        toggle.click()
-        assert toggle.get_attribute("aria-expanded") == "false"
+        assert page.locator("#sidebar-server-id").inner_text() == "02e806d1-7a27-45db-bc6a-36b4870f72b4"
 
         # P05: section column alignment within <= 8px across standard sections at 1440px and 1280px
         for width in (1440, 1280):

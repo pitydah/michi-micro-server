@@ -330,7 +330,7 @@ function qhClassifyScan(r) {
 function qhRenderScan() {
   const allowed=AuthSession.state==='authenticated';
   $$('.qh-scan-action').forEach(button=>{button.disabled=qhScanBusy||!allowed;});
-  const scanPathsText=$('#scan-paths')?.textContent?.trim()||'';
+  const scanPathsText=(typeof $==='function'?$('#scan-paths'):$$('#scan-paths')[0])?.textContent?.trim()||'';
   $$('.qh-scan-result').forEach(el=>{
     const result=allowed?qhScanResult:null;
     let text=result?t('qh.scan.'+result.state,{scanned:result.scanned,saved:result.saved}):'';

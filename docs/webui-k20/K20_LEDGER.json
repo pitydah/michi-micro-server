@@ -16,7 +16,7 @@
         "shell_accessibility"
       ],
       "before": "clientWidth=10px truncated:true on sidebar-server-id/uptime/db-status",
-      "after": "clientWidth=65/36/14px truncated:false + aria-expanded full UUID button"
+      "after": "untruncated values + full UUID directly readable with overflow-wrap:anywhere & user-select:all (preserving drawer focus trap)"
     },
     {
       "id": "P02",

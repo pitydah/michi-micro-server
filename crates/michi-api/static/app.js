@@ -1975,15 +1975,13 @@ async function loadStatus(){
 }
 function renderStatus(){
   const s=State.status;if(!s){renderOfflineStatus();return;}
-  const v=qhStatusSummary(s),sid=$('#sidebar-server-id'),sidFull=$('#sidebar-server-id-full'),sidBtn=$('#sidebar-server-id-toggle'),uptime=$('#sidebar-uptime'),db=$('#sidebar-db-status'),paths=$('#scan-paths');
-  if(sidBtn&&!sidBtn.dataset.bound){sidBtn.dataset.bound='true';sidBtn.addEventListener('click',()=>{const box=$('#sidebar-server-id-full');if(!box)return;const open=box.hidden;box.hidden=!open;sidBtn.setAttribute('aria-expanded',String(open));});}
-  if(sid)sid.textContent=typeof s.server_id==='string'&&s.server_id?s.server_id.slice(0,8)+'…':'—';
-  if(sidFull)sidFull.textContent=typeof s.server_id==='string'&&s.server_id?s.server_id:'—';
+  const v=qhStatusSummary(s),sid=$('#sidebar-server-id'),uptime=$('#sidebar-uptime'),db=$('#sidebar-db-status'),paths=$('#scan-paths');
+  if(sid)sid.textContent=typeof s.server_id==='string'&&s.server_id?s.server_id:'—';
   if(uptime)uptime.textContent=v.uptime_seconds===null?'—':Math.floor(v.uptime_seconds/3600)+'h '+Math.floor(v.uptime_seconds%3600/60)+'m';
   if(db)db.textContent=v.database==='connected'?'OK':v.database==='—'?'—':'ERR';
   if(paths)paths.textContent=Array.isArray(s.music_paths)&&s.music_paths.every(x=>typeof x==='string')?(s.music_paths.length?s.music_paths.join(' · '):t('qh.scan.no_paths')):'—';
 }
-function renderOfflineStatus(){for(const id of ['#sidebar-server-id','#sidebar-server-id-full','#sidebar-uptime','#sidebar-db-status','#scan-paths']){const el=$(id);if(el)el.textContent='—';}}
+function renderOfflineStatus(){for(const id of ['#sidebar-server-id','#sidebar-uptime','#sidebar-db-status','#scan-paths']){const el=$(id);if(el)el.textContent='—';}}
 function qhStatusCopy(s){const v=qhStatusSummary(s);return JSON.stringify({status:v.status,database:v.database,uptime_seconds:v.uptime_seconds});}
 function qhRelabelPublicStatus(){
   ConnectionStatus.render();renderStatus();renderStatusPage();renderServerInfo();updatePlaybackControlsUI();updatePlayButtons();
@@ -2461,7 +2459,7 @@ function qhClassifyScan(r) {
 function qhRenderScan() {
   const allowed=AuthSession.state==='authenticated';
   $$('.qh-scan-action').forEach(button=>{button.disabled=qhScanBusy||!allowed;});
-  const scanPathsText=$('#scan-paths')?.textContent?.trim()||'';
+  const scanPathsText=(typeof $==='function'?$('#scan-paths'):$$('#scan-paths')[0])?.textContent?.trim()||'';
   $$('.qh-scan-result').forEach(el=>{
     const result=allowed?qhScanResult:null;
     let text=result?t('qh.scan.'+result.state,{scanned:result.scanned,saved:result.saved}):'';
