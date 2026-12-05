@@ -69,7 +69,7 @@ body[data-qh-section="scan"] [data-qh-top-action="scan"], body[data-qh-section="
 .main-area { position:fixed; inset:var(--topbar-h) var(--right-w) var(--qh-bottom) var(--sidebar-w); margin:0; min-height:0; min-width:0; padding:var(--qh-space-5,24px); overflow:auto; overscroll-behavior:contain; scroll-padding:var(--qh-space-4,16px); }
 .section-page { min-width:0; max-width:1120px; margin-inline:auto; }
 body[data-qh-section="settings"] .section-page { max-width:1200px; }
-body:is([data-qh-section="scan"],[data-qh-section="status"],[data-qh-section="michilink"],[data-qh-section="chains"]) .section-page { max-width:920px; }
+.card-value, .status-item .value { font-variant-numeric:tabular-nums; }
 .hero:not(.hero-dashboard) { padding:0; border:0; box-shadow:none; background:transparent; }
 .hero:not(.hero-dashboard) h2 { font-size:var(--qh-type-hero,1.875rem); line-height:1.2; font-weight:600; }
 .section-header h3 { font-size:var(--qh-type-section,1.375rem); font-weight:600; line-height:1.3; }
