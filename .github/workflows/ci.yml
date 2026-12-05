@@ -579,8 +579,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Run Web UI Client Contract & Invariance Suite (Node Harness)
-        run: node scripts/test_web_ui_e2e.mjs
+      - name: Run Web UI Client Contract & Invariance Suite (K19 Node & Contracts)
+        run: |
+          set -euo pipefail
+          node --check crates/michi-api/static/app.js
+          node --test scripts/test_webui_qh_*.mjs tests/e2e/test_r1732_live_refresh_debounce.mjs tests/e2e/test_webui_historical_parity.mjs tests/e2e/test_webui_init_recovery.mjs
+          python3 scripts/build_webui_qh_js.py --check
+          python3 scripts/build_webui_qh_css.py --check
+          python3 scripts/check_webui_action_contracts.py
+          python3 scripts/test_webui_qh_locale_inventory.py
+          python3 scripts/test_webui_qh_finalfix_contract.py
+          python3 scripts/verify_webui_post_integration.py --self-test
+          python3 -O scripts/verify_webui_post_integration.py --self-test
       - name: Record release evidence
         if: always()
         run: |
@@ -710,7 +720,15 @@ jobs:
           MICHI_SERVER_URL=http://127.0.0.1:9090 \
           MICHI_ADMIN_USERNAME=admin \
           MICHI_ADMIN_PASSWORD=admin12345 \
+          pytest tests/e2e/test_webui_early_login_and_guards.py -v
+
+          MICHI_SERVER_URL=http://127.0.0.1:9090 \
+          MICHI_ADMIN_USERNAME=admin \
+          MICHI_ADMIN_PASSWORD=admin12345 \
           pytest tests/e2e/test_webui_functional_conformance.py -v
+
+          MICHI_SERVER_BIN=./target/debug/michi-server \
+          pytest tests/e2e/test_webui_login_rate_limit.py -v
       - name: Record release evidence
         if: always()
         run: |
@@ -762,6 +780,60 @@ jobs:
         with:
           name: release-evidence-web-ui-action-manifest
           path: target/release-evidence/web-ui-action-manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
+  ci-web-ui-k19-48-gates:
+    runs-on: ubuntu-latest
+    needs: ci-rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Playwright Chromium
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+      - name: Run full K19 48-gate suite & certify post-integration provenance
+        run: |
+          set -euo pipefail
+          CHROMIUM_BIN="$(python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          LOGS_DIR="${RUNNER_TEMP}/webui-k19-48-gates"
+          rm -rf "${LOGS_DIR}"
+          python3 scripts/run_webui_qh_checks.py \
+            --chromium "${CHROMIUM_BIN}" \
+            --jobs 4 \
+            --timeout 360 \
+            --logs "${LOGS_DIR}"
+          python3 -O scripts/verify_webui_post_integration.py \
+            --repo "${GITHUB_WORKSPACE}" \
+            --summary "${LOGS_DIR}/summary.json" \
+            --write-binding "${LOGS_DIR}/execution_binding.json"
+          python3 -O scripts/verify_webui_post_integration.py \
+            --repo "${GITHUB_WORKSPACE}" \
+            --summary "${LOGS_DIR}/summary.json" \
+            --binding "${LOGS_DIR}/execution_binding.json" \
+            --expected-head "$(git rev-parse HEAD)" \
+            --expected-tree "$(git rev-parse HEAD^{tree})" \
+            | tee "${LOGS_DIR}/certification.json"
+      - name: Upload K19 48-gate certification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-k19-48-gates-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/webui-k19-48-gates/summary.json
+            ${{ runner.temp }}/webui-k19-48-gates/execution_binding.json
+            ${{ runner.temp }}/webui-k19-48-gates/certification.json
           if-no-files-found: error
           retention-days: 30
 
@@ -1224,6 +1296,7 @@ jobs:
       - ci-web-ui-functional-integrity
       - ci-web-ui-browser-e2e
       - ci-web-ui-action-manifest
+      - ci-web-ui-k19-48-gates
       - ci-three-way-ecosystem
       - ci-docker-amd64
       - ci-arm64-qemu

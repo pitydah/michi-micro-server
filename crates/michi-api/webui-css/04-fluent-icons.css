@@ -1,0 +1,82 @@
+
+/* WUI-K05 Fluent icon system. All resources are self-hosted. */
+.ui-icon {
+  display: inline-block; flex: 0 0 auto; width: 1.08em; height: 1.08em;
+  vertical-align: -.15em; background-color: currentColor;
+  -webkit-mask-position: center; mask-position: center;
+  -webkit-mask-size: contain; mask-size: contain;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+}
+.star-rating.is-starred { color: var(--primary); }
+.empty-state .icon .ui-icon { width: 1em; height: 1em; }
+.settings-rail-item .rail-icon.fluent-icon {
+  display: inline-block; width: 20px; height: 20px; flex: 0 0 20px;
+  background-color: currentColor; -webkit-mask-position: center; mask-position: center;
+  -webkit-mask-size: contain; mask-size: contain;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+}
+.settings-rail-item.active .rail-icon { color: var(--primary); }
+.fluent-empty { -webkit-mask-image: url('/static/assets/icons/fluent/empty.svg'); mask-image: url('/static/assets/icons/fluent/empty.svg'); }
+.fluent-warning { -webkit-mask-image: url('/static/assets/icons/fluent/warning.svg'); mask-image: url('/static/assets/icons/fluent/warning.svg'); }
+.fluent-lock { -webkit-mask-image: url('/static/assets/icons/fluent/lock.svg'); mask-image: url('/static/assets/icons/fluent/lock.svg'); }
+.fluent-star { -webkit-mask-image: url('/static/assets/icons/fluent/star.svg'); mask-image: url('/static/assets/icons/fluent/star.svg'); }
+.fluent-history { -webkit-mask-image: url('/static/assets/icons/fluent/history.svg'); mask-image: url('/static/assets/icons/fluent/history.svg'); }
+.fluent-phone { -webkit-mask-image: url('/static/assets/icons/fluent/phone.svg'); mask-image: url('/static/assets/icons/fluent/phone.svg'); }
+.fluent-desktop { -webkit-mask-image: url('/static/assets/icons/fluent/desktop.svg'); mask-image: url('/static/assets/icons/fluent/desktop.svg'); }
+.fluent-server { -webkit-mask-image: url('/static/assets/icons/fluent/server.svg'); mask-image: url('/static/assets/icons/fluent/server.svg'); }
+.fluent-play { -webkit-mask-image: url('/static/assets/icons/fluent/play.svg'); mask-image: url('/static/assets/icons/fluent/play.svg'); }
+.fluent-stop { -webkit-mask-image: url('/static/assets/icons/fluent/stop.svg'); mask-image: url('/static/assets/icons/fluent/stop.svg'); }
+.fluent-shuffle { -webkit-mask-image: url('/static/assets/icons/fluent/shuffle.svg'); mask-image: url('/static/assets/icons/fluent/shuffle.svg'); }
+.fluent-repeat { -webkit-mask-image: url('/static/assets/icons/fluent/repeat.svg'); mask-image: url('/static/assets/icons/fluent/repeat.svg'); }
+.fluent-list { -webkit-mask-image: url('/static/assets/icons/fluent/list.svg'); mask-image: url('/static/assets/icons/fluent/list.svg'); }
+.fluent-mic { -webkit-mask-image: url('/static/assets/icons/fluent/mic.svg'); mask-image: url('/static/assets/icons/fluent/mic.svg'); }
+.fluent-question { -webkit-mask-image: url('/static/assets/icons/fluent/question.svg'); mask-image: url('/static/assets/icons/fluent/question.svg'); }
+.fluent-moon { -webkit-mask-image: url('/static/assets/icons/fluent/moon.svg'); mask-image: url('/static/assets/icons/fluent/moon.svg'); }
+.fluent-community { -webkit-mask-image: url('/static/assets/icons/fluent/community.svg'); mask-image: url('/static/assets/icons/fluent/community.svg'); }
+.fluent-check { -webkit-mask-image: url('/static/assets/icons/fluent/check.svg'); mask-image: url('/static/assets/icons/fluent/check.svg'); }
+.fluent-open { -webkit-mask-image: url('/static/assets/icons/fluent/open.svg'); mask-image: url('/static/assets/icons/fluent/open.svg'); }
+.fluent-cast { -webkit-mask-image: url('/static/assets/icons/fluent/cast.svg'); mask-image: url('/static/assets/icons/fluent/cast.svg'); }
+
+.star-rating { color: var(--text-3); }
+
+/* WUI-K06 — Single-system Fluent Regular; Filled used only for selected ratings. */
+.fluent-add { -webkit-mask-image: url('/static/assets/icons/fluent/add.svg'); mask-image: url('/static/assets/icons/fluent/add.svg'); }
+.fluent-album { -webkit-mask-image: url('/static/assets/icons/fluent/album.svg'); mask-image: url('/static/assets/icons/fluent/album.svg'); }
+.fluent-arrow-down { -webkit-mask-image: url('/static/assets/icons/fluent/arrow-down.svg'); mask-image: url('/static/assets/icons/fluent/arrow-down.svg'); }
+.fluent-back { -webkit-mask-image: url('/static/assets/icons/fluent/back.svg'); mask-image: url('/static/assets/icons/fluent/back.svg'); }
+.fluent-clock { -webkit-mask-image: url('/static/assets/icons/fluent/clock.svg'); mask-image: url('/static/assets/icons/fluent/clock.svg'); }
+.fluent-delete { -webkit-mask-image: url('/static/assets/icons/fluent/delete.svg'); mask-image: url('/static/assets/icons/fluent/delete.svg'); }
+.fluent-dismiss { -webkit-mask-image: url('/static/assets/icons/fluent/dismiss.svg'); mask-image: url('/static/assets/icons/fluent/dismiss.svg'); }
+.fluent-error { -webkit-mask-image: url('/static/assets/icons/fluent/error.svg'); mask-image: url('/static/assets/icons/fluent/error.svg'); }
+.fluent-flow { -webkit-mask-image: url('/static/assets/icons/fluent/flow.svg'); mask-image: url('/static/assets/icons/fluent/flow.svg'); }
+.fluent-folder { -webkit-mask-image: url('/static/assets/icons/fluent/folder.svg'); mask-image: url('/static/assets/icons/fluent/folder.svg'); }
+.fluent-info { -webkit-mask-image: url('/static/assets/icons/fluent/info.svg'); mask-image: url('/static/assets/icons/fluent/info.svg'); }
+.fluent-link { -webkit-mask-image: url('/static/assets/icons/fluent/link.svg'); mask-image: url('/static/assets/icons/fluent/link.svg'); }
+.fluent-menu { -webkit-mask-image: url('/static/assets/icons/fluent/menu.svg'); mask-image: url('/static/assets/icons/fluent/menu.svg'); }
+.fluent-pause { -webkit-mask-image: url('/static/assets/icons/fluent/pause.svg'); mask-image: url('/static/assets/icons/fluent/pause.svg'); }
+.fluent-person { -webkit-mask-image: url('/static/assets/icons/fluent/person.svg'); mask-image: url('/static/assets/icons/fluent/person.svg'); }
+.fluent-pulse { -webkit-mask-image: url('/static/assets/icons/fluent/pulse.svg'); mask-image: url('/static/assets/icons/fluent/pulse.svg'); }
+.fluent-refresh { -webkit-mask-image: url('/static/assets/icons/fluent/refresh.svg'); mask-image: url('/static/assets/icons/fluent/refresh.svg'); }
+.fluent-scan { -webkit-mask-image: url('/static/assets/icons/fluent/scan.svg'); mask-image: url('/static/assets/icons/fluent/scan.svg'); }
+.fluent-search { -webkit-mask-image: url('/static/assets/icons/fluent/search.svg'); mask-image: url('/static/assets/icons/fluent/search.svg'); }
+.fluent-star-filled { -webkit-mask-image: url('/static/assets/icons/fluent/star-filled.svg'); mask-image: url('/static/assets/icons/fluent/star-filled.svg'); }
+.fluent-sun { -webkit-mask-image: url('/static/assets/icons/fluent/sun.svg'); mask-image: url('/static/assets/icons/fluent/sun.svg'); }
+
+.nav-item > .ui-icon { width: 18px; height: 18px; flex: 0 0 18px; }
+.search-wrap > .ui-icon { position:absolute; z-index:1; top:50%; left:13px; width:17px; height:17px; transform:translateY(-50%); color:var(--text-dim); pointer-events:none; }
+.icon-btn > .ui-icon, .mobile-menu-btn > .ui-icon { width:18px; height:18px; }
+.btn-circle > .ui-icon { width:19px; height:19px; }
+.np-cover-placeholder > .ui-icon { width:54px; height:54px; }
+.topbar-actions .btn .ui-icon { width:16px; height:16px; margin-right:4px; }
+.np-controls .ui-icon, .np-mini-controls .ui-icon { vertical-align:middle; }
+.status-item .icon > .ui-icon, .card-icon > .ui-icon { width:1.35em; height:1.35em; }
+.device-empty-icon.ui-icon { width:48px; height:48px; }
+.device-icon.ui-icon { width:20px; height:20px; }
+.qr-success-icon { width:1.5rem; height:1.5rem; color:var(--online); }
+.star-btn > .ui-icon { width:18px; height:18px; vertical-align:middle; }
+.btn > .ui-icon { vertical-align:-.18em; }
+.link-remove > .ui-icon { width:16px; height:16px; }
+/* Theme icons are controlled by the original theme switch logic; masks replace drawings. */
+.theme-icon-sun { display:none; }
+[data-theme="light"] .theme-icon-sun { display:inline-block; }
+[data-theme="light"] .theme-icon-moon { display:none; }

@@ -44,6 +44,7 @@ mod static_files;
 mod status;
 mod stream;
 mod sync_api;
+mod sync_peer_transport;
 pub mod sync_ws;
 mod transcode;
 mod ws;
@@ -2525,6 +2526,181 @@ pub fn build_outbound_ws_tls_connector(
     Ok(tokio_tungstenite::Connector::Rustls(Arc::new(client_cfg)))
 }
 
+/// Translate a server origin into the existing synchronization endpoint.
+/// Bare legacy host[:port] is retained; TLS origins are never downgraded.
+fn sync_peer_endpoint(peer: &str) -> Option<String> {
+    if peer.is_empty()
+        || peer
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '?' | '#' | '@'))
+    {
+        return None;
+    }
+    let raw = if peer.contains("://") {
+        peer.to_owned()
+    } else {
+        format!("http://{peer}")
+    };
+    let (_, authority_and_path) = raw.split_once("://")?;
+    if authority_and_path.is_empty() || authority_and_path.starts_with('/') {
+        return None;
+    }
+    let raw_path = authority_and_path
+        .find('/')
+        .map(|i| &authority_and_path[i..])
+        .unwrap_or("");
+    if !matches!(raw_path, "" | "/" | "/api/sync") {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(&raw).ok()?;
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port() == Some(0)
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "/" | "/api/sync")
+    {
+        return None;
+    }
+    let scheme = match url.scheme() {
+        "http" | "ws" => "ws",
+        "https" | "wss" => "wss",
+        _ => return None,
+    };
+    url.set_scheme(scheme).ok()?;
+    url.set_path("/api/sync");
+    Some(url.to_string())
+}
+
+#[cfg(test)]
+mod qh_sync_peer_endpoint_tests {
+    use super::sync_peer_endpoint;
+    #[test]
+    fn maps_origins_without_tls_downgrade() {
+        for (input, expected) in [
+            (
+                "http://server.local:9090",
+                "ws://server.local:9090/api/sync",
+            ),
+            ("https://server.local", "wss://server.local/api/sync"),
+            ("server.local:9090", "ws://server.local:9090/api/sync"),
+            ("http://[::1]:9090/", "ws://[::1]:9090/api/sync"),
+            (
+                "https://server.local/api/sync",
+                "wss://server.local/api/sync",
+            ),
+        ] {
+            assert_eq!(sync_peer_endpoint(input).as_deref(), Some(expected));
+        }
+    }
+    #[test]
+    fn rejects_credentials_and_ambiguous_urls() {
+        for input in [
+            "",
+            "https://user:secret@host",
+            "ftp://host",
+            "http://host/path",
+            "http://host?x=1",
+            "http://host/#secret",
+            "http://host\\path",
+            "http://host:99999",
+            "http://host/a b",
+            "http://host:0",
+            "http://host/a/..",
+            "http:///api/sync",
+            "https://@host",
+        ] {
+            assert!(sync_peer_endpoint(input).is_none(), "invalid peer accepted");
+        }
+    }
+}
+
+// Both directions belong to the worker future: finishing either direction or cancelling
+// drops both, including an in-flight send/receive, without spawning descendant tasks.
+async fn wait_sync_peer_io<S, R>(
+    send: S,
+    receive: R,
+    shutdown: &CancellationToken,
+    cancel: &CancellationToken,
+) where
+    S: std::future::Future<Output = ()>,
+    R: std::future::Future<Output = ()>,
+{
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {},
+        _ = cancel.cancelled() => {},
+        _ = send => {},
+        _ = receive => {},
+    }
+}
+
+#[cfg(test)]
+mod qh_sync_peer_lifecycle_tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    struct DropProbe(Arc<AtomicUsize>);
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    async fn direction(probe: DropProbe, finish: bool) {
+        let _probe = probe;
+        if !finish {
+            std::future::pending::<()>().await;
+        }
+    }
+    #[tokio::test]
+    async fn both_directions_dropped_on_completion_or_cancellation() {
+        for mode in 0..4 {
+            let shutdown = CancellationToken::new();
+            let cancel = CancellationToken::new();
+            let count = Arc::new(AtomicUsize::new(0));
+            if mode == 2 {
+                cancel.cancel();
+            }
+            if mode == 3 {
+                shutdown.cancel();
+            }
+            let send = direction(DropProbe(count.clone()), mode == 0);
+            let receive = direction(DropProbe(count.clone()), mode == 1);
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                wait_sync_peer_io(send, receive, &shutdown, &cancel),
+            )
+            .await
+            .expect("peer I/O must stop");
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+        }
+    }
+    #[tokio::test]
+    async fn supervisor_abort_drops_both_directions() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let mut workers = tokio::task::JoinSet::new();
+        let send = direction(DropProbe(count.clone()), false);
+        let receive = direction(DropProbe(count.clone()), false);
+        workers.spawn(async move {
+            wait_sync_peer_io(
+                send,
+                receive,
+                &CancellationToken::new(),
+                &CancellationToken::new(),
+            )
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(2), workers.shutdown())
+            .await
+            .expect("supervisor must drain");
+        assert!(workers.is_empty());
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+}
+
 pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
     let peers = state.config.sync_peers.clone();
     let sync_name = state.config.sync_name.clone();
@@ -2536,123 +2712,122 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
     let worker_state = state.clone();
 
     state.track_task(tokio::spawn(async move {
-        tokio::select! {
-            _ = sync_cancel.cancelled() => {
-                info!("sync module cancelled, sync peers stopped");
-            }
-            _ = shutdown.cancelled() => {
-                info!("shutdown received, sync peers stopped");
-            }
-            _ = async {
-                if dm.read().await.contains("sync") {
-                    info!("sync module disabled, sync peers not started");
-                    return;
-                }
-                for peer in &peers {
-                    let peer = peer.clone();
-                    let sync_name = sync_name.clone();
-                    let sync_tx = sync_tx.clone();
-                    let peer_state = worker_state.clone();
-                    let peer_shutdown = shutdown.clone();
-                    let peer_cancel = sync_cancel.clone();
-                    let peer_dm = dm.clone();
+        let disabled = tokio::select! {
+            _ = sync_cancel.cancelled() => return,
+            _ = shutdown.cancelled() => return,
+            disabled = async { dm.read().await.contains("sync") } => disabled,
+        };
+        if disabled {
+            info!("sync module disabled, sync peers not started");
+            return;
+        }
+        // One supervisor owns all workers. Cancellation cannot leave detached peer tasks.
+        let mut workers = tokio::task::JoinSet::new();
+        let mut endpoints = std::collections::HashSet::new();
+        for peer in &peers {
+            let Some(url) = sync_peer_endpoint(peer) else {
+                warn!("Invalid sync peer address; worker not started");
+                continue;
+            };
+            if !endpoints.insert(url.clone()) { continue; }
+            if shutdown.is_cancelled() || sync_cancel.is_cancelled() { break; }
+            let peer = peer.clone();
+            let sync_name = sync_name.clone();
+            let sync_tx = sync_tx.clone();
+            let peer_state = worker_state.clone();
+            let peer_shutdown = shutdown.clone();
+            let peer_cancel = sync_cancel.clone();
+            let peer_dm = dm.clone();
 
-                    tokio::spawn(async move {
-                        let url = if peer.starts_with("wss://") || peer.starts_with("ws://") {
-                            format!("{}/api/sync", peer.trim_end_matches('/'))
-                        } else if let Some(rest) = peer.strip_prefix("https://") {
-                            format!("wss://{}/api/sync", rest.trim_end_matches('/'))
-                        } else if let Some(rest) = peer.strip_prefix("http://") {
-                            format!("ws://{}/api/sync", rest.trim_end_matches('/'))
-                        } else {
-                            format!("ws://{peer}/api/sync")
-                        };
-                        let mut attempt = 0u64;
+            workers.spawn(async move {
+                // Never attach local administrator credentials or downgrade a TLS peer.
+                let transport = match sync_peer_transport::PeerTransport::from_environment(&url) {
+                    Ok(transport) => transport,
+                    Err(reason) => { warn!("Sync peer transport unavailable: {reason}"); return; }
+                };
+                let mut attempt = 0u64;
 
-                        loop {
-                            tokio::select! {
-                                _ = peer_shutdown.cancelled() => break,
-                                _ = peer_cancel.cancelled() => {
-                                    info!("sync peer worker for {peer} cancelled");
-                                    break;
-                                }
-                                _ = async {
-                                    if peer_dm.read().await.contains("sync") {
-                                        return;
-                                    }
-                                    info!("connecting to sync peer: {} (attempt {})", url, attempt + 1);
-                                    let ws_connect_res = if url.starts_with("wss://") {
-                                        match build_outbound_ws_tls_connector(None) {
-                                            Ok(connector) => {
-                                                tokio_tungstenite::connect_async_tls_with_config(
-                                                    &url,
-                                                    None,
-                                                    false,
-                                                    Some(connector),
-                                                )
-                                                .await
-                                            }
-                                            Err(e) => {
-                                                tracing::error!("outbound sync TLS config failed for {url}: {e}");
-                                                Err(tokio_tungstenite::tungstenite::Error::Io(
-                                                    std::io::Error::new(std::io::ErrorKind::InvalidInput, e),
-                                                ))
-                                            }
-                                        }
-                                    } else {
-                                        tokio_tungstenite::connect_async(&url).await
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = peer_shutdown.cancelled() => break,
+                        _ = peer_cancel.cancelled() => {
+                            info!("sync peer worker for {peer} cancelled");
+                            break;
+                        }
+                        stop = async {
+                            if peer_dm.read().await.contains("sync") {
+                                return true;
+                            }
+                            info!("connecting to sync peer: {} (attempt {})", url, attempt + 1);
+                            let request = match transport.request(&url) {
+                                Ok(request) => request,
+                                Err(reason) => { warn!("Sync peer request rejected: {reason}"); return true; }
+                            };
+                            let connection = tokio::time::timeout(
+                                Duration::from_secs(15),
+                                tokio_tungstenite::connect_async_tls_with_config(request, None, false, transport.connector()),
+                            ).await;
+                            match connection {
+                                Ok(Ok((ws_stream, _))) => {
+                                    info!("connected to sync peer: {}", peer);
+                                    let (mut sender, mut receiver) = ws_stream.split();
+                                    let mut local_sync_rx = sync_tx.subscribe();
+
+                                    let identify = michi_sync::SyncMessage::Identify {
+                                        name: sync_name.clone(),
+                                        version: env!("CARGO_PKG_VERSION").into(),
+                                        device_type: michi_sync::DeviceType::Server,
                                     };
-                                    match ws_connect_res {
-                                        Ok((ws_stream, _)) => {
-                                            info!("connected to sync peer: {}", peer);
-                                            attempt = 0;
-                                            let (mut sender, mut receiver) = ws_stream.split();
-                                            let mut local_sync_rx = sync_tx.subscribe();
-
-                                            let identify = michi_sync::SyncMessage::Identify {
-                                                name: sync_name.clone(),
-                                                version: env!("CARGO_PKG_VERSION").into(),
-                                                device_type: michi_sync::DeviceType::Server,
-                                            };
-                                            if let Ok(json) = identify.serialize() {
-                                                let _ = sender.send(Message::Text(json)).await;
-                                            }
-
-                                            let send_cancel = peer_cancel.clone();
-                                            let send_shutdown = peer_shutdown.clone();
-                                            let mut send_task = tokio::spawn(async move {
-                                                loop {
-                                                    tokio::select! {
-                                                        _ = send_shutdown.cancelled() => break,
-                                                        _ = send_cancel.cancelled() => break,
-                                                        msg = local_sync_rx.recv() => {
-                                                            match msg {
-                                                                Ok(msg) => {
-                                                                    if let Ok(json) = msg.serialize() {
-                                                                        if sender.send(Message::Text(json)).await.is_err() {
-                                                                            break;
-                                                                        }
+                                    let identified = match identify.serialize() {
+                                        Ok(json) => matches!(tokio::time::timeout(Duration::from_secs(5), sender.send(Message::Text(json))).await, Ok(Ok(()))),
+                                        Err(_) => false,
+                                    };
+                                    if identified {
+                                        attempt = 0;
+                                        let send = async move {
+                                            loop {
+                                                tokio::select! {
+                                                    msg = local_sync_rx.recv() => {
+                                                        match msg {
+                                                            Ok(msg) => {
+                                                                if let Ok(json) = msg.serialize() {
+                                                                    if sender.send(Message::Text(json)).await.is_err() {
+                                                                        break;
                                                                     }
                                                                 }
-                                                                Err(_) => break,
                                                             }
+                                                            Err(_) => break,
                                                         }
                                                     }
                                                 }
-                                            });
+                                            }
+                                        };
 
-                                            let recv_state = peer_state.clone();
-                                            let recv_cancel = peer_cancel.clone();
-                                            let recv_shutdown = peer_shutdown.clone();
-                                            let mut recv_task = tokio::spawn(async move {
-                                                loop {
-                                                    tokio::select! {
-                                                        _ = recv_shutdown.cancelled() => break,
-                                                        _ = recv_cancel.cancelled() => break,
-                                                        msg = receiver.next() => {
-                                                            match msg {
-                                                                Some(Ok(Message::Text(text))) => {
-                                                                    if let Ok(michi_sync::SyncMessage::State {
+                                        let recv_state = peer_state.clone();
+                                        let receive = async move {
+                                            loop {
+                                                tokio::select! {
+                                                    msg = receiver.next() => {
+                                                        match msg {
+                                                            Some(Ok(Message::Text(text))) => {
+                                                                if let Ok(michi_sync::SyncMessage::State {
+                                                                    track_id,
+                                                                    position_ms,
+                                                                    playing,
+                                                                    volume,
+                                                                    updated_at,
+                                                                    origin_device_id,
+                                                                    event_id,
+                                                                    sequence,
+                                                                    epoch,
+                                                                    boot_id,
+                                                                    lamport,
+                                                                    ..
+                                                                }) = michi_sync::SyncMessage::deserialize(&text)
+                                                                {
+                                                                    crate::sync_ws::apply_remote_playback_state(
+                                                                        &recv_state,
                                                                         track_id,
                                                                         position_ms,
                                                                         playing,
@@ -2664,74 +2839,62 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
                                                                         epoch,
                                                                         boot_id,
                                                                         lamport,
-                                                                        ..
-                                                                    }) = michi_sync::SyncMessage::deserialize(&text)
-                                                                    {
-                                                                        crate::sync_ws::apply_remote_playback_state(
-                                                                            &recv_state,
-                                                                            track_id,
-                                                                            position_ms,
-                                                                            playing,
-                                                                            volume,
-                                                                            updated_at,
-                                                                            origin_device_id,
-                                                                            event_id,
-                                                                            sequence,
-                                                                            epoch,
-                                                                            boot_id,
-                                                                            lamport,
-                                                                        )
-                                                                        .await;
-                                                                    }
+                                                                    )
+                                                                    .await;
                                                                 }
-                                                                Some(Ok(Message::Close(_))) | None => break,
-                                                                _ => {}
                                                             }
+                                                            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                                                            _ => {}
                                                         }
                                                     }
                                                 }
-                                            });
-
-                                            tokio::select! {
-                                                _ = peer_shutdown.cancelled() => {},
-                                                _ = peer_cancel.cancelled() => {},
-                                                _ = (&mut send_task) => {},
-                                                _ = (&mut recv_task) => {},
                                             }
-                                            send_task.abort();
-                                            recv_task.abort();
-                                            let _ = send_task.await;
-                                            let _ = recv_task.await;
-                                        }
-                                        Err(e) => {
-                                            warn!(
-                                                "failed to connect to sync peer {} (attempt {}): {}",
-                                                peer,
-                                                attempt + 1,
-                                                e
-                                            );
-                                        }
+                                        };
+                                        wait_sync_peer_io(send, receive, &peer_shutdown, &peer_cancel).await;
+                                    } else {
+                                        warn!("Sync peer identification could not be sent");
                                     }
-
-                                    attempt += 1;
-                                    let delay = michi_config::Config::compute_reconnect_backoff(attempt, reconnect_max);
-                                    info!("sync peer {}: reconnecting in {}s", peer, delay.as_secs());
-                                    tokio::select! {
-                                        _ = peer_shutdown.cancelled() => {},
-                                        _ = peer_cancel.cancelled() => {},
-                                        _ = tokio::time::sleep(delay) => {},
+                                }
+                                Ok(Err(e)) => {
+                                    // Do not log a handshake response, headers or credentials.
+                                    if let tokio_tungstenite::tungstenite::Error::Http(response) = &e {
+                                        warn!(status = response.status().as_u16(), "Sync peer handshake rejected");
+                                    } else {
+                                        warn!("Sync peer connection failed (transport or TLS verification)");
                                     }
-                                } => {}
+                                }
+                                Err(_) => warn!("Sync peer connection timed out"),
                             }
-                        }
-                        info!("sync peer {} stopped", peer);
-                    });
+
+                            attempt += 1;
+                            let delay = michi_config::Config::compute_reconnect_backoff(attempt, reconnect_max);
+                            info!("sync peer {}: reconnecting in {}s", peer, delay.as_secs());
+                            tokio::select! {
+                                _ = peer_shutdown.cancelled() => {},
+                                _ = peer_cancel.cancelled() => {},
+                                _ = tokio::time::sleep(delay) => {},
+                            }
+                            false
+                        } => { if stop { break; } }
+                    }
                 }
-                futures_util::future::pending::<()>().await;
-            } => {}
+                info!("sync peer {} stopped", peer);
+            });
         }
+        while !workers.is_empty() {
+            tokio::select! {
+                _ = sync_cancel.cancelled() => break,
+                _ = shutdown.cancelled() => break,
+                result = workers.join_next() => {
+                    if matches!(result, Some(Err(_))) { warn!("sync peer worker terminated unexpectedly"); }
+                }
+            }
+        }
+        workers.shutdown().await;
+        info!("sync peer supervisor stopped");
     }));
 }
+
 fn v1_link_routes() -> Router<AppState> {
     let api_v1 = Router::new()
         .route(
@@ -3598,6 +3761,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/static/styles.css", get(static_files::styles_css))
         .route("/static/hero-cat.css", get(static_files::hero_cat_css))
         .route("/static/app.js", get(static_files::app_js))
+        .route(
+            "/static/assets/icons/fluent/:name",
+            get(static_files::fluent_icon_svg),
+        )
         .route("/static/assets/michi-logo.svg", get(static_files::logo_svg))
         .route(
             "/static/assets/michi-micro-server.svg",

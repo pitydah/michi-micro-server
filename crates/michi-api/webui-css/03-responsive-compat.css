@@ -1,0 +1,125 @@
+
+/* ── Responsive Mobile Enhancements ── */
+@media (max-width: 640px) {
+  .device-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+  }
+  .device-card__actions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+}
+
+/* ================================================================
+   WUI-02 / Micro Atelier v0.2 — incremental refinement
+   Scope: existing music-first Dashboard, Now Playing, Michi Link,
+          Playback Chains and Settings. Never a Big Server Signal Path.
+   No remote assets, no SPA, no new JS runtime dependencies.
+   ================================================================ */
+:root {
+  /* Compatibility aliases used by device badges and cards; active colors come from module 06. */
+  --radius-md: var(--radius-content);
+  --success: var(--online);
+  --warning: #E9B66A;
+}
+/* The active location reads clearly without enlarging the navigation. */
+.nav-item.active::after { background: var(--primary); }
+.btn-primary:focus-visible, .nav-item:focus-visible, .settings-rail-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Real Microsoft Fluent UI icons, using their alpha masks and currentColor.
+   Files are self-hosted under /static/assets/icons/fluent, MIT license included. */
+.settings-rail-item .rail-icon.fluent-icon {
+  background: currentColor;
+}
+.fluent-overview { -webkit-mask-image: url('/static/assets/icons/fluent/overview.svg'); mask-image: url('/static/assets/icons/fluent/overview.svg'); }
+.fluent-general { -webkit-mask-image: url('/static/assets/icons/fluent/general.svg'); mask-image: url('/static/assets/icons/fluent/general.svg'); }
+.fluent-library { -webkit-mask-image: url('/static/assets/icons/fluent/library.svg'); mask-image: url('/static/assets/icons/fluent/library.svg'); }
+.fluent-streaming { -webkit-mask-image: url('/static/assets/icons/fluent/streaming.svg'); mask-image: url('/static/assets/icons/fluent/streaming.svg'); }
+.fluent-devices { -webkit-mask-image: url('/static/assets/icons/fluent/devices.svg'); mask-image: url('/static/assets/icons/fluent/devices.svg'); }
+.fluent-integrations { -webkit-mask-image: url('/static/assets/icons/fluent/integrations.svg'); mask-image: url('/static/assets/icons/fluent/integrations.svg'); }
+.fluent-maintenance { -webkit-mask-image: url('/static/assets/icons/fluent/maintenance.svg'); mask-image: url('/static/assets/icons/fluent/maintenance.svg'); }
+.fluent-advanced { -webkit-mask-image: url('/static/assets/icons/fluent/advanced.svg'); mask-image: url('/static/assets/icons/fluent/advanced.svg'); }
+.settings-rail-nav { border-color: var(--micro-border); }
+.settings-rail-item.active { border-color: var(--micro-border); background: var(--primary-soft); }
+.settings-rail-item { min-height: 44px; }
+/* Fix status cards that previously referenced undeclared tokens. */
+.device-card { background: var(--bg-panel); border-color: var(--border-color); }
+.device-card:hover { background: var(--bg-hover); border-color: var(--border-hover); }
+.device-card__title { color: var(--text-primary); }
+/* Retained hero-specific compatibility rules; module 06 owns the active hero layout. */
+.listening-copy {
+  border-color: var(--micro-border);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.hero-dashboard { border-color: var(--micro-border); }
+.hero-dashboard .live-beacon { background: var(--primary); }
+/* Existing Chain/Link surfaces: improve contrast without new route/DSD UI. */
+.panel-header { letter-spacing: -.01em; }
+.panel-input, .settings-mobile-select { border-color: var(--micro-border); }
+.panel-input:focus-visible, .settings-mobile-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Settings layout must fill row even when it collapses into a column. */
+@media (max-width: 860px) {
+  .settings-layout { align-items: stretch; }
+  .settings-content { width: 100%; align-self: stretch; }
+  .settings-content .panel, .stab-content { width: 100%; max-width: 100%; }
+}
+@media (max-width: 760px) {
+  .hero-dashboard .hero-atmosphere,
+  .hero-dashboard .hero-cat-media { height: clamp(142px, 44vw, 210px); }
+  .hero-dashboard .hero-cat-media img { object-fit: cover; object-position: 26% 36%; }
+  .hero-dashboard .hero-equalizer { opacity: .4; }
+  .hero-dashboard .listening-copy {
+    margin: 0 10px 10px;
+    padding: 17px 17px 18px;
+    border-radius: 14px;
+  }
+  .hero-dashboard .listening-meta { margin-bottom: 10px; font-size: var(--qh-type-xs,.75rem); }
+  .hero-dashboard .listening-copy h2 {
+    max-width: none;
+    font-size: clamp(1.55rem, 7vw, 2rem);
+    line-height: 1.08;
+  }
+  .hero-dashboard .listening-copy p { margin-top: 7px; font-size: var(--qh-type-label,.875rem); line-height: 1.45; }
+  .hero-dashboard .listening-actions { margin-top: 13px; gap: 7px; }
+  .hero-dashboard .listening-actions .btn { min-height: 44px; white-space: normal; }
+  .settings-layout .settings-rail-mobile-wrap { width: 100%; }
+  .settings-layout .settings-mobile-select { min-height: 46px; }
+  .settings-content .panel { padding: 17px; }
+  .settings-content .panel-row { min-width: 0; }
+  .settings-content .panel-mono { min-width: 0; overflow-wrap: anywhere; }
+  .device-card { min-width: 0; padding: 13px 14px; }
+  .device-card__actions .btn { min-height: 44px; }
+}
+@media (max-width: 430px) {
+  /* Two health tiles per row instead of an unnecessarily tall single column. */
+  .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card { border-right: 1px solid var(--border-subtle); }
+  .card:nth-child(2n) { border-right: 0; }
+  .hero-dashboard .listening-actions { flex-direction: row; }
+  .hero-dashboard .listening-actions .btn { flex: 1 1 0; font-size: var(--qh-type-xs,.75rem); padding: 8px 7px; }
+  .hero-dashboard .hero-atmosphere,
+  .hero-dashboard .hero-cat-media { height: clamp(126px, 41vw, 180px); }
+}
+/* Tablet Now Playing remains present, but it must not force horizontal scroll. */
+@media (min-width: 761px) and (max-width: 1024px) {
+  .now-playing {
+    grid-template-columns: minmax(144px, 220px) minmax(0, 1fr);
+    gap: 15px;
+  }
+  .np-cover { grid-column: 1; grid-row: 2 / span 3; }
+  .np-info, .np-progress, .np-controls { grid-column: 2; }
+  .np-queue { grid-column: 1 / -1; grid-row: auto; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar, .topbar, .now-playing, .mini-player, .modal, .toast,
+  .listening-copy { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}

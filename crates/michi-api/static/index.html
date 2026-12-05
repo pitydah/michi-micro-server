@@ -4,146 +4,117 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Michi Micro Server - Control panel for your home music server">
-    <meta name="theme-color" content="#090B10">
+    <meta name="theme-color" content="#0D1117">
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" type="image/svg+xml" href="/static/assets/michi-micro-server.svg">
     <link rel="icon" type="image/png" sizes="192x192" href="/static/assets/michi-micro-server-192.png">
     <link rel="apple-touch-icon" sizes="180x180" href="/static/assets/michi-micro-server-180.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/styles.css?v=__MICHI_ASSET_HASH__">
     <link rel="stylesheet" href="/static/hero-cat.css?v=__MICHI_ASSET_HASH__">
     <title>Michi Micro Server</title>
 </head>
 <body>
-    <a class="skip-link" href="#main-content">Skip to content</a>
+    <a class="skip-link" href="#main-content" data-i18n="qh.legacy.skip">Skip to content</a>
     <div class="toast" id="toast" role="alert" aria-live="assertive"></div>
     <audio id="audio-player" preload="none"></audio>
-    <button class="nav-backdrop" id="nav-backdrop" type="button" aria-label="Close navigation" onclick="toggleNavigation(false)"></button>
+    <button class="nav-backdrop" id="nav-backdrop" type="button" aria-label="Close navigation" data-i18n-label="common.close" data-qh-click="toggle-navigation-false"></button>
 
     <!-- Sidebar -->
-    <aside class="sidebar" id="sidebar" role="navigation" aria-label="Main navigation">
+    <aside class="sidebar" id="sidebar" role="navigation" aria-label="Main navigation" data-i18n-label="qh.ui.nav">
         <div class="sidebar-header">
-            <div class="brand-mark"><img src="/static/assets/michi-micro-server.svg" alt="" class="sidebar-logo-img"></div>
+            <div class="brand-mark"><img src="/static/assets/michi-micro-server.svg" alt="Michi Micro Server" class="sidebar-logo-img"></div>
             <div class="sidebar-brand">
                 <h1>Michi</h1>
                 <span class="sub">Micro Server</span>
                 <span class="ver" id="sidebar-ver">--</span>
             </div>
         </div>
-        <nav class="sidebar-nav" aria-label="Sections">
+        <nav class="sidebar-nav" aria-label="Sections" data-i18n-label="qh.ui.nav">
             <div class="nav-section">
                 <h3 data-i18n="nav_section.main">Listen</h3>
-                <button class="nav-item active" data-section="dashboard" onclick="showSection('dashboard')" aria-current="page">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="4" rx="1"/>
-                        <rect x="3" y="14" width="4" height="7" rx="1"/><rect x="14" y="11" width="7" height="10" rx="1"/>
-                    </svg>
+                <button class="nav-item active" data-section="dashboard" data-qh-click="show-section-dashboard" aria-current="page">
+                    <span class="ui-icon fluent-overview" aria-hidden="true"></span>
                     <span data-i18n="nav.dashboard">Dashboard</span>
                 </button>
-                <button class="nav-item" data-section="library" data-requires-auth="true" onclick="showSection('library')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
-                    </svg>
+                <button class="nav-item" data-section="library" data-requires-auth="true" data-qh-click="show-section-library">
+                    <span class="ui-icon fluent-library" aria-hidden="true"></span>
                     <span data-i18n="nav.library">Library</span>
                 </button>
-                <button class="nav-item" data-section="playlists" data-requires-auth="true" onclick="showSection('playlists')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>
-                    </svg>
+                <button class="nav-item" data-section="playlists" data-requires-auth="true" data-qh-click="show-section-playlists">
+                    <span class="ui-icon fluent-list" aria-hidden="true"></span>
                     <span data-i18n="nav.playlists">Playlists</span>
                 </button>
-                <button class="nav-item" data-section="broadcast" data-requires-auth="true" onclick="showSection('broadcast')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M12 2a14.5 14.5 0 0 0 0 20"/><path d="M12 6a10.5 10.5 0 0 0 0 12"/>
-                        <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>
-                    </svg>
+                <button class="nav-item" data-section="broadcast" data-requires-auth="true" data-qh-click="show-section-broadcast">
+                    <span class="ui-icon fluent-cast" aria-hidden="true"></span>
                     <span data-i18n="nav.broadcast">Broadcast</span>
                 </button>
             </div>
             <div class="nav-section">
                 <h3 data-i18n="nav_section.server">Server</h3>
-                <button class="nav-item" data-section="scan" data-requires-auth="true" onclick="showSection('scan')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/><path d="M11 8v6"/>
-                    </svg>
+                <button class="nav-item" data-section="scan" data-requires-auth="true" data-qh-click="show-section-scan">
+                    <span class="ui-icon fluent-scan" aria-hidden="true"></span>
                     <span data-i18n="nav.scan">Scan</span>
                 </button>
-                <button class="nav-item" data-section="michilink" data-requires-auth="true" onclick="showSection('michilink')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
-                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
-                    </svg>
+                <button class="nav-item" data-section="michilink" data-requires-auth="true" data-qh-click="show-section-michilink">
+                    <span class="ui-icon fluent-link" aria-hidden="true"></span>
                     <span data-i18n="nav.michilink">Michi Link</span>
                 </button>
-                <button class="nav-item" data-section="status" onclick="showSection('status')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
-                    </svg>
+                <button class="nav-item" data-section="status" data-qh-click="show-section-status">
+                    <span class="ui-icon fluent-pulse" aria-hidden="true"></span>
                     <span data-i18n="nav.status">Status</span>
                 </button>
             </div>
             <div class="nav-section">
                 <h3 data-i18n="nav_section.system">System</h3>
-                <button class="nav-item" data-section="settings" data-requires-auth="true" onclick="showSection('settings')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-                    </svg>
+                <button class="nav-item" data-section="settings" data-requires-auth="true" data-qh-click="show-section-settings">
+                    <span class="ui-icon fluent-general" aria-hidden="true"></span>
                     <span data-i18n="nav.settings">Settings</span>
                 </button>
-                <button class="nav-item" data-section="history" data-requires-auth="true" onclick="showSection('history')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
-                    </svg>
+                <button class="nav-item" data-section="history" data-requires-auth="true" data-qh-click="show-section-history">
+                    <span class="ui-icon fluent-history" aria-hidden="true"></span>
                     <span data-i18n="nav.history">History</span>
                 </button>
-                <button class="nav-item" data-section="chains" data-requires-auth="true" onclick="showSection('chains')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="6" cy="12" r="2" fill="currentColor" stroke="none"/>
-                        <path d="M10 8l6 4-6 4" fill="none"/><path d="M16 8l6 4-6 4" fill="none"/><path d="M10 12h12" fill="none"/>
-                    </svg>
+                <button class="nav-item" data-section="chains" data-requires-auth="true" data-qh-click="show-section-chains">
+                    <span class="ui-icon fluent-flow" aria-hidden="true"></span>
                     <span data-i18n="nav.chains">Chains</span>
                 </button>
             </div>
         </nav>
         <div class="sidebar-footer">
-            <div class="row">
+            <div class="row qh-sidebar-status">
                 <span class="server-status-dot" id="server-status-dot"></span>
-                <span class="value" id="server-status-label" style="text-align:left">Loading...</span>
+                <span class="value" id="server-status-label">—</span>
             </div>
             <div class="row"><span class="label">ID</span><span class="value" id="sidebar-server-id">--</span></div>
-            <div class="row"><span class="label">Up</span><span class="value" id="sidebar-uptime">--</span></div>
+            <div class="row"><span class="label" data-i18n="qh.ui.uptime">Up</span><span class="value" id="sidebar-uptime">--</span></div>
             <div class="row"><span class="label">API</span><span class="value">v1</span></div>
-            <div class="row"><span class="label">DB</span><span class="value" id="sidebar-db-status">--</span></div>
+            <div class="row"><span class="label" data-i18n="qh.ui.database">DB</span><span class="value" id="sidebar-db-status">--</span></div>
         </div>
     </aside>
 
     <!-- Topbar -->
     <header class="topbar">
-        <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false" onclick="toggleNavigation()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+        <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false" data-qh-click="toggle-navigation" data-i18n-label="qh.ui.open_nav">
+            <span class="ui-icon fluent-menu" aria-hidden="true"></span>
         </button>
         <div class="topbar-context">
-            <span>Private library</span>
-            <strong id="current-section-title">Dashboard</strong>
+            <span data-i18n="qh.legacy.private">Private library</span>
+            <strong id="current-section-title">—</strong>
         </div>
         <div class="search-wrap">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
-            </svg>
-            <label class="search-label" for="search-input">Search your library</label>
-            <input class="topbar-search" id="search-input" type="text" placeholder="Search your library" aria-label="Search your library" data-i18n="search_placeholder">
+            <span class="ui-icon fluent-search" aria-hidden="true"></span>
+            <label class="search-label" for="search-input" data-i18n="search_placeholder">Search your library</label>
+            <input class="topbar-search" id="search-input" type="text" placeholder="Search your library" aria-label="Search your library" data-i18n="search_placeholder" data-i18n-label="search_placeholder">
         </div>
         <div class="topbar-actions">
-            <span class="status-pill checking" id="status-pill"><span class="server-status-dot"></span><span id="status-pill-text">Checking...</span></span>
-            <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme" onclick="toggleTheme()">
-                <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-                <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M20 15.2A8.5 8.5 0 0 1 8.8 4a8.5 8.5 0 1 0 11.2 11.2Z"/></svg>
+            <span class="status-pill checking" id="status-pill"><span class="server-status-dot"></span><span id="status-pill-text">—</span></span>
+            <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme" data-qh-click="toggle-theme" data-i18n-label="qh.ui.toggle_theme" data-i18n-title="qh.ui.toggle_theme">
+                <span class="ui-icon fluent-sun theme-icon-sun" aria-hidden="true"></span>
+                <span class="ui-icon fluent-moon theme-icon-moon" aria-hidden="true"></span>
             </button>
-            <button class="btn btn-ghost btn-sm" id="auth-user-btn" onclick="openAuthModal()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span id="auth-btn-label">Account</span></button>
-            <button class="btn btn-ghost btn-sm" onclick="handleScan()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/><path d="M11 8v6"/></svg>Scan</button>
-            <button class="btn btn-ghost btn-sm" onclick="testMichiLink()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>Test</button>
+            <button class="btn btn-ghost btn-sm" id="auth-user-btn" aria-label="Account" data-i18n-label="qh.ui.account" data-qh-click="open-auth-modal"><span class="ui-icon fluent-person" aria-hidden="true"></span><span id="auth-btn-label">—</span></button>
+            <button class="btn btn-ghost btn-sm qh-scan-action" data-qh-click="handle-scan" data-qh-top-action="scan"><span class="ui-icon fluent-scan" aria-hidden="true"></span><span data-i18n="nav.scan">Scan</span></button>
+            <button class="btn btn-ghost btn-sm" data-qh-click="test-michi-link" data-qh-top-action="michilink"><span class="ui-icon fluent-check" aria-hidden="true"></span><span data-i18n="qh.link.test">Test</span></button>
         </div>
     </header>
 
@@ -160,21 +131,29 @@
                     <div class="hero-rings"><span></span><span></span><span></span></div>
                 </div>
                 <picture class="hero-cat-media">
-                    <img src="/static/assets/michi-hero-cat.webp?v=__MICHI_ASSET_HASH__" alt="Orange tabby cat wearing headphones, illuminated by warm audio light." width="1600" height="800" fetchpriority="high" decoding="async">
+                    <img src="/static/assets/michi-hero-cat.webp?v=__MICHI_ASSET_HASH__" alt="" width="1600" height="800" fetchpriority="high" decoding="async">
                 </picture>
                 <div class="listening-copy" aria-live="polite">
-                    <div class="listening-meta"><span class="live-beacon"></span><span id="dashboard-now-state">Ready to listen</span></div>
-                    <h2 id="dashboard-now-title">Your music, at home</h2>
-                    <p id="dashboard-now-detail">Choose a track from your library to begin.</p>
+                    <div class="listening-meta"><span class="live-beacon"></span><span id="dashboard-now-state">—</span></div>
+                    <h2 id="dashboard-now-title">—</h2>
+                    <p id="dashboard-now-detail">—</p>
                     <div class="listening-actions">
-                        <button class="btn btn-primary" onclick="showSection('library')">Browse library</button>
-                        <button class="btn btn-ghost" onclick="playPause()">Play or pause</button>
+                        <button class="btn btn-primary" data-qh-click="show-section-library" data-i18n="qh.legacy.browse_library">Browse library</button>
+                        <button class="btn btn-ghost" data-qh-click="play-pause" data-i18n="qh.ui.play_pause">Play or pause</button>
                     </div>
                     <span class="dashboard-meta" id="dashboard-meta"></span>
                 </div>
             </div>
+            <div class="panel qh-dashboard-setup" id="qh-dashboard-setup" hidden>
+                <h3 data-i18n="empty.library">Library empty</h3>
+                <div class="qh-empty-actions">
+                    <button type="button" class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
+                    <button type="button" class="btn btn-ghost" data-qh-click="show-section-settings-qh-find-navigate-library-settings-file-input" data-i18n="qh.operation.import">Import music</button>
+                </div>
+                <div class="qh-scan-result" role="status" aria-live="polite"></div>
+            </div>
             <div class="library-health">
-                <div class="section-header"><h3>Library health</h3><span class="sub">At a glance</span></div>
+                <div class="section-header"><h3 data-i18n="qh.legacy.library_health">Library health</h3><span class="sub" data-i18n="qh.legacy.at_glance">At a glance</span></div>
                 <div class="card-grid" id="dashboard-cards"></div>
             </div>
             <div class="section">
@@ -186,258 +165,261 @@
         <!-- Library -->
         <section class="section-page hidden" id="page-library">
             <div class="hero">
-                <h2>Library</h2>
-                <p>Browse your music collection</p>
+                <h2 data-i18n="nav.library">Library</h2>
+                <p data-i18n="hero.library_sub">Browse your music collection</p>
                 <div class="hero-meta" id="library-meta"></div>
+                <button class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
+                <div class="qh-scan-result" role="status" aria-live="polite"></div>
             </div>
             <div class="section">
+                <div class="qh-library-toolbar">
+                    <span id="qh-library-context" role="status" aria-live="polite"></span>
+                    <button type="button" id="qh-library-back" class="btn btn-ghost" hidden data-qh-click="qh-return-catalog" data-i18n="qh.music.catalog">All songs</button>
+                </div>
+                <div class="qh-page-nav qh-page-nav-top" id="qh-library-pagination-top" hidden>
+                    <button type="button" class="btn btn-ghost" id="qh-library-prev-top" data-i18n="qh.history.prev">Previous</button>
+                    <span id="qh-library-page-status-top"></span>
+                    <button type="button" class="btn btn-ghost" id="qh-library-next-top" data-i18n="qh.history.next">Next</button>
+                </div>
                 <div class="table-wrap" id="library-table"></div>
+                <div class="qh-page-nav" id="qh-library-pagination" hidden>
+                    <button type="button" class="btn btn-ghost" id="qh-library-prev" data-i18n="qh.history.prev">Previous</button>
+                    <span id="qh-library-page-status" role="status" aria-live="polite"></span>
+                    <button type="button" class="btn btn-ghost" id="qh-library-next" data-i18n="qh.history.next">Next</button>
+                </div>
             </div>
         </section>
 
         <!-- Scan -->
         <section class="section-page hidden" id="page-scan">
-            <div class="hero"><h2>Library Scan</h2><p>Manage music scanning</p></div>
+            <div class="hero"><h2 data-i18n="hero.scan">Library Scan</h2><p data-i18n="hero.scan_sub">Manage music scanning</p></div>
             <div class="panel">
-                <div class="panel-header">Scan Control</div>
+                <div class="panel-header" data-i18n="qh.operation.scan">Scan Control</div>
                 <div class="panel-row">
                     <span class="panel-label"></span>
-                    <button class="btn btn-primary" onclick="handleScan()">Start Scan</button>
+                    <button class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
                 </div>
+                <div class="qh-scan-result" role="status" aria-live="polite"></div>
             </div>
             <div class="panel">
-                <div class="panel-header">Music Paths</div>
-                <p style="color:var(--text-3);font-size:.82rem" id="scan-paths">--</p>
+                <div class="panel-header" data-i18n="settings.music_paths">Music Paths</div>
+                <p id="scan-paths" class="qh-scan-path-copy">--</p>
             </div>
         </section>
 
         <!-- Michi Link -->
         <section class="section-page hidden" id="page-michilink">
-            <div class="hero"><h2>Michi Link <span class="badge beta">v1</span></h2><p>Vinculación segura Michi Home, sesiones PIN (SERVER_CODE) y diagnóstico LAN</p></div>
-
+            <div class="hero"><h2 data-i18n="hero.michilink">Michi Link</h2><p data-i18n="qh.link.intro">Connect and manage devices.</p></div>
             <!-- Primary Panel: Michi Home — Vincular dispositivo (R1.7.3 S3 / S5 / S6) -->
             <div class="panel" id="home-pairing-panel">
-                <div class="panel-header">Michi Home — Vincular dispositivo <span class="badge stable">Recomendado</span></div>
-                <p style="color:var(--text-3);font-size:.8rem;margin-bottom:12px">
-                    Autoriza dispositivos Michi Music Mobile mediante <strong>QR administrativo Home</strong> (<code>michi.aircat.home.enrollment.v1</code>) sobre HTTPS con huella criptográfica TLS SPKI. El descubrimiento LAN por sí solo nunca autoriza acceso.
-                </p>
+                <div class="panel-header" data-i18n="qh.compat.home_title">Michi Home — Connect a device</div>
+                <p data-i18n="qh.compat.home_help">Authorize a device with the administrative Home QR over HTTPS. Discovery alone does not grant access.</p>
                 <div id="home-pairing-diagnostic" class="pairing-banner hidden" role="status" aria-live="polite"></div>
 
                 <div class="pairing-actions">
-                    <button type="button" class="btn btn-primary" id="btn-home-qr-generate" onclick="generateHomeEnrollmentQr()">Generar QR Home</button>
-                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-regenerate">Regenerar QR Home</button>
-                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-close">Cerrar QR</button>
-                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-copy">Copiar JSON Home</button>
+                    <button type="button" class="btn btn-primary" id="btn-home-qr-generate" data-qh-click="generate-home-enrollment-qr" data-i18n="qh.compat.home_generate">Generate Home QR</button>
+                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-regenerate" data-i18n="qh.compat.home_regenerate">Regenerate Home QR</button>
+                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-close" data-i18n="qh.compat.home_close">Close QR</button>
+                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-copy" data-i18n="qh.compat.home_copy">Copy Home JSON</button>
                     <span id="home-qr-copy-status" class="copy-status-bubble" role="status" aria-live="polite"></span>
                 </div>
 
                 <div id="home-qr-container" class="home-qr-layout hidden">
                     <div class="home-qr-frame">
                         <div class="home-qr-canvas" id="home-qr-svg-wrap">
-                            <img id="home-qr-img" src="" alt="Código QR administrativo Michi Home">
+                            <img id="home-qr-img" src="" alt="Administrative Michi Home QR" data-i18n-alt="qh.compat.home_qr_alt">
                         </div>
                         <div class="qr-countdown" id="home-qr-countdown" role="status" aria-live="off">--</div>
                     </div>
                     <div class="home-qr-meta">
+                        <p data-i18n="qh.compat.home_scan">Scan the Home QR in Michi Music Mobile, then explicitly approve the request below.</p>
+                        <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary>
                         <div class="panel-row">
-                            <span class="panel-label">Protocolo QR</span>
-                            <span class="panel-mono" id="home-qr-type">michi.aircat.home.enrollment.v1</span>
+                            <span class="panel-label" data-i18n="qh.diag.protocol">Protocol</span>
+                            <span class="panel-mono" id="home-qr-type">—</span>
                         </div>
                         <div class="panel-row">
-                            <span class="panel-label">Identidad Home (homeId)</span>
+                            <span class="panel-label" data-i18n="qh.compat.home_id">Home identity</span>
                             <span class="panel-mono" id="home-qr-home-id">--</span>
                         </div>
                         <div class="panel-row">
-                            <span class="panel-label">Identidad del Servidor</span>
+                            <span class="panel-label" data-i18n="qh.ui.server_id">Server ID</span>
                             <span class="panel-mono" id="home-qr-source-id">--</span>
                         </div>
+                        </details>
                         <div class="panel-row">
-                            <span class="panel-label">Endpoint HTTPS fijado</span>
+                            <span class="panel-label" data-i18n="qh.diag.pinned_url">Pinned URL</span>
                             <span class="panel-mono" id="home-qr-pinned-url">--</span>
                         </div>
                         <div class="panel-row">
-                            <span class="panel-label">Huella TLS SPKI (NO es PIN numérico)</span>
+                            <span class="panel-label" data-i18n="qh.compat.home_spki">TLS SPKI fingerprint (not a numeric PIN)</span>
                             <span class="panel-mono" id="home-qr-spki">--</span>
                         </div>
-                        <p style="color:var(--text-3);font-size:.75rem;margin-top:4px">
-                            Escanea este QR en <strong>Michi Music Mobile → Dispositivos → Vincular Home</strong>. Después aprueba la solicitud abajo para emitir la membresía criptográfica.
-                        </p>
                     </div>
                 </div>
 
                 <!-- Step 2: Pending Home Enrollment Requests (Explicit Approval) -->
                 <div class="pairing-subpanel" id="home-pending-enrollments-section">
                     <div class="pairing-subpanel-header">
-                        <h3>Solicitudes Home pendientes (Aprobación explícita)</h3>
-                        <button type="button" class="btn btn-sm btn-ghost" id="btn-home-pending-refresh" onclick="refreshHomeEnrollmentRequests()">Actualizar solicitudes</button>
+                        <h3 data-i18n="qh.compat.pending_title">Pending Home requests</h3>
+                        <button type="button" class="btn btn-sm btn-ghost" id="btn-home-pending-refresh" data-qh-click="refresh-home-enrollment-requests" data-i18n="qh.compat.pending_refresh">Refresh requests</button>
                     </div>
                     <div id="home-enrollment-feedback" class="pairing-banner hidden" role="status" aria-live="polite"></div>
                     <div id="home-pending-enrollments-list">
-                        <p style="color:var(--text-dim);font-size:.78rem">Pulsa «Actualizar solicitudes» para revisar solicitudes pendientes sobre HTTPS.</p>
+                        <p class="qh-muted-help" data-i18n="qh.compat.pending_help">Refresh to review pending requests over HTTPS.</p>
                     </div>
                 </div>
 
                 <!-- Step 3: Home Roster (Authorized / Authenticated / Revoked) -->
                 <div class="pairing-subpanel" id="michilink-home-roster-section">
                     <div class="pairing-subpanel-header">
-                        <h3>Dispositivos Michi Home (Autorizados, Autenticados y Revocados)</h3>
-                        <button type="button" class="btn btn-sm btn-ghost" id="btn-michilink-roster-refresh" onclick="refreshHomeRoster()">Actualizar dispositivos Home</button>
+                        <h3 data-i18n="qh.compat.roster_title">Michi Home devices</h3>
+                        <button type="button" class="btn btn-sm btn-ghost" id="btn-michilink-roster-refresh" data-qh-click="refresh-home-roster" data-i18n="qh.compat.roster_refresh">Refresh Home devices</button>
                     </div>
-                    <p style="color:var(--text-3);font-size:.75rem;margin-bottom:8px">
-                        Estados separados: <strong>Descubierto</strong> (provisional en LAN, sin acceso) · <strong>Pendiente</strong> (esperando aprobación) · <strong>Autorizado</strong> (miembro Home) · <strong>Autenticado</strong> (sesión mutua activa) · <strong>Revocado</strong> (bloqueado).
-                    </p>
+                    <p data-i18n="qh.compat.roster_help">Discovered, pending, authorized, authenticated and revoked are different states.</p>
                     <div id="michilink-home-roster-list">
-                        <p style="color:var(--text-dim);font-size:.78rem">Inicia sesión como administrador para ver miembros Home.</p>
+                        <p class="qh-muted-help" data-i18n="qh.compat.admin_help">Sign in as an administrator over HTTPS to manage Home and PIN requests.</p>
                     </div>
                 </div>
             </div>
 
             <!-- Secondary Panel: SERVER_CODE Numeric PIN Administration (HTTPS Admin Only — R1.7.3 S2) -->
             <div class="panel" id="pin-pairing-panel">
-                <div class="panel-header">Pairing por PIN Numérico (SERVER_CODE) <span class="badge beta">Solo HTTPS Admin</span></div>
-                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">
-                    El <strong>PIN numérico de 6 dígitos</strong> se genera cuando un cliente inicia <code>POST /api/v1/pair/start</code> y nunca viaja en la respuesta al cliente ni en logs. Es un código temporal de un solo uso distinto de la huella criptográfica TLS SPKI.
-                </p>
+                <div class="panel-header" data-i18n="qh.compat.pin_title">Numeric PIN pairing</div>
+                <p data-i18n="qh.compat.pin_help">A six-digit one-use PIN is generated when a client starts pairing; it is not sent to the client in the start response and is not a TLS fingerprint. (SERVER_CODE)</p>
                 <div class="pairing-actions">
-                    <button type="button" class="btn btn-primary" id="btn-pin-sessions-refresh" onclick="loadPairingSessions()">Actualizar sesiones PIN</button>
+                    <button type="button" class="btn btn-primary" id="btn-pin-sessions-refresh" data-qh-click="load-pairing-sessions" data-i18n="qh.compat.pin_refresh">Refresh PIN sessions</button>
                 </div>
                 <div id="pin-sessions-list" role="status" aria-live="polite">
-                    <p style="color:var(--text-dim);font-size:.78rem">Pulsa «Actualizar sesiones PIN» desde una sesión administrativa HTTPS para ver solicitudes activas.</p>
+                    <p class="qh-muted-help" data-i18n="qh.compat.pin_initial">Refresh active PIN requests from an administrative HTTPS session.</p>
                 </div>
             </div>
 
-            <div class="panel">
-                <div class="panel-header">Connection</div>
-                <div class="panel-row">
-                    <span class="panel-label">Server URL</span>
-                    <div class="copy-field" style="flex:1;max-width:360px"><input id="server-url-input" value="" placeholder="Deriving server URL..." readonly><button type="button" class="btn btn-sm btn-ghost" onclick="copyServerUrl()">Copy</button></div>
-                </div>
-                <div class="panel-row">
-                    <span class="panel-label">Server ID</span>
-                    <span class="panel-mono" id="server-info-id" style="flex:1">--</span>
-                </div>
-                <div class="panel-row">
-                    <span class="panel-label">API Version</span>
-                    <span style="color:var(--text-2)">v1</span>
-                </div>
-            </div>
-            <div class="panel">
-                <div class="panel-header">Features</div>
-                <div class="feature-grid" id="features-grid"></div>
-            </div>
-
-            <!-- Legacy QR Pairing (Explicitly Demarcated — R1.7.3 S4) -->
-            <div class="panel" id="qr-pairing-panel">
-                <div class="panel-header legacy-panel-header">
-                    <span>QR Legacy (Compatibilidad antigua)</span>
-                    <span class="badge disabled">LEGACY · NO HOME / NO AIRCAT</span>
-                </div>
-                <div class="pairing-banner pairing-banner--warn" style="margin-bottom:12px">
-                    Este QR utiliza el formato antiguo <code>/api/v1/pair/qr</code> (<code>{"michi":"v1","url":...,"code":...}</code>). <strong>No es compatible con el escáner Home de Michi Music Mobile</strong> ni concede membresía Michi Home ni acceso AirCat. Para vincular Mobile utiliza el panel superior <strong>Michi Home — Vincular dispositivo</strong>.
-                </div>
-                <div id="qr-code-container" class="qr-container hidden">
+            <div class="panel qh-link-pair" id="qr-pairing-panel">
+                <div class="panel-header" data-i18n="qh.compat.legacy_qr">LEGACY · NO HOME / NO AIRCAT</div>
+                <p data-i18n="qh.compat.legacy_help">Legacy pairing does not grant Home membership or AirCat access.</p>
+                <div id="qr-empty" class="qr-empty"><button type="button" class="btn btn-primary" id="qh-qr-generate" data-qh-click="generate-qr" data-i18n="qh.compat.legacy_generate">Generate Legacy QR Code</button></div>
+                <div id="qr-code-container" class="qr-container">
                     <div class="qr-svg" id="qr-svg"></div>
-                    <div class="qr-countdown" id="qr-countdown"></div>
-                    <div class="qr-connected hidden" id="qr-connected">
-                        <span style="font-size:1.5rem">✓</span>
-                        <span>Connected (Legacy)</span>
-                    </div>
-                </div>
-                <div id="qr-empty" class="qr-empty">
-                    <div class="station-cat" aria-hidden="true"></div>
-                    <button type="button" class="btn btn-ghost" onclick="generateQR()">Generate Legacy QR Code</button>
+                    <div class="qr-countdown" id="qr-countdown" role="status" aria-live="polite">—</div>
+                    <div class="qr-connected hidden" id="qr-connected"><span class="ui-icon fluent-check" aria-hidden="true"></span></div>
                 </div>
             </div>
-
+            <div class="panel">
+                <div class="panel-header" data-i18n="qh.compat.legacy_devices">Legacy paired devices</div>
+                <p data-i18n="qh.link.devices.help">Recent activity is not proof of a current connection.</p>
+                <button type="button" class="btn btn-ghost" data-qh-click="load-ecosystem-devices" data-i18n="qh.link.refresh">Refresh devices</button>
+                <div id="ecosystem-devices" class="panel-result" aria-live="polite"></div>
+            </div>
+            <div class="panel">
+                <div class="panel-header" data-i18n="qh.link.address">Server address</div>
+                <div class="copy-field"><input id="server-url-input" value="" readonly aria-label="Server URL" data-i18n-label="qh.ui.server_url"><button class="btn btn-sm btn-ghost" data-qh-click="copy-server-url" data-i18n="common.copy">Copy</button></div>
+                <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary>
+                    <div class="panel-row"><span class="panel-label" data-i18n="qh.ui.server_id">Server ID</span><span class="panel-mono" id="server-info-id">--</span></div>
+                    <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.api_version">API Version</span><span>v1</span></div>
+                    <div class="feature-grid" id="features-grid"></div>
+                </details>
+            </div>
             <div class="panel" id="aircat-producer-panel">
-                <div class="panel-header">AirCat Original Transfer &amp; TLS Diagnostics</div>
-                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Original bit-perfect transfer readiness, TLS SPKI cryptographic fingerprint, X.509 profile, and transfer counters.</p>
-                <button type="button" class="btn btn-primary" onclick="loadAirCatStatus()">Inspect AirCat &amp; TLS Pin</button>
-                <div id="aircat-status-panel" class="panel-result" style="margin-top:10px"><p style="color:var(--text-dim);font-size:.78rem">Click to inspect TLS SPKI status and transfer counters.</p></div>
+                <div class="panel-header" data-i18n="qh.link.aircat">File transfer and security</div>
+                <button class="btn btn-ghost" data-qh-click="load-air-cat-status" data-i18n="qh.link.inspect">Inspect AirCat and TLS</button>
+                <p id="qh-aircat-summary" role="status" class="panel-result"></p>
+                <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="aircat-status-panel" class="panel-result"></div></details>
             </div>
             <div class="panel" id="discovery-readiness-panel">
-                <div class="panel-header">Zero-Config Discovery &amp; LAN Diagnostics</div>
-                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Whisker UDP multicast (224.0.0.167:53318), mDNS (_michi-link._tcp.local.), selected LAN interfaces, and container isolation diagnostics.</p>
-                <button type="button" class="btn btn-primary" onclick="loadDiscoveryDiagnostics()">Inspect Discovery Status</button>
-                <div id="discovery-status-panel" class="panel-result" style="margin-top:10px"><p style="color:var(--text-dim);font-size:.78rem">Click to verify LAN discoverability for Michi Music Mobile.</p></div>
+                <div class="panel-header" data-i18n="qh.compat.discovery_title">LAN discovery diagnostics</div>
+                <p class="qh-link-help" data-i18n="qh.compat.discovery_help">Inspect Whisker, mDNS, selected interfaces and container isolation.</p>
+                <button type="button" class="btn btn-primary" data-qh-click="load-discovery-diagnostics" data-i18n="qh.compat.discovery_inspect">Inspect discovery</button>
+                <div id="discovery-status-panel" class="panel-result qh-link-result"><p class="qh-link-help" data-i18n="qh.compat.discovery_initial">Check whether LAN discovery is operational; this does not prove client connectivity.</p></div>
             </div>
             <div class="panel">
-                <button type="button" class="btn btn-primary" onclick="testMichiLink()">Run Michi Link Self-Test</button>
-                <div id="michilink-self-test-results" class="panel-result" style="margin-top:10px"></div>
-            </div>
-            <div class="panel">
-                <div class="panel-header">Legacy Paired Devices (SERVER_CODE)</div>
-                <p style="color:var(--text-3);font-size:.78rem;margin-bottom:12px">Devices paired through legacy SERVER_CODE or claim tokens (separate from Michi Home roster above).</p>
-                <div id="ecosystem-devices"><p style="color:var(--text-dim);font-size:.78rem">Loading...</p></div>
+                <div class="panel-header" data-i18n="qh.link.diagnostics">Connection diagnostics</div>
+                <button class="btn btn-ghost" data-qh-click="test-michi-link" data-i18n="qh.link.test">Check server</button>
+                <p id="qh-link-test-summary" role="status" class="panel-result"></p>
+                <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="michilink-self-test-results" class="panel-result"></div></details>
             </div>
         </section>
 
         <!-- Playlists -->
         <section class="section-page hidden" id="page-playlists">
             <div class="hero">
-                <h2>Playlists</h2>
-                <p>Manage your playlists</p>
-                <div class="tabs" style="margin-top:12px">
-                    <button class="tab active" data-tab="browse" onclick="switchPlaylistTab('browse')">Browse</button>
-                    <button class="tab" data-tab="smart" onclick="switchPlaylistTab('smart')">Smart</button>
-                    <button class="tab" data-tab="backup" onclick="switchPlaylistTab('backup')">Backup</button>
+                <h2 data-i18n="nav.playlists">Playlists</h2>
+                <p data-i18n="hero.playlists_sub">Manage your playlists</p>
+                <div class="tabs qh-mt-3" id="qh-playlist-tabs" role="tablist" aria-label="Playlists" data-i18n-label="nav.playlists">
+                    <button class="tab active" id="qh-playlist-tab-browse" role="tab" aria-controls="playlist-tab-browse" aria-selected="true" tabindex="0" data-tab="browse" data-qh-click="switch-playlist-tab-browse" data-i18n="qh.ui.playlist_browse">Browse</button>
+                    <button class="tab" id="qh-playlist-tab-smart" role="tab" aria-controls="playlist-tab-smart" aria-selected="false" tabindex="-1" data-tab="smart" data-qh-click="switch-playlist-tab-smart" data-i18n="qh.ui.playlist_smart">Smart</button>
+                    <button class="tab" id="qh-playlist-tab-backup" role="tab" aria-controls="playlist-tab-backup" aria-selected="false" tabindex="-1" data-tab="backup" data-qh-click="switch-playlist-tab-backup" data-i18n="qh.ui.playlist_backup">Backup</button>
                 </div>
             </div>
-            <div class="tab-content active" id="playlist-tab-browse">
+            <div class="tab-content active" id="playlist-tab-browse" role="tabpanel" aria-labelledby="qh-playlist-tab-browse">
                 <div class="section">
-                    <div class="section-header"><h3>All Playlists</h3><span class="sub" id="playlist-count">--</span></div>
+                    <div class="section-header"><h3 data-i18n="qh.legacy.all_playlists">All Playlists</h3><span class="sub" id="playlist-count">--</span><button type="button" class="btn btn-primary" id="qh-playlist-new" data-i18n="qh.playlist.new_empty">New empty playlist</button><button type="button" class="btn btn-ghost" data-qh-click="show-section-settings-qh-find-navigate-library-sync-playlist-name" data-i18n="qh.playlist.choose_songs">Create with songs</button></div>
+                    <form id="qh-playlist-editor" class="panel qh-playlist-editor" hidden aria-labelledby="qh-playlist-editor-title">
+                        <h4 id="qh-playlist-editor-title" data-i18n="qh.playlist.new_empty">New empty playlist</h4>
+                        <label for="qh-playlist-name" data-i18n="qh.legacy.playlist_name">Playlist name</label>
+                        <input id="qh-playlist-name" class="panel-input" type="text" required maxlength="200">
+                        <label for="qh-playlist-description" data-i18n="qh.playlist.description">Description</label>
+                        <textarea id="qh-playlist-description" class="panel-input" rows="3" maxlength="1000"></textarea>
+                        <div class="qh-playlist-editor-actions">
+                            <button type="button" class="btn btn-ghost" id="qh-playlist-cancel" data-i18n="common.cancel">Cancel</button>
+                            <button type="submit" class="btn btn-primary" id="qh-playlist-create-submit" data-qh-action="playlists.create" data-i18n="qh.operation.playlist">Create playlist</button>
+                            <button type="submit" class="btn btn-primary" id="qh-playlist-update-submit" data-qh-action="playlists.update" data-i18n="common.save" hidden>Save</button>
+                        </div>
+                        <div id="qh-playlist-editor-result" role="status" aria-live="polite"></div>
+                    </form>
                     <div id="playlists-list"></div>
                 </div>
             </div>
-            <div class="tab-content hidden" id="playlist-tab-smart">
+            <div class="tab-content hidden" id="playlist-tab-smart" role="tabpanel" aria-labelledby="qh-playlist-tab-smart">
                 <div class="section">
-                    <div class="section-header"><h3>Create Smart Playlist</h3></div>
+                    <div class="section-header"><h3 data-i18n="qh.legacy.smart_create">Create Smart Playlist</h3></div>
                     <div class="panel">
                         <div class="panel-row">
-                            <span class="panel-label">Name</span>
-                            <input type="text" id="smart-name" placeholder="My Smart Playlist" class="panel-input">
+                            <label for="smart-name" class="panel-label" data-i18n="qh.chain.name">Name</label>
+                            <input type="text" id="smart-name" placeholder="My Smart Playlist" data-i18n="qh.legacy.playlist_name" class="panel-input">
                         </div>
                         <div class="panel-row">
-                            <span class="panel-label">Rule</span>
-                            <select id="smart-rule" class="panel-input" style="max-width:250px">
-                                <option value="most_played">Most Played</option>
-                                <option value="favorites">Favorites</option>
-                                <option value="newest">Newest</option>
-                                <option value="recently_played">Recently Played</option>
-                                <option value="unplayed">Unplayed</option>
-                                <option value="by_genre">By Genre</option>
-                                <option value="by_year">By Year</option>
-                                <option value="random">Random</option>
+                            <label for="smart-rule" class="panel-label" data-i18n="qh.ui.rule">Rule</label>
+                            <select id="smart-rule" class="panel-input qh-control-md-wide">
+                                <option value="most_played" data-i18n="qh.legacy.most_played">Most Played</option>
+                                <option value="favorites" data-i18n="qh.legacy.favorites">Favorites</option>
+                                <option value="newest" data-i18n="qh.legacy.newest">Newest</option>
+                                <option value="recently_played" data-i18n="qh.legacy.recently_played">Recently Played</option>
+                                <option value="unplayed" data-i18n="qh.legacy.unplayed">Unplayed</option>
+                                <option value="by_genre" data-i18n="qh.legacy.by_genre">By Genre</option>
+                                <option value="by_year" data-i18n="qh.legacy.by_year">By Year</option>
+                                <option value="random" data-i18n="qh.legacy.random">Random</option>
                             </select>
                         </div>
-                        <div class="panel-row" id="smart-param-row" style="display:none">
-                            <span class="panel-label" id="smart-param-label">Genre</span>
+                        <div class="panel-row qh-initial-hidden" id="smart-param-row">
+                            <label for="smart-param" class="panel-label" id="smart-param-label" data-i18n="qh.ui.genre">Genre</label>
                             <input type="text" id="smart-param" placeholder="" class="panel-input">
                         </div>
                         <div class="panel-row">
-                            <span class="panel-label">Limit</span>
-                            <input type="number" id="smart-limit" value="50" min="1" max="200" class="panel-input" style="width:100px">
+                            <label for="smart-limit" class="panel-label" data-i18n="qh.ui.limit">Limit</label>
+                            <input type="number" id="smart-limit" value="50" min="1" max="200" class="panel-input qh-input-100">
                         </div>
                         <div class="panel-row">
                             <span class="panel-label"></span>
-                            <button class="btn btn-primary" onclick="createSmartPlaylist()">Create</button>
+                            <button class="btn btn-primary" id="qh-smart-create" data-qh-click="create-smart-playlist" data-i18n="qh.operation.playlist">Create</button>
                         </div>
+                        <div id="qh-smart-result" role="status" aria-live="polite"></div>
                     </div>
                 </div>
                 <div class="section">
-                    <div class="section-header"><h3>Recent Smart Playlists</h3></div>
+                    <div class="section-header"><h3 data-i18n="qh.legacy.smart_recent">Recent Smart Playlists</h3></div>
                     <div id="smart-playlists-list"></div>
                 </div>
             </div>
-            <div class="tab-content hidden" id="playlist-tab-backup">
+            <div class="tab-content hidden" id="playlist-tab-backup" role="tabpanel" aria-labelledby="qh-playlist-tab-backup">
                 <div class="section">
-                    <div class="section-header"><h3>Backup / Export</h3></div>
+                    <div class="section-header"><h3 data-i18n="qh.legacy.backup_export">Backup / Export</h3></div>
                     <div class="panel">
                         <div class="panel-row">
                             <span class="panel-label"></span>
-                            <button class="btn btn-primary" onclick="downloadBackup()">Download Backup</button>
+                            <button class="btn btn-primary" data-qh-click="download-backup" data-i18n="qh.operation.backup">Download Backup</button>
                         </div>
-                        <p style="color:var(--text-3);font-size:.78rem;margin-top:8px">Export all tracks, playlists, stars, and play history as a JSON file.</p>
+                        <p data-i18n="qh.maint.backup_help" class="qh-backup-hint">Export all tracks, playlists, stars, and play history as a JSON file.</p>
                     </div>
                 </div>
             </div>
@@ -446,82 +428,89 @@
         <!-- Broadcast & Cast -->
         <section class="section-page hidden" id="page-broadcast">
             <div class="hero">
-                <h2>Broadcast & Cast</h2>
-                <p>Radio streams, podcasts and external audio sources</p>
+                <h2 data-i18n="hero.broadcast">Broadcast & Cast</h2>
+                <p data-i18n="hero.broadcast_sub">Radio streams, podcasts and external audio sources</p>
                 <div class="hero-meta" id="broadcast-meta"></div>
-            </div>
-            <div class="panel">
-                <div class="panel-header">Add Source</div>
-                <div class="panel-row">
-                    <span class="panel-label">URL</span>
-                    <input type="url" id="source-url-input" class="panel-input" placeholder="Paste radio stream, podcast RSS or audio URL here..." style="max-width:500px">
-                    <button class="btn btn-primary btn-sm" onclick="addSource()">Add</button>
-                </div>
-                <div id="source-add-result" class="panel-result"></div>
             </div>
             <div class="section">
                 <div class="section-header">
-                    <h3>Sources</h3>
+                    <h3 data-i18n="broadcast.sources">Sources</h3>
                     <span class="sub" id="sources-count">--</span>
                 </div>
                 <div id="sources-list"></div>
             </div>
+            <div class="panel">
+                <div class="panel-header" data-i18n="broadcast.add_source">Add Source</div>
+                <div class="panel-row">
+                    <label for="source-url-input" class="panel-label" data-i18n="qh.ui.source_url">URL</label>
+                    <input type="url" id="source-url-input" class="panel-input qh-control-xl" placeholder="Paste radio stream, podcast RSS or audio URL here..." data-i18n="qh.legacy.source_hint">
+                    <button type="button" class="btn btn-primary btn-sm" id="qh-add-source" data-qh-click="add-source" data-i18n="common.add">Add</button>
+                </div>
+                <div id="source-add-result" class="panel-result" role="status" aria-live="polite"></div>
+            </div>
             <div id="episode-view" class="panel hidden">
-                <div class="panel-header" id="episode-source-name"></div>
+                <div class="panel-header"><span id="episode-source-name"></span><button type="button" class="btn btn-ghost" data-qh-click="qh-close-episodes" data-i18n="common.close">Close</button></div>
                 <div id="episodes-list"></div>
             </div>
         </section>
 
         <!-- Settings -->
         <section class="section-page hidden" id="page-settings">
-            <div class="hero"><h2>Settings</h2><p>Configure all aspects of your Michi Micro Server</p></div>
+            <div class="hero"><h2 data-i18n="nav.settings">Settings</h2><p data-i18n="qh.find.intro">Find the setting you need.</p></div>
+            <div class="qh-settings-finder">
+                <label for="qh-settings-query" class="qh-visually-hidden" data-i18n="qh.find.search">Search settings</label>
+                <div class="qh-settings-search"><span class="ui-icon fluent-search" aria-hidden="true"></span><input type="search" id="qh-settings-query" class="panel-input" data-i18n="qh.find.search" placeholder="Search settings" autocomplete="off" maxlength="160" aria-controls="qh-settings-results"></div>
+                <div id="qh-settings-result-count" role="status" aria-live="polite"></div>
+                <div id="qh-settings-results" hidden></div>
+            </div>
+            <button type="button" id="qh-settings-back" class="btn btn-ghost" hidden><span class="ui-icon fluent-back" aria-hidden="true"></span><span data-i18n="qh.find.back">All settings</span></button>
 
             <div class="settings-layout">
                 <!-- Secondary Navigation Rail -->
-                <aside class="settings-rail" aria-label="Settings Categories">
+                <aside class="settings-rail" aria-label="Settings Categories" data-i18n-label="qh.ui.categories">
                     <div class="settings-rail-mobile-wrap">
-                        <select id="settings-rail-mobile" class="panel-input settings-mobile-select" onchange="switchSettingsTab(this.value)">
-                            <option value="overview">📊 Overview</option>
-                            <option value="general">⚙️ General</option>
-                            <option value="library">📚 Library</option>
-                            <option value="streaming">🎵 Playback & Streaming</option>
-                            <option value="devices">📻 Devices & Multiroom</option>
-                            <option value="integrations">🔌 Integrations</option>
-                            <option value="maintenance">🛡️ Maintenance & Updates</option>
-                            <option value="advanced">🧪 Advanced</option>
+                        <select aria-label="Settings categories" data-i18n-label="qh.ui.categories" id="settings-rail-mobile" class="panel-input settings-mobile-select" data-qh-change="switch-settings-tab-this-value">
+                            <option value="overview" data-i18n="settings.rail_overview">Overview</option>
+                            <option value="general" data-i18n="settings.general">General</option>
+                            <option value="library" data-i18n="nav.library">Library</option>
+                            <option value="streaming" data-i18n="settings.rail_playback">Playback & Streaming</option>
+                            <option value="devices" data-i18n="settings.rail_devices">Devices & Multiroom</option>
+                            <option value="integrations" data-i18n="settings.rail_integrations">Integrations</option>
+                            <option value="maintenance" data-i18n="settings.rail_maintenance">Maintenance & Updates</option>
+                            <option value="advanced" data-i18n="settings.rail_advanced">Advanced</option>
                         </select>
                     </div>
-                    <nav class="settings-rail-nav" role="tablist" aria-label="Settings categories">
-                        <button class="settings-rail-item active" role="tab" aria-selected="true" data-stab="overview" onclick="switchSettingsTab('overview')">
-                            <span class="rail-icon">📊</span>
+                    <nav class="settings-rail-nav" role="tablist" aria-label="Settings categories" data-i18n-label="qh.ui.categories">
+                        <button class="settings-rail-item active" role="tab" aria-selected="true" data-stab="overview" data-qh-click="switch-settings-tab-overview">
+                            <span class="rail-icon fluent-icon fluent-overview" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_overview">Overview</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="general" onclick="switchSettingsTab('general')">
-                            <span class="rail-icon">⚙️</span>
+                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="general" data-qh-click="switch-settings-tab-general">
+                            <span class="rail-icon fluent-icon fluent-general" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_general">General</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="library" onclick="switchSettingsTab('library')">
-                            <span class="rail-icon">📚</span>
+                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="library" data-qh-click="switch-settings-tab-library">
+                            <span class="rail-icon fluent-icon fluent-library" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_library">Library</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="streaming" onclick="switchSettingsTab('streaming')">
-                            <span class="rail-icon">🎵</span>
+                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="streaming" data-qh-click="switch-settings-tab-streaming">
+                            <span class="rail-icon fluent-icon fluent-streaming" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_streaming">Playback & Streaming</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="devices" onclick="switchSettingsTab('devices')">
-                            <span class="rail-icon">📻</span>
+                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="devices" data-qh-click="switch-settings-tab-devices">
+                            <span class="rail-icon fluent-icon fluent-devices" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_devices">Devices & Multiroom</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="integrations" onclick="switchSettingsTab('integrations')">
-                            <span class="rail-icon">🔌</span>
+                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="integrations" data-qh-click="switch-settings-tab-integrations">
+                            <span class="rail-icon fluent-icon fluent-integrations" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_integrations">Integrations</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="maintenance" onclick="switchSettingsTab('maintenance')">
-                            <span class="rail-icon">🛡️</span>
+                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="maintenance" data-qh-click="switch-settings-tab-maintenance">
+                            <span class="rail-icon fluent-icon fluent-maintenance" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_maintenance">Maintenance</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="advanced" onclick="switchSettingsTab('advanced')">
-                            <span class="rail-icon">🧪</span>
+                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="advanced" data-qh-click="switch-settings-tab-advanced">
+                            <span class="rail-icon fluent-icon fluent-advanced" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_advanced">Advanced</span>
                         </button>
                     </nav>
@@ -532,57 +521,60 @@
                     <!-- 1. Overview -->
                     <div class="stab-content active" id="stab-overview">
                         <div class="panel">
-                            <div class="panel-header">Server Identity</div>
-                            <div class="panel-row"><span class="panel-label">Version</span><span class="panel-mono" style="flex:1" id="settings-version">--</span></div>
-                            <div class="panel-row"><span class="panel-label">Commit</span><span class="panel-mono" style="flex:1" id="settings-commit">--</span></div>
-                            <div class="panel-row"><span class="panel-label">Platform</span><span class="panel-mono" style="flex:1" id="settings-platform">--</span></div>
-                            <div class="panel-row"><span class="panel-label">Port</span><span class="panel-mono" style="flex:1" id="settings-port">--</span></div>
-                            <div class="panel-row"><span class="panel-label">FFmpeg</span><span id="settings-ffmpeg" style="flex:1">--</span></div>
-                            <div class="panel-row"><span class="panel-label">Auth</span><span id="settings-auth" class="badge disabled">--</span></div>
+                            <div class="panel-header" data-i18n="qh.legacy.server_identity">Server Identity</div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.ui.version">Version</span><span class="panel-mono qh-fill" id="settings-version">--</span></div>
+                            <details class="qh-details"><summary data-i18n="qh.find.details">Technical details</summary>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.commit">Commit</span><span class="panel-mono qh-fill" id="settings-commit">--</span></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.platform">Platform</span><span class="panel-mono qh-fill" id="settings-platform">--</span></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="settings.port">Port</span><span class="panel-mono qh-fill" id="settings-port">--</span></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="settings.ffmpeg">FFmpeg</span><span class="qh-fill" id="settings-ffmpeg">--</span></div>
+                            </details>
+                            <div class="panel-row"><span class="panel-label" data-i18n="settings.auth">Auth</span><span id="settings-auth" class="badge disabled">--</span></div>
                         </div>
+                        <div id="qh-settings-index" class="qh-settings-index"></div>
                     </div>
 
                     <!-- 2. General -->
                     <div class="stab-content hidden" id="stab-general">
                         <div class="panel">
-                            <div class="panel-header">Language</div>
+                            <div class="panel-header" data-i18n="settings.language">Language</div>
                             <div class="panel-row">
-                                <span class="panel-label">UI Language</span>
-                                <select id="lang-select" class="panel-input" style="max-width:240px" onchange="setLanguage(this.value)">
-                                    <option value="en">🇬🇧 English</option>
-                                    <option value="es">🇪🇸 Español</option>
-                                    <option value="pt">🇧🇷 Português</option>
-                                    <option value="de">🇩🇪 Deutsch</option>
-                                    <option value="fr">🇫🇷 Français</option>
-                                    <option value="it">🇮🇹 Italiano</option>
-                                    <option value="ru">🇷🇺 Русский</option>
-                                    <option value="zh">🇨🇳 中文</option>
-                                    <option value="ja">🇯🇵 日本語</option>
+                                <label for="lang-select" class="panel-label" data-i18n="settings.language">UI Language</label>
+                                <select id="lang-select" class="panel-input qh-control-md" data-qh-change="set-language-this-value" disabled>
+                                    <option value="en">English</option>
+                                    <option value="es">Español</option>
+                                    <option value="pt">Português</option>
+                                    <option value="de">Deutsch</option>
+                                    <option value="fr">Français</option>
+                                    <option value="it">Italiano</option>
+                                    <option value="ru">Русский</option>
+                                    <option value="zh">中文</option>
+                                    <option value="ja">日本語</option>
                                 </select>
                             </div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Appearance</div>
+                            <div class="panel-header" data-i18n="qh.field.theme">Appearance</div>
                             <div class="panel-row">
-                                <span class="panel-label">Theme</span>
-                                <div class="theme-options" role="group" aria-label="Color theme">
-                                    <button type="button" data-theme-option="dark" onclick="setTheme('dark', true)">Dark</button>
-                                    <button type="button" data-theme-option="light" onclick="setTheme('light', true)">Light</button>
-                                    <button type="button" data-theme-option="system" onclick="setTheme('system', true)">System</button>
+                                <span class="panel-label" data-i18n="settings.theme">Theme</span>
+                                <div class="theme-options" role="group" aria-label="Color theme" data-i18n-label="settings.theme">
+                                    <button type="button" data-theme-option="dark" data-qh-click="set-theme-dark-true" disabled data-i18n="qh.ui.dark">Dark</button>
+                                    <button type="button" data-theme-option="light" data-qh-click="set-theme-light-true" disabled data-i18n="qh.ui.light">Light</button>
+                                    <button type="button" data-theme-option="system" data-qh-click="set-theme-system-true" disabled data-i18n="qh.ui.system">System</button>
                                 </div>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Cover Art</span>
-                                <select id="settings-cover-art" class="panel-input" style="max-width:200px" onchange="saveSetting('cover_art_enabled', this.value === 'true')">
-                                    <option value="true">Enabled</option>
-                                    <option value="false">Disabled</option>
+                                <label for="settings-cover-art" class="panel-label" data-i18n="settings.cover_art">Cover Art</label>
+                                <select id="settings-cover-art" class="panel-input qh-control-sm" data-qh-change="save-setting-cover-art-enabled-this-value-true" disabled>
+                                    <option value="true" data-i18n="qh.ui.enabled">Enabled</option>
+                                    <option value="false" data-i18n="qh.ui.disabled">Disabled</option>
                                 </select>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Sidebar Default</span>
-                                <select id="settings-sidebar-collapsed" class="panel-input" style="max-width:200px" onchange="saveSetting('sidebar_collapsed', this.value === 'true')">
-                                    <option value="false">Expanded</option>
-                                    <option value="true">Collapsed</option>
+                                <label for="settings-sidebar-collapsed" class="panel-label" data-i18n="qh.ui.sidebar">Sidebar Default</label>
+                                <select id="settings-sidebar-collapsed" class="panel-input qh-control-sm" data-qh-change="save-setting-sidebar-collapsed-this-value-true" disabled>
+                                    <option value="false" data-i18n="qh.ui.expanded">Expanded</option>
+                                    <option value="true" data-i18n="qh.ui.collapsed">Collapsed</option>
                                 </select>
                             </div>
                         </div>
@@ -591,17 +583,18 @@
                     <!-- 3. Library -->
                     <div class="stab-content hidden" id="stab-library">
                         <div class="panel">
-                            <div class="panel-header">Music Paths</div>
+                            <div class="panel-header" data-i18n="settings.music_paths">Music Paths</div>
                             <div id="settings-music-paths" class="panel-mono">--</div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Scan</div>
-                            <div class="panel-row"><span class="panel-label">Watcher</span><span id="settings-watcher-status" class="badge">--</span></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" onclick="handleScan()">Start Scan Now</button></div>
+                            <div class="panel-header" data-i18n="nav.scan">Scan</div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.ui.watcher">Watcher</span><span id="settings-watcher-status" class="badge">--</span></div>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm qh-scan-action" id="qh-settings-scan" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button></div>
+                            <div class="qh-scan-result" role="status" aria-live="polite"></div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Supported Formats</div>
-                            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+                            <div class="panel-header" data-i18n="settings.supported_formats">Supported Formats</div>
+                            <div class="qh-format-list">
                                 <span class="badge format" data-format="flac">FLAC</span>
                                 <span class="badge format" data-format="wav">WAV</span>
                                 <span class="badge format" data-format="mp3">MP3</span>
@@ -609,82 +602,96 @@
                                 <span class="badge format" data-format="ogg">OGG</span>
                                 <span class="badge format" data-format="opus">OPUS</span>
                                 <span class="badge format" data-format="m4a">M4A</span>
-                                <span class="badge disabled" style="text-decoration:line-through">AIFF</span>
-                                <span class="badge disabled" style="text-decoration:line-through">DSF</span>
-                                <span class="badge disabled" style="text-decoration:line-through">DFF</span>
+                                <span class="badge disabled qh-format-unavailable">AIFF</span>
+                                <span class="badge disabled qh-format-unavailable">DSF</span>
+                                <span class="badge disabled qh-format-unavailable">DFF</span>
                             </div>
-                            <p style="color:var(--text-dim);font-size:.72rem;margin-top:8px">AIFF, DSF and DFF are excluded. Use Michi Big Server for those formats.</p>
+                            <p data-i18n="qh.legacy.formats_excluded" class="qh-format-help">AIFF, DSF and DFF are excluded. Use Michi Big Server for those formats.</p>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Upload File</div>
-                            <div class="panel-row"><span class="panel-label">File</span><input type="file" id="settings-file-input" class="panel-input"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" onclick="uploadFile()">Upload</button></div>
+                            <div class="panel-header" data-i18n="qh.legacy.upload">Upload File</div>
+                            <div class="panel-row"><label for="settings-file-input" class="panel-label" data-i18n="qh.ui.import_file">File</label><input type="file" id="settings-file-input" class="panel-input"></div>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" id="qh-upload-submit" data-qh-click="upload-file" data-i18n="qh.legacy.upload">Upload</button></div>
                             <div id="upload-progress-wrap" class="settings-progress-wrap hidden">
                                 <div class="progress-bar"><div class="fill" id="upload-progress-fill"></div></div>
-                                <span class="settings-progress-text" id="upload-progress-text"></span>
+                                <span class="settings-progress-text" id="upload-progress-text" role="status" aria-live="polite"></span>
                             </div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Sync Playlist</div>
-                            <div class="panel-row"><span class="panel-label">Name</span><input type="text" id="sync-playlist-name" class="panel-input" placeholder="Playlist name"></div>
-                            <div class="panel-row"><span class="panel-label">Track IDs</span><textarea id="sync-playlist-tracks" class="panel-input" placeholder="One UUID per line" rows="3" style="resize:vertical;min-height:60px;font-family:var(--font-mono);font-size:.72rem"></textarea></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" onclick="syncPlaylist()">Sync</button></div>
-                            <div id="sync-playlist-result" class="panel-result"></div>
+                            <div class="panel-header" data-i18n="qh.operation.playlist">Create playlist</div>
+                            <div class="panel-row"><label for="sync-playlist-name" class="panel-label" data-i18n="qh.chain.name">Name</label><input type="text" id="sync-playlist-name" class="panel-input" placeholder="Playlist name" data-i18n="qh.legacy.playlist_name"></div>
+                            <div class="qh-picker">
+                                <label for="qh-picker-query" data-i18n="search_placeholder">Search your library</label>
+                                <div class="qh-picker-search"><input id="qh-picker-query" type="search" class="panel-input" data-i18n="search_placeholder" placeholder="Search your library" data-qh-keydown="if-event-key-enter-event-prevent-default-qh-load-playlist-picker"><button type="button" class="btn btn-ghost" data-qh-click="qh-load-playlist-picker" data-i18n="search_placeholder">Search your library</button></div>
+                                <div class="qh-picker-note"><span data-i18n="qh.music.show_limit">Up to 100 songs per result</span> · <span data-i18n="qh.music.selected">Selected</span>: <span id="qh-picker-count" role="status">0</span></div>
+                                <div id="qh-playlist-picker"></div>
+                            </div>
+                            <details><summary data-i18n="qh.legacy.track_ids_advanced">Track IDs (advanced)</summary><div class="panel-row"><label class="panel-label" for="sync-playlist-tracks" data-i18n="qh.legacy.track_ids">Track IDs</label><textarea id="sync-playlist-tracks" class="panel-input qh-track-ids-input" placeholder="One UUID per line" data-i18n="qh.legacy.valid_uuid" rows="3" data-qh-change="qh-reset-picker"></textarea></div></details>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" id="qh-local-playlist-create" data-qh-click="sync-playlist" data-i18n="qh.operation.playlist">Create playlist</button></div>
+                            <div id="sync-playlist-result" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                     </div>
 
                     <!-- 4. Playback & Streaming -->
                     <div class="stab-content hidden" id="stab-streaming">
                         <div class="panel">
-                            <div class="panel-header">Stream Configuration</div>
+                            <div class="panel-header" data-i18n="settings.stream_config">Stream Configuration</div>
                             <div class="panel-row">
-                                <span class="panel-label">Profile</span>
-                                <select id="settings-stream-profile" class="panel-input" style="max-width:200px" onchange="saveSetting('stream_profile', this.value)" disabled>
-                                    <option value="" disabled selected>Loading...</option>
-                                    <option value="original">🎵 Original</option>
-                                    <option value="lossless">💎 Lossless</option>
-                                    <option value="opus96">🎧 Opus 96k</option>
-                                    <option value="opus160">🎧 Opus 160k</option>
-                                    <option value="mp3192">🎧 MP3 192k</option>
-                                    <option value="mp3320">🎧 MP3 320k</option>
+                                <label for="settings-stream-profile" class="panel-label" data-i18n="qh.field.stream_profile">Profile</label>
+                                <select id="settings-stream-profile" class="panel-input qh-control-sm" data-qh-change="save-setting-stream-profile-this-value" disabled>
+                                    <option value="" disabled selected data-i18n="common.loading">Loading...</option>
+                                    <option value="original" data-i18n="profile.original">Original</option>
+                                    <option value="lossless" data-i18n="profile.lossless">Lossless</option>
+                                    <option value="opus96">Opus 96k</option>
+                                    <option value="opus160">Opus 160k</option>
+                                    <option value="mp3192">MP3 192k</option>
+                                    <option value="mp3320">MP3 320k</option>
                                 </select>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Format Policy</span>
-                                <select id="settings-format-policy" class="panel-input" style="max-width:200px" onchange="saveSetting('format_policy', this.value)" disabled>
-                                    <option value="" disabled selected>Loading...</option>
-                                    <option value="lossless">💎 Lossless (max FLAC/WAV)</option>
-                                    <option value="standard">📦 Standard only</option>
-                                    <option value="direct">🔗 Direct play only</option>
+                                <label for="settings-format-policy" class="panel-label" data-i18n="settings.format_policy">Format Policy</label>
+                                <select id="settings-format-policy" class="panel-input qh-control-sm" data-qh-change="save-setting-format-policy-this-value" disabled>
+                                    <option value="" disabled selected data-i18n="common.loading">Loading...</option>
+                                    <option value="lossless" data-i18n="qh.ui.lossless_max">Lossless (max FLAC/WAV)</option>
+                                    <option value="standard" data-i18n="qh.ui.standard_only">Standard only</option>
+                                    <option value="direct" data-i18n="qh.ui.direct_only">Direct play only</option>
                                 </select>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Remote Bitrate Ceiling</span>
-                                <select id="settings-max-remote-bitrate" class="panel-input" style="max-width:200px" onchange="saveSetting('max_remote_bitrate', parseInt(this.value, 10))" disabled>
-                                    <option value="" disabled selected>Loading...</option>
-                                    <option value="64000">64 kbps (Mobile Saver)</option>
-                                    <option value="96000">96 kbps (Eco Opus)</option>
-                                    <option value="128000">128 kbps (Standard)</option>
-                                    <option value="192000">192 kbps (High Quality)</option>
-                                    <option value="320000">320 kbps (Maximum MP3)</option>
-                                    <option value="20000000">Lossless / Unlimited</option>
+                                <label for="settings-max-remote-bitrate" class="panel-label" data-i18n="qh.field.max_remote_bitrate">Remote Bitrate Ceiling</label>
+                                <select id="settings-max-remote-bitrate" class="panel-input qh-control-sm" data-qh-change="save-setting-max-remote-bitrate-parse-int-this-value-10" disabled>
+                                    <option value="" disabled selected data-i18n="common.loading">Loading...</option>
+                                    <option value="64000">64 kbps</option>
+                                    <option value="96000">96 kbps</option>
+                                    <option value="128000">128 kbps</option>
+                                    <option value="192000">192 kbps</option>
+                                    <option value="320000">320 kbps</option>
+                                    <option value="20000000">20 Mbps</option>
                                 </select>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">FFmpeg</span>
+                                <span class="panel-label" data-i18n="settings.ffmpeg">FFmpeg</span>
                                 <span id="settings-ffmpeg-avail" class="badge">--</span>
                             </div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Transfer Playback State</div>
-                            <div class="panel-row"><span class="panel-label">Track ID</span><input type="text" id="handoff-track-id" class="panel-input" placeholder="UUID"></div>
-                            <div class="panel-row"><span class="panel-label">Position</span><input type="number" id="handoff-position" class="panel-input" value="0" style="width:120px"></div>
-                            <div class="panel-row"><span class="panel-label">Playing</span><input type="checkbox" id="handoff-playing" checked style="accent-color:var(--primary);width:18px;height:18px"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" onclick="transferHandoff()">Transfer State to Server</button></div>
-                            <div id="handoff-result" class="panel-result"></div>
+                            <div class="panel-header" data-i18n="qh.handoff.title">Continue on the server</div>
+                            <p data-i18n="qh.handoff.help">Send the current song and position to the server. This does not itself confirm output routing or stop browser audio.</p>
+                            <button type="button" class="btn btn-ghost" data-qh-click="qh-fill-handoff" data-i18n="qh.handoff.select">Use current browser song</button>
+                            <p id="qh-handoff-selection" role="status"></p>
+                            <button type="button" class="btn btn-ghost" data-qh-click="show-output-selector-modal-true" data-i18n="qh.output.title">Choose audio output</button>
+                            <p id="qh-handoff-output" role="status"></p>
+                            <button type="button" class="btn btn-primary" id="qh-handoff-send" data-qh-click="qh-confirm-handoff" data-i18n="qh.handoff.send">Send playback state</button>
+                            <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary>
+                            <div class="panel-row"><label for="handoff-track-id" class="panel-label" data-i18n="qh.ui.handoff_track">Track ID</label><input type="text" id="handoff-track-id" class="panel-input" placeholder="UUID"></div>
+                            <div class="panel-row"><label for="handoff-position" class="panel-label" data-i18n="qh.ui.handoff_position">Position</label><input type="number" id="handoff-position" class="panel-input qh-input-120" value="0"></div>
+                            <div class="panel-row"><label for="handoff-playing" class="panel-label" data-i18n="qh.ui.handoff_playing">Playing</label><input type="checkbox" id="handoff-playing" checked class="qh-checkbox"></div>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-ghost" id="qh-handoff-manual" data-qh-click="transfer-handoff" data-i18n="qh.handoff.send">Transfer State to Server</button></div>
+                            </details>
+                            <div id="handoff-result" class="panel-result" role="status"></div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Current State</div>
+                            <div class="panel-header" data-i18n="qh.legacy.current_state">Current State</div>
                             <div id="handoff-current-state" class="panel-mono">--</div>
                         </div>
                     </div>
@@ -695,19 +702,19 @@
                         <!-- Trust Architecture V2: Michi Home Trust & Roster -->
                         <div class="panel" id="home-trust-panel">
                             <div class="panel-header devices-panel-header">
-                                <span>Michi Home Trust (V2)</span>
-                                <span id="home-trust-badge" class="badge badge-success">Root Authority Active</span>
+                                <span data-i18n="qh.operation.trust">Michi Home Trust (V2)</span>
+                                <span id="home-trust-badge" class="badge disabled" role="status" aria-live="polite">—</span>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Home ID</span>
+                                <span class="panel-label" data-i18n="qh.legacy.home_id">Home ID</span>
                                 <span id="home-id-val" class="panel-mono text-sm">--</span>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Root Authority Key</span>
+                                <span class="panel-label" data-i18n="qh.legacy.root_key">Root Authority Key</span>
                                 <span id="home-root-pk-val" class="panel-mono text-sm">--</span>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Server Membership</span>
+                                <span class="panel-label" data-i18n="qh.legacy.membership">Server Membership</span>
                                 <span id="home-server-role-val" class="badge">--</span>
                             </div>
                         </div>
@@ -715,105 +722,113 @@
                         <!-- Home Device Roster & Security -->
                         <div class="panel" id="home-roster-panel">
                             <div class="panel-header devices-panel-header">
-                                <span>Home Device Roster & Revocations</span>
-                                <button class="btn btn-ghost btn-sm" id="btn-refresh-roster" onclick="refreshHomeRoster()">Refresh Roster</button>
+                                <span data-i18n="qh.legacy.roster">Home Device Roster & Revocations</span>
+                                <button class="btn btn-ghost btn-sm" id="btn-refresh-roster" data-qh-click="refresh-home-roster" data-i18n="qh.legacy.refresh_roster">Refresh Roster</button>
                             </div>
                             <div id="home-roster-list" class="panel-result"></div>
                         </div>
 
                         <div class="panel">
                             <div class="panel-header devices-panel-header">
-                                <span>Discovered Receivers & Devices</span>
-                                <span id="discovery-status-badge" class="discovery-status-badge discovery-status-badge--unavailable"><span class="discovery-status-dot"></span><span id="discovery-status-text">Discovery unavailable</span></span>
+                                <span data-i18n="qh.operation.devices">Discovered Receivers & Devices</span>
+                                <span id="discovery-status-badge" class="discovery-status-badge discovery-status-badge--unavailable"><span class="discovery-status-dot"></span><span id="discovery-status-text">—</span></span>
                             </div>
                             <div class="panel-row">
                                 <span class="panel-label"></span>
                                 <div class="devices-refresh-controls">
-                                    <button class="btn btn-primary btn-sm" id="btn-refresh-devices">Refresh Devices</button>
+                                    <button class="btn btn-primary btn-sm" id="btn-refresh-devices" data-qh-action="receivers.discover" data-qh-click="discover-devices-false" data-i18n="qh.link.refresh">Refresh Devices</button>
                                     <span id="devices-last-updated" class="device-card__meta devices-last-updated"></span>
                                 </div>
                             </div>
                             <div id="discover-result" class="panel-result devices-panel-result"></div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Room Groups</div>
-                            <div class="panel-row"><span class="panel-label">Name</span><input type="text" id="rg-name" class="panel-input" placeholder="Downstairs"></div>
-                            <div class="panel-row"><span class="panel-label">Mode</span><select id="rg-mode" class="panel-input"><option value="relax">Relax</option><option value="party">Party</option><option value="custom">Custom</option></select></div>
-                            <div class="panel-row"><span class="panel-label">Receivers</span><input type="text" id="rg-receivers" class="panel-input" placeholder="comma-separated IDs"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" onclick="createRoomGroup()">Create Room Group</button></div>
+                            <div class="panel-header" data-i18n="qh.operation.rooms">Room Groups</div>
+                            <div class="panel-row"><label for="rg-name" class="panel-label" data-i18n="qh.chain.name">Name</label><input type="text" id="rg-name" class="panel-input" placeholder=""></div>
+                            <div class="panel-row"><label for="rg-mode" class="panel-label" data-i18n="qh.ui.room_mode">Mode</label><select id="rg-mode" class="panel-input"><option value="relax" data-i18n="qh.legacy.relax">Relax</option><option value="party" data-i18n="qh.legacy.party">Party</option><option value="custom" data-i18n="qh.legacy.custom">Custom</option></select></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.room.receivers">Choose receivers</span><button type="button" class="btn btn-ghost" data-qh-click="qh-load-room-picker" data-i18n="qh.link.refresh">Refresh devices</button></div>
+                            <div id="qh-room-picker" aria-live="polite"></div>
+                            <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><label for="rg-receivers" data-i18n="qh.legacy.receiver_ids">Receiver IDs</label><input type="text" id="rg-receivers" class="panel-input" placeholder="comma-separated IDs" data-i18n="qh.legacy.ids_hint"></details>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary" id="qh-room-create" data-qh-click="create-room-group" data-i18n="qh.room.create">Create room group</button></div>
+                            <p id="qh-room-result" role="status" class="panel-result"></p>
                         </div>
                         <div class="section">
-                            <div class="section-header"><h3>Room Groups</h3></div>
+                            <div class="section-header"><h3 data-i18n="qh.operation.rooms">Room Groups</h3></div>
                             <div id="room-groups-list"></div>
                         </div>
                     </div>
 
                     <!-- 6. Integrations -->
                     <div class="stab-content hidden" id="stab-integrations">
+                        <p data-i18n="qh.service.scrobble_help">Scrobbling sends listening information to external services. Configure only providers you wish to use.</p>
+                        <button class="btn btn-ghost btn-sm" type="button" data-qh-click="load-integrations" data-i18n="qh.service.refresh">Refresh services</button>
                         <div class="panel">
-                            <div class="panel-header">Audio Scrobbling</div>
+                            <div class="panel-header" data-i18n="settings.scrobbling">Audio Scrobbling</div>
                             <div class="panel-row">
-                                <span class="panel-label">Scrobbling</span>
-                                <select id="settings-scrobble-toggle" class="panel-input" style="max-width:200px" onchange="saveSetting('scrobble_enabled', this.value === 'true')" disabled>
-                                    <option value="" disabled selected>Loading...</option>
-                                    <option value="false">Disabled</option>
-                                    <option value="true">Enabled</option>
+                                <label for="settings-scrobble-toggle" class="panel-label" data-i18n="settings.scrobbling">Scrobbling</label>
+                                <select id="settings-scrobble-toggle" class="panel-input qh-control-sm" data-qh-change="qh-request-setting-change-scrobble-enabled-this-value-true" disabled>
+                                    <option value="" disabled selected data-i18n="common.loading">Loading...</option>
+                                    <option value="false" data-i18n="qh.ui.disabled">Disabled</option>
+                                    <option value="true" data-i18n="qh.ui.enabled">Enabled</option>
                                 </select>
                             </div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">ListenBrainz Integration</div>
+                            <div class="panel-header" data-i18n="qh.operation.listenbrainz">ListenBrainz Integration</div>
                             <div class="panel-row">
-                                <span class="panel-label">Status</span>
-                                <span id="settings-lb-status" class="badge disabled">Not Configured</span>
+                                <span class="panel-label" data-i18n="qh.ui.status">Status</span>
+                                <span id="settings-lb-status" class="badge disabled">—</span>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">User Token</span>
-                                <input type="password" id="settings-lb-token" class="panel-input" placeholder="ListenBrainz user token" autocomplete="off" style="max-width:280px">
-                            </div>
-                            <div class="panel-row">
-                                <span class="panel-label"></span>
-                                <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
-                                    <button class="btn btn-primary btn-sm" onclick="saveListenBrainzToken()">Connect ListenBrainz</button>
-                                    <button class="btn btn-ghost btn-sm" onclick="testListenBrainz()">Test Connection</button>
-                                    <button id="settings-lb-disconnect" class="btn btn-danger btn-sm" onclick="disconnectListenBrainz()">Disconnect</button>
-                                </div>
-                            </div>
-                            <div id="settings-lb-result" class="panel-result"></div>
-                        </div>
-                        <div class="panel">
-                            <div class="panel-header">Last.fm Integration (Beta)</div>
-                            <div class="panel-row">
-                                <span class="panel-label">Status</span>
-                                <span id="settings-lfm-status" class="badge disabled">Not Configured</span>
-                            </div>
-                            <div class="panel-row">
-                                <span class="panel-label">Session Key</span>
-                                <input type="password" id="settings-lfm-token" class="panel-input" placeholder="32-character session key" autocomplete="off" style="max-width:280px">
+                                <label for="settings-lb-token" class="panel-label" data-i18n="qh.ui.user_token">User Token</label>
+                                <input type="password" id="settings-lb-token" class="panel-input qh-control-lg" placeholder="ListenBrainz user token" data-i18n="qh.ui.user_token" autocomplete="off" disabled>
                             </div>
                             <div class="panel-row">
                                 <span class="panel-label"></span>
-                                <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
-                                    <button class="btn btn-primary btn-sm" onclick="saveLastFmToken()">Save Last.fm Session</button>
-                                    <button class="btn btn-ghost btn-sm" onclick="testLastFm()">Test Connection</button>
-                                    <button id="settings-lfm-disconnect" class="btn btn-danger btn-sm" onclick="disconnectLastFm()">Disconnect</button>
+                                <div class="qh-wrap-actions">
+                                    <button class="btn btn-primary btn-sm" data-qh-click="save-listen-brainz-token" disabled data-i18n="qh.legacy.listenbrainz_connect">Connect ListenBrainz</button>
+                                    <button class="btn btn-ghost btn-sm" data-qh-click="test-listen-brainz" disabled data-i18n="qh.service.test">Test Connection</button>
+                                    <button id="settings-lb-disconnect" class="btn btn-danger btn-sm" data-qh-click="disconnect-listen-brainz" disabled hidden data-i18n="qh.service.remove">Disconnect</button>
                                 </div>
                             </div>
-                            <div class="panel-row" style="font-size:0.75rem;color:var(--text-muted)">
-                                <span>Requires server MICHI_LASTFM_API_KEY and MICHI_LASTFM_SHARED_SECRET.</span>
+                            <div id="settings-lb-result" class="panel-result" role="status" aria-live="polite"></div>
+                        </div>
+                        <div class="panel">
+                            <div class="panel-header" data-i18n="qh.operation.lastfm">Last.fm Integration (Beta)</div>
+                            <div class="panel-row">
+                                <span class="panel-label" data-i18n="qh.ui.status">Status</span>
+                                <span id="settings-lfm-status" class="badge disabled">—</span>
                             </div>
-                            <div id="settings-lfm-result" class="panel-result"></div>
+                            <div class="panel-row">
+                                <label for="settings-lfm-token" class="panel-label" data-i18n="qh.ui.session_key">Session Key</label>
+                                <input type="password" id="settings-lfm-token" class="panel-input qh-control-lg" placeholder="32-character session key" data-i18n="qh.legacy.lastfm_hint" autocomplete="off" disabled>
+                            </div>
+                            <div class="panel-row">
+                                <span class="panel-label"></span>
+                                <div class="qh-wrap-actions">
+                                    <button class="btn btn-primary btn-sm" data-qh-click="save-last-fm-token" disabled data-i18n="qh.legacy.lastfm_save">Save Last.fm Session</button>
+                                    <button class="btn btn-ghost btn-sm" data-qh-click="test-last-fm" disabled data-i18n="qh.service.test">Test Connection</button>
+                                    <button id="settings-lfm-disconnect" class="btn btn-danger btn-sm" data-qh-click="disconnect-last-fm" disabled hidden data-i18n="qh.service.remove">Disconnect</button>
+                                </div>
+                            </div>
+                            <div class="panel-row qh-small-muted">
+                                <span data-i18n="qh.service.lastfm_help">Requires server MICHI_LASTFM_API_KEY and MICHI_LASTFM_SHARED_SECRET.</span>
+                            </div>
+                            <div id="settings-lfm-result" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Webhook Configuration</div>
-                            <div class="panel-row"><span class="panel-label">URL</span><input type="url" id="webhook-url" class="panel-input" placeholder="https://example.com/hook"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" onclick="setWebhook()">Set</button><button class="btn btn-ghost btn-sm" onclick="testWebhook()">Test</button><button class="btn btn-ghost btn-sm" onclick="deleteWebhook()">Clear</button></div>
-                            <div id="webhook-status" class="panel-result"></div>
+                            <div class="panel-header" data-i18n="settings.webhook">Webhook</div>
+                            <p data-i18n="qh.service.webhook_help">The destination may contain secrets and is not displayed. Testing sends a real request.</p>
+                            <p id="qh-webhook-state" role="status">—</p>
+                            <div class="panel-row"><label for="webhook-url" class="panel-label" data-i18n="qh.service.destination">URL</label><input type="password" id="webhook-url" autocomplete="off" disabled class="panel-input" placeholder="https://example.com/hook"></div>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" data-qh-click="set-webhook" disabled data-i18n="qh.service.save">Set</button><button class="btn btn-ghost btn-sm" data-qh-click="test-webhook" disabled data-i18n="qh.service.test">Test</button><button class="btn btn-ghost btn-sm" data-qh-click="delete-webhook" disabled hidden data-i18n="qh.service.remove">Clear</button></div>
+                            <div id="webhook-status" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Home Assistant (MQTT)</div>
-                            <div class="panel-row"><span class="panel-label">Auto-Discovery</span><span id="ha-discovery-status" class="badge">Checking...</span></div>
-                            <div class="panel-row"><span class="panel-label">Prefix</span><span class="panel-mono">homeassistant/ / michi/</span></div>
+                            <div class="panel-header" data-i18n="qh.operation.ha">Home Assistant (MQTT)</div>
+                            <p data-i18n="qh.service.ha_help">Read-only status. Configure MICHI_MQTT_HOST in the server environment.</p>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.auto_discovery">Auto-Discovery</span><span id="ha-discovery-status" class="badge disabled">—</span></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.prefix">Prefix</span><span class="panel-mono">homeassistant/ / michi/</span></div>
                         </div>
                     </div>
 
@@ -822,166 +837,168 @@
                         <div class="panel">
                             <div class="panel-header" data-i18n="settings.updates">Updates & System</div>
                             <div class="panel-row">
-                                <span class="panel-label">Installed Version</span>
+                                <span class="panel-label" data-i18n="qh.legacy.installed_version">Installed Version</span>
                                 <span class="panel-mono" id="update-current-version">--</span>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Update Channel</span>
-                                <select id="update-channel-select" class="panel-input" style="max-width:200px" onchange="checkUpdateStatus(this.value)" disabled>
-                                    <option value="" disabled selected>Loading...</option>
-                                    <option value="stable">Stable (Releases)</option>
-                                    <option value="preview">Preview (RC & Betas)</option>
+                                <label for="update-channel-select" class="panel-label" data-i18n="qh.ui.update_channel">Versions to check</label><p data-i18n="qh.maint.update_help">Filter releases only; checking does not install or restart anything.</p>
+                                <select id="update-channel-select" class="panel-input qh-control-sm" data-qh-change="check-update-status-this-value" disabled>
+                                    <option value="" disabled selected data-i18n="common.loading">Loading...</option>
+                                    <option value="stable" data-i18n="qh.legacy.stable">Stable (Releases)</option>
+                                    <option value="preview" data-i18n="qh.legacy.preview">Preview (RC & Betas)</option>
                                 </select>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Update Status</span>
-                                <span id="update-status-badge" class="badge">Checking...</span>
+                                <span class="panel-label" data-i18n="qh.legacy.update_status">Update Status</span>
+                                <span id="update-status-badge" class="badge">—</span>
                             </div>
-                            <div class="panel-row" id="update-details" style="font-size:0.8125rem;color:var(--text-2);display:none">
-                                <span class="panel-label">Latest Release</span>
-                                <div style="flex:1">
-                                    <div id="update-latest-version" style="font-weight:600;color:var(--primary)">--</div>
-                                    <div id="update-published-date" style="font-size:0.75rem;color:var(--text-3);margin-top:2px">--</div>
+                            <div class="panel-row qh-update-initial" id="update-details">
+                                <span class="panel-label" data-i18n="qh.legacy.latest_release">Latest Release</span>
+                                <div class="qh-fill">
+                                    <div id="update-latest-version" class="qh-update-version">--</div>
+                                    <div id="update-published-date" class="qh-update-date">--</div>
                                 </div>
                             </div>
-                            <div class="panel-row" id="update-guidance-row" style="font-size:0.8125rem;color:var(--text-2);display:none">
-                                <span class="panel-label">Instructions</span>
-                                <div id="update-guidance" style="flex:1;background:var(--surface-3);padding:8px 12px;border-radius:6px;border:1px solid var(--border)">--</div>
+                            <div class="panel-row qh-update-initial" id="update-guidance-row">
+                                <span class="panel-label" data-i18n="qh.legacy.instructions">Instructions</span>
+                                <div id="update-guidance" class="qh-update-guidance">--</div>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label"></span>
-                                <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
-                                    <button class="btn btn-primary btn-sm" id="update-check-btn" onclick="checkForUpdates()" data-i18n="settings.check_updates" disabled>Check for Updates</button>
-                                    <a id="update-release-link" class="btn btn-ghost btn-sm" href="#" target="_blank" rel="noopener noreferrer" style="display:none">View Release Notes ↗</a>
+                                <span class="panel-label" data-i18n="qh.maint.last_checked">Last check reported</span><span id="qh-update-last">—</span>
+                                <div class="qh-wrap-actions">
+                                    <button class="btn btn-primary btn-sm" id="update-check-btn" data-qh-click="check-for-updates" data-i18n="settings.check_updates" disabled>Check for Updates</button>
+                                    <a id="update-release-link" class="btn btn-ghost btn-sm qh-initial-hidden" href="#" target="_blank" rel="noopener noreferrer"><span data-i18n="qh.legacy.release_notes">View Release Notes</span> <span class="ui-icon fluent-open" aria-hidden="true"></span></a>
                                 </div>
                             </div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Automatic Backup Scheduler</div>
+                            <div class="panel-header" data-i18n="settings.auto_backup">Automatic Backup Scheduler</div>
                             <div class="panel-row">
-                                <span class="panel-label">Auto Backup</span>
-                                <select id="settings-auto-backup" class="panel-input" style="max-width:200px" onchange="saveSetting('auto_backup_enabled', this.value === 'true')" disabled>
-                                    <option value="" disabled selected>Loading...</option>
-                                    <option value="false">Disabled</option>
-                                    <option value="true">Enabled (Automatic)</option>
+                                <label for="settings-auto-backup" class="panel-label" data-i18n="settings.auto_backup">Auto Backup</label>
+                                <select id="settings-auto-backup" class="panel-input qh-control-sm" data-qh-change="qh-request-setting-change-auto-backup-enabled-this-value-true" disabled>
+                                    <option value="" disabled selected data-i18n="common.loading">Loading...</option>
+                                    <option value="false" data-i18n="qh.ui.disabled">Disabled</option>
+                                    <option value="true" data-i18n="qh.ui.enabled">Enabled (Automatic)</option>
                                 </select>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Retention Keep</span>
-                                <input type="number" id="settings-backup-max-keep" class="panel-input" min="1" max="100" style="max-width:120px" onchange="saveSetting('backup_max_keep', parseInt(this.value, 10))">
+                                <label for="settings-backup-max-keep" class="panel-label" data-i18n="settings.backup_max_keep">Retention Keep</label>
+                                <input type="number" id="settings-backup-max-keep" class="panel-input qh-control-xs" min="1" max="100" data-qh-change="save-setting-backup-max-keep-this-value-na-n-number-this-value" disabled>
                             </div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Library Snapshot & Export</div>
-                            <p style="color:var(--text-3);font-size:.78rem;margin-bottom:8px">Records catalog statistics snapshot or downloads the complete canonical JSON backup payload.</p>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" onclick="createSnapshot()">Create Library Snapshot</button><button class="btn btn-ghost btn-sm" onclick="downloadBackup()">Download Full Backup</button></div>
-                            <div id="snapshot-result" class="panel-result"></div>
+                            <div class="panel-header" data-i18n="qh.legacy.snapshot_export">Library Snapshot & Export</div>
+                            <p class="qh-help-compact"><span data-i18n="qh.maint.snapshot_help">Statistics only; not a recoverable backup.</span> <span data-i18n="qh.maint.backup_help">JSON export of server data; does not include music files.</span></p>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" data-qh-click="create-snapshot" data-i18n="qh.legacy.snapshot">Create Library Snapshot</button><button class="btn btn-ghost btn-sm" id="qh-settings-backup" data-qh-click="download-backup" data-i18n="qh.operation.backup">Download Full Backup</button></div>
+                            <div id="snapshot-result" class="panel-result" role="status" aria-live="polite"></div>
+                            <div id="qh-backup-feedback" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Restore Backup</div>
-                            <p style="color:var(--text-3);font-size:.78rem;margin-bottom:8px">Restore database playlists, favorites, and listening history from a canonical backup file.</p>
-                            <div class="panel-row"><span class="panel-label">Backup JSON</span><input type="file" id="backup-restore-file" class="panel-input" accept=".json"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" onclick="restoreBackup()">Restore Database</button></div>
-                            <div id="backup-restore-result" class="panel-result"></div>
+                            <div class="panel-header" data-i18n="qh.operation.restore">Restore Backup</div>
+                            <p class="qh-help-compact" data-i18n="qh.legacy.restore_help">Restore database data from a canonical backup; music files are not included.</p>
+                            <div class="panel-row"><label for="backup-restore-file" class="panel-label" data-i18n="qh.ui.backup_file">Backup JSON</label><input type="file" id="backup-restore-file" class="panel-input" accept=".json"></div>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-danger btn-sm" id="qh-settings-restore" data-qh-click="restore-backup" data-i18n="qh.maint.restore_action">Restore Database</button></div>
+                            <div id="backup-restore-result" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">File Availability Check</div>
-                            <p style="color:var(--text-3);font-size:.78rem;margin-bottom:8px">Checks track file existence on local storage.</p>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" onclick="verifyIntegrity()">Check Files</button></div>
-                            <div id="integrity-result" class="panel-result"></div>
+                            <div class="panel-header" data-i18n="qh.integrity.title">Database integrity</div>
+                            <p class="qh-help-compact"><span data-i18n="qh.integrity.help">Checks the database structure and references, not the music files.</span></p>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" id="verify-integrity-btn" type="button" data-qh-click="verify-integrity" data-i18n="qh.integrity.action">Check database</button></div>
+                            <div id="integrity-result" class="panel-result" role="status" aria-live="polite" aria-atomic="true"></div>
                         </div>
                     </div>
 
                     <!-- 8. Advanced -->
                     <div class="stab-content hidden" id="stab-advanced">
                         <div class="panel">
-                            <div class="panel-header">Resource Profile & Concurrency</div>
+                            <div class="panel-header" data-i18n="qh.legacy.resource_concurrency">Resource Profile & Concurrency</div>
                             <div class="panel-row">
-                                <span class="panel-label">Profile</span>
-                                <select id="settings-resource-profile" class="panel-input" style="max-width:200px" onchange="saveSetting('resource_profile', this.value)" disabled>
-                                    <option value="" disabled selected>Loading...</option>
-                                    <option value="eco">🌱 Eco</option>
-                                    <option value="balanced">⚖️ Balanced</option>
-                                    <option value="performance">🚀 Performance</option>
+                                <label for="settings-resource-profile" class="panel-label" data-i18n="qh.field.resource_profile">Profile</label>
+                                <select id="settings-resource-profile" class="panel-input qh-control-sm" data-qh-change="save-setting-resource-profile-this-value" disabled>
+                                    <option value="" disabled selected data-i18n="common.loading">Loading...</option>
+                                    <option value="eco" data-i18n="profile.low">Eco</option>
+                                    <option value="balanced" data-i18n="profile.balanced">Balanced</option>
+                                    <option value="performance" data-i18n="settings.resource_profile">Performance</option>
                                 </select>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Scan</span>
+                                <span class="panel-label" data-i18n="nav.scan">Scan</span>
                                 <span class="panel-mono" id="settings-scan-concurrency">--</span>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Transcodes</span>
+                                <span class="panel-label" data-i18n="qh.legacy.transcodes">Transcodes</span>
                                 <span class="panel-mono" id="settings-max-transcodes">--</span>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">DB Pool</span>
+                                <span class="panel-label" data-i18n="qh.legacy.pool">DB Pool</span>
                                 <span class="panel-mono" id="settings-db-pool">--</span>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Job Workers</span>
-                                <input type="number" id="settings-job-max-concurrent" class="panel-input" min="1" max="32" style="max-width:120px" onchange="saveSetting('job_max_concurrent', parseInt(this.value, 10))">
+                                <label for="settings-job-max-concurrent" class="panel-label" data-i18n="settings.max_jobs">Job Workers</label>
+                                <input type="number" id="settings-job-max-concurrent" class="panel-input qh-control-xs" min="1" max="32" data-qh-change="save-setting-job-max-concurrent-this-value-na-n-number-this-value" disabled>
                             </div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Network Policy</div>
+                            <div class="panel-header" data-i18n="qh.legacy.network_policy">Network Policy</div>
                             <div class="panel-row">
-                                <span class="panel-label">Remote Sync</span>
-                                <select id="settings-remote-sync" class="panel-input" style="max-width:200px" onchange="saveSetting('remote_sync', this.value === 'true')" disabled>
-                                    <option value="" disabled selected>Loading...</option>
-                                    <option value="false">🔒 LAN Only (Strict)</option>
-                                    <option value="true">🌐 Allow External Peers</option>
+                                <label for="settings-remote-sync" class="panel-label" data-i18n="qh.field.remote_sync">Remote Sync</label>
+                                <select id="settings-remote-sync" class="panel-input qh-control-sm" data-qh-change="qh-request-setting-change-remote-sync-this-value-true" disabled>
+                                    <option value="" disabled selected data-i18n="common.loading">Loading...</option>
+                                    <option value="false" data-i18n="qh.legacy.lan_only">LAN Only (Strict)</option>
+                                    <option value="true" data-i18n="qh.legacy.external_peers">Allow External Peers</option>
                                 </select>
                             </div>
-                            <div class="panel-row"><span class="panel-label">CORS Origin</span><span class="panel-mono" id="settings-cors" style="flex:1">--</span></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="settings.cors">CORS Origin</span><span class="panel-mono qh-fill" id="settings-cors">--</span></div>
                             <div class="panel-row">
-                                <span class="panel-label">Development CORS</span>
-                                <select id="settings-dev-mode-select" class="panel-input" style="max-width:200px" onchange="saveSetting('dev_mode', this.value === 'true')" disabled>
-                                    <option value="" disabled selected>Loading...</option>
-                                    <option value="false">Restricted (Production Security)</option>
-                                    <option value="true">Permissive (Development CORS)</option>
+                                <label for="settings-dev-mode-select" class="panel-label" data-i18n="qh.field.dev_mode">Development CORS</label>
+                                <select id="settings-dev-mode-select" class="panel-input qh-control-sm" data-qh-change="qh-request-setting-change-dev-mode-this-value-true" disabled>
+                                    <option value="" disabled selected data-i18n="common.loading">Loading...</option>
+                                    <option value="false" data-i18n="qh.legacy.restricted">Restricted (Production Security)</option>
+                                    <option value="true" data-i18n="qh.legacy.permissive">Permissive (Development CORS)</option>
                                 </select>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Sync Node Name</span>
-                                <input type="text" id="settings-sync-name-input" class="panel-input" style="max-width:200px" onchange="saveSetting('sync_name', this.value.trim())">
+                                <label for="settings-sync-name-input" class="panel-label" data-i18n="qh.field.sync_name">Sync Node Name</label>
+                                <input type="text" id="settings-sync-name-input" class="panel-input qh-control-sm" data-qh-change="save-setting-sync-name-this-value-trim" disabled>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Add Peer</span>
-                                <div style="display:flex;gap:6px;flex-1">
-                                    <input type="text" id="settings-new-peer" class="panel-input" placeholder="http://192.168.1.50:9090">
-                                    <button class="btn btn-primary btn-sm" type="button" onclick="addSyncPeer()">Add Peer</button>
+                                <label for="settings-new-peer" class="panel-label" data-i18n="qh.ui.peer_address">Add Peer</label>
+                                <div class="qh-peer-form">
+                                    <input type="text" id="settings-new-peer" class="panel-input" disabled placeholder="http://192.168.1.50:9090">
+                                    <button class="btn btn-primary btn-sm" type="button" id="qh-add-peer" data-qh-click="add-sync-peer" disabled data-i18n="qh.ui.add_peer">Add Peer</button>
                                 </div>
                             </div>
                             <div class="panel-row">
-                                <span class="panel-label">Active Peers</span>
-                                <div id="settings-peers-list" style="flex:1;display:flex;flex-direction:column;gap:4px"></div>
+                                <span class="panel-label" data-i18n="qh.legacy.saved_addresses">Saved server addresses</span>
+                                <div id="settings-peers-list" class="qh-peer-list"></div>
                             </div>
+                            <p class="panel-result" data-i18n="qh.peer.security_help"></p>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Sync Mesh Peers & Connectivity</div>
-                            <div class="panel-row"><span class="panel-label">Configured Peers</span><span id="integ-sync-peers" class="panel-mono">--</span></div>
-                            <div class="panel-row"><span class="panel-label">Auto-Reconnect Max (s)</span><input type="number" id="settings-reconnect-delay-max" class="panel-input" min="5" max="3600" style="max-width:120px" onchange="saveSetting('reconnect_delay_max', parseInt(this.value, 10))"></div>
+                            <div class="panel-header" data-i18n="qh.legacy.sync_config">Sync Mesh Peers & Connectivity</div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.configured_peers">Configured Peers</span><span id="integ-sync-peers" class="panel-mono">--</span></div>
+                            <div class="panel-row"><label for="settings-reconnect-delay-max" class="panel-label" data-i18n="qh.field.reconnect_delay_max">Auto-Reconnect Max (s)</label><input type="number" id="settings-reconnect-delay-max" class="panel-input qh-control-xs" min="5" max="3600" data-qh-change="save-setting-reconnect-delay-max-this-value-na-n-number-this-value" disabled></div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Server Health & Capabilities</div>
-                            <div class="panel-row"><span class="panel-label">Status</span><span id="diag-status" class="badge">Checking...</span></div>
-                            <div class="panel-row"><span class="panel-label">FFmpeg Audio Core</span><span id="diag-ffmpeg" class="panel-mono">--</span></div>
-                            <div class="panel-row"><span class="panel-label">Active Transcodes</span><span id="diag-transcodes" class="panel-mono">--</span></div>
-                            <div class="panel-row"><span class="panel-label">Database Pool</span><span id="diag-db-pool" class="panel-mono">--</span></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-ghost btn-sm" onclick="loadDiagnostics()">Refresh Diagnostics</button></div>
+                            <div class="panel-header" data-i18n="qh.legacy.health_caps">Server Health & Capabilities</div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.ui.status">Status</span><span id="diag-status" class="badge">—</span></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="settings.ffmpeg">FFmpeg Audio Core</span><span id="diag-ffmpeg" class="panel-mono">--</span></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.active_transcodes">Active Transcodes</span><span id="diag-transcodes" class="panel-mono">--</span></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.pool">Database Pool</span><span id="diag-db-pool" class="panel-mono">--</span></div>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-ghost btn-sm" data-qh-click="load-diagnostics" data-i18n="qh.operation.diagnostics">Refresh Diagnostics</button></div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Capability Flags</div>
-                            <div id="diag-caps-list" class="panel-mono" style="font-size:0.75rem;line-height:1.4">Loading capabilities...</div>
+                            <div class="panel-header" data-i18n="qh.legacy.caps">Capability Flags</div>
+                            <div id="diag-caps-list" class="panel-mono qh-diagnostic-copy">—</div>
                         </div>
                         <div class="panel">
-                            <div class="panel-header">Job Queue & Workers</div>
-                            <div class="panel-row"><span class="panel-label">Max Concurrency</span><span id="jobs-max-concurrent" class="panel-mono">--</span></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-ghost btn-sm" onclick="loadJobs()">Refresh Jobs</button></div>
+                            <div class="panel-header" data-i18n="qh.legacy.jobs_workers">Job Queue & Workers</div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="settings.max_jobs">Max Concurrency</span><span id="jobs-max-concurrent" class="panel-mono">--</span></div>
+                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-ghost btn-sm" data-qh-click="load-jobs" data-i18n="qh.operation.jobs">Refresh Jobs</button></div>
                         </div>
                         <div class="section">
-                            <div class="section-header"><h3>Active & Recent Jobs</h3></div>
-                            <div id="jobs-list" style="margin-top:8px">Loading jobs...</div>
+                            <div class="section-header"><h3 data-i18n="qh.legacy.recent_jobs">Active & Recent Jobs</h3></div>
+                            <div id="jobs-list" class="qh-mt-2">—</div>
                         </div>
                     </div>
                 </div>
@@ -990,19 +1007,19 @@
 
         <!-- Status -->
         <section class="section-page hidden" id="page-status">
-            <div class="hero"><h2>Server Status</h2><p>Health and information</p></div>
+            <div class="hero"><h2 data-i18n="hero.status">Server Status</h2><p data-i18n="hero.status_sub">Health and information</p></div>
             <div class="status-grid" id="status-content"></div>
         </section>
 
         <!-- History -->
         <section class="section-page hidden" id="page-history">
-            <div class="hero"><h2>Play History</h2><p>Recently played tracks</p></div>
+            <div class="hero"><h2 data-i18n="hero.history">Play History</h2><p data-i18n="hero.history_sub">Recently played tracks</p></div>
             <div class="section">
                 <div class="section-header">
-                    <h3>History</h3>
+                    <h3 data-i18n="nav.history">History</h3>
                     <div class="section-actions">
-                        <button class="btn btn-ghost btn-sm" onclick="exportHistory()">Export</button>
-                        <button class="btn btn-ghost btn-sm" onclick="clearHistory()" style="color:var(--error)">Clear</button>
+                        <button class="btn btn-ghost btn-sm" data-qh-click="export-history" data-i18n="qh.legacy.export">Export</button>
+                        <button class="btn btn-ghost btn-sm qh-danger-text" data-qh-click="clear-history" data-i18n="qh.history.clear">Clear</button>
                     </div>
                 </div>
                 <div id="history-stats" class="history-stats"></div>
@@ -1013,49 +1030,52 @@
 
         <!-- Chains -->
         <section class="section-page hidden" id="page-chains">
-            <div class="hero"><h2>Playback Chains</h2><p>Route audio to multiple receivers</p></div>
+            <div class="hero"><h2 data-i18n="qh.chain.title">Playback routes</h2><p data-i18n="qh.chain.help">Choose music and the receivers for this route.</p></div>
             <div class="section">
                 <div class="section-header">
-                    <h3>Chains</h3>
-                    <button class="btn btn-primary btn-sm" onclick="showCreateChain()">+ New Chain</button>
+                    <h3 data-i18n="qh.chain.title">Playback routes</h3>
+                    <button class="btn btn-primary btn-sm" type="button" data-qh-click="show-create-chain"><span class="ui-icon fluent-add" aria-hidden="true"></span> <span data-i18n="qh.chain.create">Create route</span></button>
                 </div>
+                <div id="qh-chain-result" class="qh-settings-banner" role="status" aria-live="polite"></div>
                 <div id="chain-create-form" class="chain-create-form hidden">
                     <div class="panel-row">
-                        <span class="panel-label">Name</span>
-                        <input type="text" id="new-chain-name" class="panel-input" placeholder="Living Room">
+                        <label for="new-chain-name" class="panel-label" data-i18n="qh.chain.name">Name</label>
+                        <input type="text" id="new-chain-name" class="panel-input" autocomplete="off">
                     </div>
                     <div class="panel-row">
-                        <span class="panel-label"></span>
-                        <button class="btn btn-primary btn-sm" onclick="createChain()">Create</button>
-                        <button class="btn btn-ghost btn-sm" onclick="hideCreateChain()">Cancel</button>
+                        <button id="qh-chain-create" class="btn btn-primary btn-sm" type="button" data-qh-click="create-chain" data-i18n="qh.chain.create">Create route</button>
+                        <button class="btn btn-ghost btn-sm" type="button" data-qh-click="hide-create-chain" data-i18n="common.cancel">Cancel</button>
                     </div>
                 </div>
-                <div id="chains-list"></div>
+                <div id="chains-list" aria-live="polite"></div>
             </div>
             <div id="chain-detail" class="chain-detail hidden">
                 <div class="chain-detail-header">
-                    <button class="btn btn-ghost btn-sm" onclick="closeChainDetail()">← Back</button>
+                    <button class="btn btn-ghost btn-sm" type="button" data-qh-click="close-chain-detail"><span class="ui-icon fluent-back" aria-hidden="true"></span> <span data-i18n="qh.history.prev">Back</span></button>
                     <h3 id="chain-detail-name"></h3>
                 </div>
                 <div class="chain-detail-actions">
-                    <button class="btn btn-primary btn-sm" id="chain-play-btn" onclick="playChain()">▶ Play</button>
-                    <button class="btn btn-ghost btn-sm" id="chain-stop-btn" onclick="stopChain()">■ Stop</button>
+                    <button class="btn btn-primary btn-sm" id="chain-play-btn" type="button" data-qh-click="play-chain"><span class="ui-icon fluent-play" aria-hidden="true"></span> <span data-i18n="common.play">Play</span></button>
+                    <button class="btn btn-ghost btn-sm" id="chain-stop-btn" type="button" data-qh-click="stop-chain"><span class="ui-icon fluent-stop" aria-hidden="true"></span> <span data-i18n="qh.chain.stop">Stop route</span></button>
                     <span class="chain-master-volume">
-                        <label>Vol:</label>
-                        <input type="range" min="0" max="100" value="80" id="chain-master-vol" oninput="setChainVolume(this.value)">
-                        <span id="chain-master-vol-label">80</span>
+                        <label for="chain-master-vol" data-i18n="qh.chain.volume">Volume</label>
+                        <input type="range" min="0" max="100" value="50" id="chain-master-vol" data-qh-input="set-chain-volume-this-value" aria-valuetext="—">
+                        <span id="chain-master-vol-label">—</span>
                     </span>
                 </div>
-                <div class="chain-track">
-                    <span class="panel-label">Track</span>
-                    <input type="text" id="chain-track-id" class="panel-input" placeholder="Track ID (UUID)" style="max-width:300px">
-                    <button class="btn btn-sm btn-ghost" onclick="setChainTrack()">Set</button>
+                <div class="qh-chain-track">
+                    <label for="qh-chain-track-query" data-i18n="qh.chain.track">Choose a song</label>
+                    <p id="qh-chain-track-selected" class="meta" aria-live="polite">—</p>
+                    <div class="qh-chain-track-search"><input type="search" id="qh-chain-track-query" class="panel-input" autocomplete="off"><button class="btn btn-ghost" type="button" data-qh-click="qh-load-chain-tracks" data-i18n="qh.chain.find">Find songs</button></div>
+                    <div id="qh-chain-track-results" class="qh-chain-track-results" aria-live="polite"></div>
+                    <details><summary data-i18n="qh.chain.advanced">Advanced: track ID</summary><label for="chain-track-id">UUID</label><input type="text" id="chain-track-id" class="panel-input" autocomplete="off" data-qh-input="qh-chain-track-selected-text-content"></details>
+                    <button class="btn btn-primary" type="button" data-qh-click="set-chain-track" data-i18n="qh.chain.apply_track">Save song selection</button>
                 </div>
                 <div class="chain-links" id="chain-links"></div>
                 <div class="chain-add-link">
-                    <span class="panel-label">Add Receiver</span>
-                    <select id="chain-add-receiver" class="panel-input" style="max-width:250px"></select>
-                    <button class="btn btn-sm btn-primary" onclick="addLink()">+</button>
+                    <label for="chain-add-receiver" class="panel-label" data-i18n="qh.room.receivers">Choose receivers</label>
+                    <select id="chain-add-receiver" class="panel-input"></select>
+                    <button class="btn btn-sm btn-primary" type="button" data-qh-click="add-link"><span class="ui-icon fluent-add" aria-hidden="true"></span> <span data-i18n="qh.chain.add_receiver">Add receiver</span></button>
                 </div>
             </div>
         </section>
@@ -1063,120 +1083,128 @@
     </main>
 
     <!-- Right panel: Now Playing -->
-    <aside class="now-playing" role="complementary" aria-label="Now playing">
-        <div class="rail-heading"><span>Listening now</span><h3 data-i18n="now_playing">Now Playing</h3></div>
+    <aside class="now-playing" id="qh-now-playing" role="complementary" aria-labelledby="qh-player-heading">
+        <div class="rail-heading qh-player-heading"><h3 id="qh-player-heading" data-i18n="now_playing">Now Playing</h3><button type="button" id="qh-player-collapse" class="icon-btn" data-qh-click="qh-toggle-player-false"><span class="ui-icon fluent-dismiss" aria-hidden="true"></span><span class="qh-visually-hidden" data-i18n="common.close">Close</span></button></div>
         <div class="np-cover" id="np-cover">
             <div class="np-cover-placeholder">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" width="64" height="64">
-                    <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
-                </svg>
+                <span class="ui-icon fluent-streaming cover-icon" aria-hidden="true"></span>
             </div>
         </div>
         <div class="np-info">
-            <h4 id="np-title">Stopped</h4>
+            <h4 id="np-title">—</h4>
             <p id="np-artist">—</p>
-            <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center">
-                <span class="badge disabled" id="np-format-badge" style="display:none">--</span>
-                <span class="badge disabled" id="np-source-badge" style="display:none">--</span>
-                <span class="badge format" id="np-target-badge" style="font-size:.65rem;cursor:pointer" onclick="toggleOutputTarget()" title="Toggle playback output routing (This Browser / Remote Link)">Output: This Browser</span>
+            <div class="qh-player-badges">
+                <span class="badge disabled qh-initial-hidden" id="np-format-badge">--</span>
+                <span class="badge disabled qh-initial-hidden" id="np-source-badge">--</span>
+                <button type="button" class="badge format" id="np-target-badge" aria-haspopup="dialog" data-qh-click="toggle-output-target" title="Choose audio output" data-i18n-title="qh.output.title">—</button>
             </div>
         </div>
         <div class="np-progress">
-            <div class="progress-bar"><div class="fill" id="np-progress-fill"></div></div>
+            <div class="progress-bar" id="qh-player-progress" role="img" aria-labelledby="qh-player-heading np-current np-duration"><div class="fill" id="np-progress-fill"></div></div>
+            <input type="range" id="qh-player-seek" class="qh-player-range" min="0" max="1" step="0.1" value="0" hidden disabled aria-label="Position" data-i18n-label="qh.ui.handoff_position">
             <div class="progress-labels"><span id="np-current">0:00</span><span id="np-duration">--:--</span></div>
         </div>
-        <div class="np-controls" style="display:flex;align-items:center;justify-content:center;gap:12px;margin:12px 0">
-            <button class="btn btn-ghost btn-sm" id="btn-shuffle" onclick="toggleShuffle()" title="Shuffle" style="font-size:1rem;color:var(--text-3)">🔀</button>
-            <button class="btn-circle" onclick="playPause()" title="Play/Pause" data-play-icon>
-                <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        <div class="np-controls">
+            <button class="btn btn-ghost btn-sm" id="btn-shuffle" data-qh-click="toggle-shuffle" title="Shuffle" aria-label="Shuffle" data-i18n-label="qh.ui.shuffle" data-i18n-title="qh.ui.shuffle"><span class="ui-icon fluent-shuffle" aria-hidden="true"></span></button>
+            <button type="button" class="btn btn-ghost qh-player-step" data-qh-step="-1" disabled aria-label="Previous" title="Previous" data-i18n-label="qh.history.prev" data-i18n-title="qh.history.prev"><span class="ui-icon fluent-back" aria-hidden="true"></span></button>
+            <button class="btn-circle" data-qh-click="play-pause" title="Play/Pause" data-i18n-title="qh.ui.play_pause" aria-label="Play or pause" data-i18n-label="qh.ui.play_pause" data-play-icon>
+                <span class="ui-icon fluent-play" aria-hidden="true"></span>
             </button>
-            <button class="btn btn-ghost btn-sm" id="btn-repeat" onclick="toggleRepeat()" title="Repeat" style="font-size:1rem;color:var(--text-3)">🔁</button>
+            <button type="button" class="btn btn-ghost qh-player-step" data-qh-step="1" disabled aria-label="Next" title="Next" data-i18n-label="qh.history.next" data-i18n-title="qh.history.next"><span class="ui-icon fluent-back qh-next-icon" aria-hidden="true"></span></button>
+            <button class="btn btn-ghost btn-sm" id="btn-repeat" data-qh-click="toggle-repeat" title="Repeat" aria-label="Repeat" data-i18n-label="qh.ui.repeat" data-i18n-title="qh.ui.repeat"><span class="ui-icon fluent-repeat" aria-hidden="true"></span></button>
+        </div>
+        <div class="qh-browser-volume" id="qh-browser-volume" hidden>
+            <label for="qh-player-volume" data-i18n="qh.chain.volume">Volume</label>
+            <input id="qh-player-volume" class="qh-player-range" type="range" min="0" max="100" value="100" step="1" disabled>
+            <output id="qh-player-volume-value" for="qh-player-volume">—</output>
         </div>
         <div class="np-queue">
-            <h4 style="display:flex;align-items:center;justify-content:space-between"><span>Up Next</span><span id="queue-authority-label" style="font-size:0.68rem;font-weight:normal;color:var(--text-3);text-transform:none">Browser Queue</span></h4>
+            <h4 class="qh-queue-heading"><span data-i18n="qh.ui.up_next">Up Next</span><span id="queue-authority-label">—</span></h4>
             <div id="queue-content"><p class="queue-empty" data-i18n="queue_empty">Queue empty</p></div>
         </div>
     </aside>
 
     <!-- Mini-player -->
-    <div class="mini-player hidden" id="mini-player">
-        <div class="np-mini-cover" id="minibar-cover">🎵</div>
+    <div class="mini-player" id="mini-player" role="complementary" aria-label="Now playing" data-i18n-label="now_playing">
+        <div class="np-mini-cover" id="minibar-cover"><span class="ui-icon fluent-streaming" aria-hidden="true"></span></div>
         <div class="np-mini-info">
-            <div class="t" id="minibar-title">Not playing</div>
+            <div class="t" id="minibar-title">—</div>
             <div class="a" id="minibar-artist">—</div>
         </div>
-        <div class="np-mini-progress"><div class="fill" style="width:0%" id="mini-progress-fill"></div></div>
+        <div class="np-mini-progress" aria-hidden="true"><div class="fill" id="mini-progress-fill"></div></div>
         <div class="np-mini-controls">
-            <button class="btn-circle" onclick="playPause()" title="Play/Pause" data-play-icon>
-                <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <button type="button" class="btn btn-ghost qh-player-step" data-qh-step="-1" disabled aria-label="Previous" title="Previous" data-i18n-label="qh.history.prev" data-i18n-title="qh.history.prev"><span class="ui-icon fluent-back" aria-hidden="true"></span></button>
+            <button class="btn-circle" data-qh-click="play-pause" title="Play/Pause" data-i18n-title="qh.ui.play_pause" aria-label="Play or pause" data-i18n-label="qh.ui.play_pause" data-play-icon>
+                <span class="ui-icon fluent-play" aria-hidden="true"></span>
             </button>
+            <button type="button" class="btn btn-ghost qh-player-step" data-qh-step="1" disabled aria-label="Next" title="Next" data-i18n-label="qh.history.next" data-i18n-title="qh.history.next"><span class="ui-icon fluent-back qh-next-icon" aria-hidden="true"></span></button>
         </div>
-        <div class="waveform"><span></span><span></span><span></span><span></span><span></span></div>
+        <button type="button" id="qh-player-expand" class="icon-btn" aria-controls="qh-now-playing" aria-expanded="false" data-qh-click="qh-toggle-player-true"><span class="ui-icon fluent-open" aria-hidden="true"></span><span class="qh-visually-hidden" data-i18n="now_playing">Now Playing</span></button>
     </div>
 
     <!-- Modal -->
-    <div class="modal-overlay hidden" id="modal-overlay" onclick="closeModal()">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-message" onclick="event.stopPropagation()">
-            <h2 id="modal-title">Confirm</h2>
-            <p id="modal-message">Are you sure?</p>
+    <div class="modal-overlay hidden" id="modal-overlay" data-qh-click="close-modal">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-message" data-qh-click="event-stop-propagation">
+            <h2 id="modal-title">—</h2>
+            <p id="modal-message">—</p>
             <div class="modal-actions">
-                <button class="btn" onclick="closeModal()" data-i18n="common.cancel">Cancel</button>
+                <button class="btn" data-qh-click="close-modal" data-i18n="common.cancel">Cancel</button>
                 <button class="btn btn-primary" id="modal-confirm-btn" data-i18n="common.confirm">Confirm</button>
             </div>
         </div>
     </div>
 
     <!-- Auth Modal -->
-    <div class="modal-overlay hidden" id="auth-overlay" onclick="closeAuthModal()">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" onclick="event.stopPropagation()" style="max-width:400px">
-            <h2 id="auth-modal-title">Authentication</h2>
+    <div class="modal-overlay hidden" id="auth-overlay" data-qh-click="close-auth-modal">
+        <div class="modal qh-auth-dialog" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" data-qh-click="event-stop-propagation">
+            <h2 id="auth-modal-title" data-i18n="qh.ui.auth_title">Authentication</h2>
             <div id="auth-form-container">
-                <div class="tabs" style="margin-bottom:16px">
-                    <button class="tab active" id="auth-tab-login" onclick="switchAuthTab('login')">Sign In</button>
-                    <button class="tab" id="auth-tab-register" onclick="switchAuthTab('register')">Register</button>
+                <div class="tabs qh-mb-4">
+                    <button class="tab active" id="auth-tab-login" aria-pressed="true" data-qh-click="switch-auth-tab-login" data-i18n="qh.ui.sign_in">Sign In</button>
+                    <button class="tab" id="auth-tab-register" aria-pressed="false" data-qh-click="switch-auth-tab-register" data-i18n="qh.ui.register">Register</button>
                 </div>
-                <div class="panel-row" style="margin-bottom:12px">
-                    <span class="panel-label">Username</span>
+                <div class="panel-row qh-mb-3">
+                    <label for="auth-username" class="panel-label" data-i18n="qh.ui.username">Username</label>
                     <input type="text" id="auth-username" class="panel-input" placeholder="admin" autocomplete="username">
                 </div>
-                <div class="panel-row" style="margin-bottom:12px">
-                    <span class="panel-label">Password</span>
+                <div class="panel-row qh-mb-3">
+                    <label for="auth-password" class="panel-label" data-i18n="qh.ui.password">Password</label>
                     <input type="password" id="auth-password" class="panel-input" placeholder="••••••••" autocomplete="current-password">
                 </div>
-                <div id="auth-error-msg" style="color:var(--error);font-size:.78rem;margin-bottom:12px;display:none"></div>
+                <div id="auth-error-msg" role="alert" class="qh-auth-error"></div>
                 <div class="modal-actions">
-                    <button class="btn" onclick="closeAuthModal()">Cancel</button>
-                    <button class="btn btn-primary" id="auth-submit-btn" onclick="submitAuth()">Sign In</button>
+                    <button class="btn" id="auth-cancel-btn" data-qh-click="close-auth-modal" data-i18n="common.cancel">Cancel</button>
+                    <button class="btn btn-primary" id="auth-submit-btn" data-qh-click="submit-auth">—</button>
                 </div>
             </div>
-            <div id="auth-session-container" style="display:none">
-                <p style="margin-bottom:12px;font-size:.85rem">You are signed in as <strong id="auth-current-username">user</strong>.</p>
+            <div id="auth-session-container" class="qh-initial-hidden">
+                <p class="qh-session-copy"><span id="auth-signed-in-prefix" data-i18n="qh.ui.signed_in_as">Signed in as</span> <strong id="auth-current-username">—</strong>.</p>
                 <div class="modal-actions">
-                    <button class="btn" onclick="closeAuthModal()">Close</button>
-                    <button class="btn btn-primary" onclick="handleLogout()" style="background-color:var(--error);border-color:var(--error)">Sign Out</button>
+                    <button class="btn" id="auth-close-btn" data-qh-click="close-auth-modal" data-i18n="common.close">Close</button>
+                    <button class="btn btn-danger" id="auth-logout-btn" data-qh-click="handle-logout" data-i18n="qh.ui.sign_out">Sign Out</button>
                 </div>
             </div>
         </div>
     </div>
 
     <!-- Track Detail Modal -->
-    <div class="modal-overlay hidden" id="track-detail-modal" onclick="closeTrackDetailModal()">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="td-modal-title" onclick="event.stopPropagation()" style="max-width:520px">
-            <h2 id="td-modal-title">Track Details</h2>
-            <div id="td-modal-body" style="font-size:.82rem;line-height:1.6;margin:16px 0"></div>
+    <div class="modal-overlay hidden" id="track-detail-modal" data-qh-click="close-track-detail-modal">
+        <div class="modal qh-track-dialog" role="dialog" aria-modal="true" aria-labelledby="td-modal-title" data-qh-click="event-stop-propagation">
+            <h2 id="td-modal-title" data-i18n="qh.ui.track_details">Track Details</h2>
+            <div id="td-modal-body" class="qh-detail-copy"></div>
             <div class="modal-actions">
-                <button class="btn btn-primary" onclick="closeTrackDetailModal()">Close</button>
+                <button class="btn btn-primary" data-qh-click="close-track-detail-modal" data-i18n="common.close">Close</button>
             </div>
         </div>
     </div>
 
     <!-- Receiver Diagnostics Modal -->
-    <div class="modal-overlay hidden" id="receiver-diagnostics-modal" onclick="closeReceiverDiagnosticsModal()">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rd-modal-title" onclick="event.stopPropagation()" style="max-width:540px">
-            <h2 id="rd-modal-title">Receiver Diagnostics</h2>
-            <div id="rd-modal-body" style="font-size:.82rem;line-height:1.6;margin:16px 0;max-height:60vh;overflow-y:auto"></div>
+    <div class="modal-overlay hidden" id="receiver-diagnostics-modal" data-qh-click="close-receiver-diagnostics-modal">
+        <div class="modal qh-receiver-dialog" role="dialog" aria-modal="true" aria-labelledby="rd-modal-title" data-qh-click="event-stop-propagation">
+            <h2 id="rd-modal-title" data-i18n="qh.discovery.diagnostics">Receiver Diagnostics</h2>
+            <div id="rd-modal-body" class="qh-receiver-detail-copy"></div>
             <div class="modal-actions" id="rd-modal-actions">
-                <button class="btn btn-ghost" onclick="closeReceiverDiagnosticsModal()">Close</button>
+                <button class="btn btn-ghost" data-qh-click="close-receiver-diagnostics-modal" data-i18n="common.close">Close</button>
             </div>
         </div>
     </div>

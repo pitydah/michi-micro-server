@@ -22,13 +22,36 @@ function generateUUID() {
 window.generateUUID = generateUUID;
 
 // ── API client ──────────────────────────────────────────────────
+// Request lifetime is owned here, not by mutable public API state. Each lease
+// releases its own timer; revocation clears all leases before abort callbacks run.
+function qhCreateRequestScope({makeController=()=>new AbortController(),schedule=setTimeout,cancel=clearTimeout}={}) {
+  const active=new Map();
+  function begin(timeout) {
+    const controller=makeController();
+    const timer=schedule(()=>{if(active.has(controller)){release();controller.abort();}},timeout);
+    function release() {
+      if(!active.has(controller))return;
+      active.delete(controller);cancel(timer);
+    }
+    active.set(controller,release);
+    return Object.freeze({signal:controller.signal,release});
+  }
+  function abortAll() {
+    const leases=[...active];
+    for(const [,release] of leases)release();
+    for(const [controller] of leases)controller.abort();
+  }
+  return Object.freeze({begin,abortAll,pending:()=>active.size});
+}
+const qhRequestScope=qhCreateRequestScope();
 const MichiAPI = {
   base: '',
+  abortInflight() { qhRequestScope.abortAll(); },
 
   async request(path, opts = {}) {
+    const generation = AuthSession.generation;
+    const current = () => generation === AuthSession.generation;
     const timeout = opts.timeout || 12000;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
     const method = (opts.method || 'GET').toUpperCase();
     const headers = new Headers(opts.headers || {});
     let body = opts.body;
@@ -44,6 +67,8 @@ const MichiAPI = {
       }
     }
 
+    // Build and validate the request before allocating a timer or controller.
+    const lease=qhRequestScope.begin(timeout);
     try {
       const res = await fetch(this.base + path, {
         ...opts,
@@ -51,21 +76,22 @@ const MichiAPI = {
         headers,
         body,
         credentials: 'same-origin',
-        signal: controller.signal,
+        signal: lease.signal,
       });
-      clearTimeout(timer);
-
-      if (res.status === 401 && !path.startsWith('/api/auth/')) {
-        AuthSession.setUnauthenticated();
-        teardownProtected();
-      }
+      if (!current()) throw Error('Obsolete session response');
+      if (lease.signal.aborted) throw new DOMException('Request aborted','AbortError');
 
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
+        if(!current())throw Error('Obsolete session response');
+        if(lease.signal.aborted)throw new DOMException('Request aborted','AbortError');
+        // A rejected upstream provider credential is not an expired WebUI session.
+        const providerRejection=method==='POST'&&['/api/v1/integrations/listenbrainz','/api/v1/integrations/listenbrainz/test','/api/v1/integrations/lastfm/test'].includes(path)&&errBody?.error?.code==='INVALID_TOKEN';
+        if(res.status===401&&!path.startsWith('/api/auth/')&&!providerRejection){AuthSession.setUnauthenticated();teardownProtected();}
         let rawMsg = errBody?.error?.message || errBody?.message || errBody?.error?.code;
         let msg = rawMsg;
         const errCode = errBody?.error?.code || null;
-        if (res.status === 401) {
+        if (res.status === 401 && !providerRejection) {
           if (path === '/api/auth/login' && rawMsg) {
             msg = rawMsg;
           } else {
@@ -87,16 +113,20 @@ const MichiAPI = {
         throw err;
       }
       const ct = res.headers.get('content-type') || '';
-      return ct.includes('json') ? res.json() : res;
+      if(opts.responseType==='text'&&ct.includes('json'))throw Error('Unexpected text response');
+      const result = opts.responseType==='text' ? await res.text() : ct.includes('json') ? await res.json() : res;
+      if (!current()) throw Error('Obsolete session response');
+      if (lease.signal.aborted) throw new DOMException('Request aborted','AbortError');
+      return result;
     } catch (e) {
-      clearTimeout(timer);
+      if (e.name === 'AbortError' && !current()) throw Error('Obsolete session response');
       if (e.name === 'AbortError') {
         const timeoutErr = new Error('Connection timeout');
         timeoutErr.name = 'TimeoutError';
         throw timeoutErr;
       }
       throw e;
-    }
+    } finally { lease.release(); }
   },
 
   // Auth
@@ -221,16 +251,16 @@ const MichiAPI = {
     });
   },
   queue() { return this.request('/api/v1/queue'); },
-  addQueueItems(track_ids, name) {
+  addQueueItems(track_ids, name, preconditions) {
     return this.request('/api/v1/queue/items', {
       method: 'POST',
-      body: { track_ids, name }
+      body: { track_ids, name, ...preconditions }
     });
   },
-  jumpQueue(index, queue_id) {
+  jumpQueue(index, queue_id, preconditions) {
     return this.request('/api/v1/queue/jump', {
       method: 'POST',
-      body: { index, queue_id }
+      body: preconditions ? { queue_id, ...preconditions } : { index, queue_id }
     });
   },
   reorderQueue(item_ids, queue_id) {
@@ -345,12 +375,8 @@ const MichiAPI = {
     return this.request('/api/v1/aircat/enrollment-qr/svg', {
       method: 'POST',
       body: payload,
-      cache: 'no-store'
-    }).then(function (res) {
-      if (res && typeof res.text === 'function') {
-        return res.text();
-      }
-      throw new Error('Unexpected SVG QR response');
+      cache: 'no-store',
+      responseType: 'text'
     });
   },
   pairingSessions() { return this.request('/api/v1/pair/sessions', { cache: 'no-store' }); },
@@ -498,20 +524,13 @@ const MichiAPI = {
 
 // ── Connection Status State Machine ──────────────────────────────
 const ConnectionStatus = {
-  state: 'checking', // 'checking' | 'online' | 'degraded' | 'offline'
+  state: 'checking', // checking | online | degraded | offline | unknown
 
   update(statusData) {
-    if (!statusData) {
-      this.state = 'offline';
-    } else if (statusData.status === 'ok') {
-      if (statusData.database === 'connected') {
-        this.state = 'online';
-      } else {
-        this.state = 'degraded';
-      }
-    } else {
-      this.state = 'degraded';
-    }
+    const status=statusData?.status,database=statusData?.database;
+    if(status==='ok'&&database==='connected')this.state='online';
+    else if(['degraded','error','unhealthy'].includes(status)||(status==='ok'&&['disconnected','error'].includes(database)))this.state='degraded';
+    else this.state='unknown';
     this.render();
   },
 
@@ -527,20 +546,22 @@ const ConnectionStatus = {
     const pillText = $('#status-pill-text');
 
     const labels = {
-      checking: 'Checking...',
-      online: 'Online',
-      degraded: 'Degraded',
-      offline: 'Offline',
+      checking: 'qh.legacy.checking',
+      unknown: 'qh.maint.health_unknown',
+      online: 'qh.legacy.online',
+      degraded: 'qh.maint.health_degraded',
+      offline: 'qh.legacy.offline',
     };
 
     const cssClass = {
       checking: 'checking',
+      unknown: 'checking',
       online: 'online',
       degraded: 'degraded',
       offline: 'offline',
     }[this.state] || 'offline';
 
-    const text = labels[this.state] || 'Offline';
+    const text = t(labels[this.state] || 'qh.legacy.offline');
 
     if (dot) dot.className = 'server-status-dot ' + cssClass;
     if (lbl) lbl.textContent = text;
@@ -554,34 +575,43 @@ const AuthSession = {
   state: 'checking', // 'checking' | 'anonymous' | 'authenticated' | 'disabled'
   user: null,
   registrationAllowed: false,
+  generation: 0,
+  checkRead: 0,
 
   async check() {
+    const generation=this.generation, read=++this.checkRead;
+    const current=()=>generation===this.generation&&read===this.checkRead;
     try {
       const resp = await MichiAPI.authCheck();
-      this.registrationAllowed = !!resp.registration_allowed;
-      if (resp.enabled === false) {
-        this.state = 'disabled';
-        this.user = null;
-      } else if (resp.authenticated === true) {
-        this.state = 'authenticated';
-        this.user = {
-          id: resp.id,
-          username: resp.username || 'User',
-          is_admin: !!resp.is_admin
-        };
-      } else {
-        this.state = 'anonymous';
-        this.user = null;
-      }
+      if(!current())return this.state;
+      const next=resp.enabled===false?'disabled':resp.authenticated===true?'authenticated':'anonymous';
+      const user=next==='authenticated'?{id:resp.id,username:resp.username||'User',is_admin:!!resp.is_admin}:null;
+      this.transition(next,user,!!resp.registration_allowed);
     } catch (e) {
-      this.state = 'anonymous';
-      this.user = null;
+      if(!current())return this.state;
+      this.transition('anonymous',null,false);
     }
     this.render();
     return this.state;
   },
 
+  transition(next,user,registrationAllowed) {
+    const changed=this.state!==next||this.user?.id!==user?.id||this.user?.username!==user?.username||this.user?.is_admin!==user?.is_admin;
+    if(changed){
+      const wasProtected=this.state==='authenticated';
+      this.state='anonymous';this.user=null;
+      if(wasProtected)teardownProtected();
+      else{++this.generation;++this.checkRead;MichiAPI.abortInflight();qhCancelLocaleRead();}
+    }
+    this.state=next;this.user=user;this.registrationAllowed=registrationAllowed;
+  },
+
+  invalidateRequests() {
+    ++this.generation; ++this.checkRead;MichiAPI.abortInflight();
+  },
+
   setUnauthenticated() {
+    this.invalidateRequests();qhCancelLocaleRead();
     this.state = 'anonymous';
     this.user = null;
     this.render();
@@ -600,20 +630,30 @@ const AuthSession = {
     }
 
     if (this.state === 'authenticated') {
-      if (label) label.textContent = this.user?.username || 'Account';
+      if (label) label.textContent = this.user?.username || t('qh.ui.account');
       if (formContainer) formContainer.style.display = 'none';
       if (sessionContainer) sessionContainer.style.display = 'block';
-      if (currentUserEl) currentUserEl.textContent = this.user?.username || 'User';
+      if (currentUserEl) currentUserEl.textContent = this.user?.username || t('qh.ui.account');
     } else if (this.state === 'disabled') {
-      if (label) label.textContent = 'Auth Disabled';
+      if (label) label.textContent = t('auth.disabled_title');
       if (formContainer) formContainer.style.display = 'none';
       if (sessionContainer) sessionContainer.style.display = 'block';
-      if (currentUserEl) currentUserEl.textContent = 'Auth Disabled (Public View - Protected API Blocked)';
+      if (currentUserEl) currentUserEl.textContent = t('auth.disabled_explanation');
     } else {
-      if (label) label.textContent = 'Sign In';
+      if (label) label.textContent = t('qh.ui.sign_in');
       if (formContainer) formContainer.style.display = 'block';
       if (sessionContainer) sessionContainer.style.display = 'none';
+      if (currentUserEl) currentUserEl.textContent = '';
     }
+    const prefix=$('#auth-signed-in-prefix'),logout=$('#auth-logout-btn');
+    if(prefix)prefix.hidden=this.state!=='authenticated';
+    if(logout){logout.hidden=this.state!=='authenticated';logout.style.display=logout.hidden?'none':'';}
+    if(!this.registrationAllowed&&_authMode==='register')switchAuthTab('login');
+    qhAuthControls();qhUploadControls();
+    if (btn && label) btn.setAttribute('aria-label', label.textContent);
+    qhRenderShell(); qhRenderScan(); qhFindRender();
+    for(const id of ['#btn-home-qr-generate','#btn-home-qr-regenerate','#btn-home-pending-refresh','#btn-michilink-roster-refresh','#btn-pin-sessions-refresh']){const el=$(id);if(el)el.disabled=!qhHomeAdmin()||((id==='#btn-home-qr-generate'||id==='#btn-home-qr-regenerate')&&!!_homeQrBusy);}
+    const qrButton=$('#qh-qr-generate');if(qrButton)qrButton.disabled=this.state!=='authenticated'||['GENERATING','WAITING_FOR_SCAN'].includes(_qrState);
   }
 };
 
@@ -622,58 +662,151 @@ var _i18n = {};
 var _currentLang = localStorage.getItem('michi_lang') || navigator.language.split('-')[0] || 'en';
 
 function t(key, vars) {
-  var val = _i18n[key];
-  if (val === undefined || val === null) return key;
-  if (vars) {
-    for (var k in vars) {
-      val = val.replace('{' + k + '}', vars[k]);
-    }
-  }
-  return val;
+  const val=Object.hasOwn(_i18n,key)?_i18n[key]:null;
+  if(typeof val!=='string')return key;
+  return vars?val.replace(/\{(\w+)\}/g,(token,k)=>Object.hasOwn(vars,k)?String(vars[k]):token):val;
 }
 
-async function loadI18n(lang) {
-  _currentLang = lang || _currentLang;
-  localStorage.setItem('michi_lang', _currentLang);
-  document.documentElement.lang = _currentLang;
-  try {
-    var resp = await fetch('/static/i18n/' + _currentLang);
-    if (resp.ok) {
-      _i18n = await resp.json();
-    } else {
-      var fallback = await fetch('/static/i18n/en.json');
-      _i18n = await fallback.json();
-    }
-  } catch (e) {
-    _i18n = {};
+const QH_LOCALES = new Set(['en','es','pt','de','fr','it','ru','zh','ja']);
+// Locale reads are independent of authenticated JSON requests, but still have
+// a single owner and bounded lifetime. Cancellation settles the caller even
+// when a transport adapter ignores AbortSignal.
+const qhLocaleReads=(()=>{
+  let active=null;
+  function cancel(){if(active)active.cancel();}
+  function begin(){
+    cancel();const controller=new AbortController();let settle,released=false;
+    const cancelled=new Promise(resolve=>{settle=resolve;});
+    const token={signal:controller.signal,current:()=>active===token&&!controller.signal.aborted,
+      race:async job=>{const result=await Promise.race([job,cancelled]);if(!token.current())throw Error('Obsolete locale read');return result;},
+      release:()=>{if(released)return;released=true;clearTimeout(timer);if(active===token)active=null;},
+      cancel:()=>{token.release();controller.abort();settle();}};
+    const timer=setTimeout(()=>{if(active===token)token.cancel();},12000);
+    active=token;return Object.freeze(token);
   }
-  applyI18n();
+  return Object.freeze({begin,cancel,pending:()=>active!==null});
+})();
+function qhCancelLocaleRead(){qhLocaleReads.cancel();}
+// Generated from the canonical English catalog schema; inventory gate verifies all locales.
+const QH_LOCALE_SCHEMA_SHA256='80406ec146a9e1df780088a575b3aaae09065bff39a16c717a911eef481f3cb3';
+function qhValidLocaleCatalog(data){
+  if(!data||typeof data!=='object'||Array.isArray(data)||Object.values(data).some(v=>typeof v!=='string'||!v.trim()))return false;
+  const schema=Object.keys(data).sort().map(k=>[k,(data[k].match(/\{\w+\}/g)||[]).sort()]);
+  return computeBytesSha256(new TextEncoder().encode(JSON.stringify(schema)))===QH_LOCALE_SCHEMA_SHA256;
 }
+// Commit locale and translations together; a late request must not change the page.
+async function loadI18n(lang, allowed = () => true) {
+  const selected = QH_LOCALES.has(lang || _currentLang) ? (lang || _currentLang) : 'en';
+  const lease=qhLocaleReads.begin();
+  const current = () => lease.current() && allowed();
+  const load = async locale => {
+    const resp = await fetch('/static/i18n/' + locale,{signal:lease.signal});
+    if(!current())throw Error('Obsolete locale read');
+    if (!resp.ok) throw Error('Locale unavailable');
+    const data = await resp.json();
+    if(!current())throw Error('Obsolete locale read');
+    if (!qhValidLocaleCatalog(data)) throw Error('Invalid locale');
+    return data;
+  };
+  let locale = selected, data;
+  try {
+    try { data = await lease.race(load(locale)); }
+    catch (_) {
+      if (!current() || Object.keys(_i18n).length || locale === 'en') return false;
+      try { locale = 'en'; data = await lease.race(load(locale)); } catch (_) { return false; }
+    }
+    if (!current()) return false;
+    _i18n = data; _currentLang = locale;
+    localStorage.setItem('michi_lang', locale); document.documentElement.lang = locale;
+    applyI18n();
+    return locale === selected;
+  } finally {lease.release();}
+}
+
+// Localized dynamic content with explicit provenance; no lookup by display text.
+const qhLocaleBindings=new WeakMap();
+function qhLocaleBind(el,property,render){
+  if(!el)return;
+  let props=qhLocaleBindings.get(el);if(!props){props=new Map();qhLocaleBindings.set(el,props);}
+  const last=String(render());props.set(property,{render,last});if(el.dataset)el.dataset.qhLocale='true';qhLocaleWrite(el,property,last);
+}
+function qhLocaleOwns(el,property){
+  const binding=qhLocaleBindings.get(el)?.get(property);
+  return !!binding&&(property==='textContent'?el.textContent:el.getAttribute(property))===binding.last;
+}
+function qhLocaleWrite(el,property,value){if(property==='textContent')el.textContent=value;else el.setAttribute(property,value);}
+function qhLocaleText(el,key,vars){qhLocaleBind(el,'textContent',()=>t(key,vars));}
+function qhLocaleLabel(el,key,suffix=''){for(const attr of ['aria-label','title'])qhLocaleBind(el,attr,()=>t(key)+suffix);}
+function qhLocaleRefresh(){
+  for(const el of $$('[data-qh-locale]')){const props=qhLocaleBindings.get(el);if(!props)continue;
+    for(const [property,binding] of props){const current=property==='textContent'?el.textContent:el.getAttribute(property);
+      // A reset, replacement, or newly rendered literal supersedes a previous localized value.
+      if(current!==binding.last||(property==='textContent'&&el.children?.length)){props.delete(property);continue;}
+      const next=String(binding.render());if(next!==current)qhLocaleWrite(el,property,next);binding.last=next;
+    }
+    if(!props.size)delete el.dataset.qhLocale;
+  }
+}
+function qhLocaleValue(el,value){if(typeof value==='function')qhLocaleBind(el,'textContent',value);else if(el){qhLocaleBindings.get(el)?.delete('textContent');el.textContent=value==null?'—':String(value);}return el;}
+function qhLocaleNode(tag,cls,key,vars){const el=document.createElement(tag);if(cls)el.className=cls;qhLocaleText(el,key,vars);return el;}
+function qhLocaleKey(key,vars){return ()=>t(key,vars);}
+function qhResultMarkup(el,icon,color,key,vars,details){
+  if(!el)return;
+  // Only internal keys and fixed semantic icon/color values reach markup. User data remains escaped text.
+  el.innerHTML='<div class="qh-result-tone qh-result-tone--'+(['green','amber','error'].includes(color)?color:'neutral')+'">'+fluentIcon(icon)+' <span data-qh-result-message>'+esc(t(key,vars))+'</span>'+(details?'<p data-qh-result-counts>'+esc(t('qh.legacy.playlist_counts',details.counts))+'</p><ul>'+details.ids.map(id=>'<li>'+esc(id)+': <span data-i18n="qh.service.unknown">'+esc(t('qh.service.unknown'))+'</span></li>').join('')+'</ul>':'')+'</div>';
+  qhLocaleText(el.querySelector?.('[data-qh-result-message]'),key,vars);
+  if(details)qhLocaleText(el.querySelector?.('[data-qh-result-counts]'),'qh.legacy.playlist_counts',details.counts);
+}
+function qhEnumKey(value,map){return Object.hasOwn(map,value)?map[value]:'qh.service.unknown';}
 
 function applyI18n() {
   document.querySelectorAll('[data-i18n]').forEach(function (el) {
+    if(el.id==='modal-confirm-btn'&&!$('#modal-overlay')?.classList.contains('hidden'))return;
     var key = el.getAttribute('data-i18n');
     var text = t(key);
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      el.placeholder = text;
+      if(!qhLocaleOwns(el,'placeholder'))el.placeholder = text;
     } else {
-      el.textContent = text;
+      if(!qhLocaleOwns(el,'textContent'))el.textContent = text;
     }
   });
+  document.querySelectorAll('[data-i18n-label]').forEach(el=>{if(!qhLocaleOwns(el,'aria-label'))el.setAttribute('aria-label',t(el.dataset.i18nLabel));});
+  document.querySelectorAll('[data-i18n-title]').forEach(el=>{if(!qhLocaleOwns(el,'title'))el.setAttribute('title',t(el.dataset.i18nTitle));});
   var searchInput = $('#search-input');
   if (searchInput) searchInput.placeholder = t('search_placeholder');
+  $$('.nav-item').forEach(btn => { const label=btn.querySelector('[data-i18n]'); if(label) {btn.setAttribute('aria-label',label.textContent);btn.title=label.textContent;} });
+  const sectionLabel=$('.nav-item.active [data-i18n]'),sectionTitle=$('#current-section-title');if(sectionLabel&&sectionTitle)sectionTitle.textContent=sectionLabel.textContent;
+  if (!State.currentTrack) for (const id of ['#np-title','#minibar-title']) { const el=$(id); if(el) el.textContent=t(ServerPlayback.outputTarget==='server'&&ServerPlayback.state==='unknown'?'qh.service.unknown':'qh.player.empty'); }
+  AuthSession.render?.(); if(typeof switchAuthTab==="function")switchAuthTab(_authMode);
+  if(typeof qhRelabelQueue==='function')qhRelabelQueue();
+  renderIntegrityResult();
+  qhRenderSettings();
+  qhFindInit(); qhFindDecorate(); qhRenderScan();
+  qhRenderLibrary(); renderDashboard();
+  if(typeof qhRelabelPublicStatus==='function')qhRelabelPublicStatus();
+  if(typeof qhRenderServices==='function')qhRenderServices();
+  if(typeof qhRenderWebhook==='function')qhRenderWebhook();
+  if(_qrState==='WAITING_FOR_SCAN')updateQRCountdown();else qhLinkMessage($('#qr-countdown'),'qh.link.qr.'+_qrState.toLowerCase());
+  if(typeof qhRenderSmartRule==='function')qhRenderSmartRule();
+  qhLocaleRefresh();
 }
 
-function setLanguage(lang) {
-  localStorage.setItem('michi_lang_manual', 'true');
-  loadI18n(lang).then(function () {
-    var sel = $('#lang-select');
-    if (sel) sel.value = lang;
-    showToast(t('toast.language_set', {lang: lang.toUpperCase()}));
-    if (AuthSession.state === 'authenticated') {
-      saveSetting('language', lang);
-    }
-  });
+async function setLanguage(lang) {
+  if (!QH_LOCALES.has(lang)) { qhRenderSettings(); return false; }
+  if (AuthSession.state === 'authenticated') return saveSetting('language',lang);
+  const generation=AuthSession.generation;
+  const current=()=>generation===AuthSession.generation&&AuthSession.state!=='authenticated';
+  const applied = await loadI18n(lang,current);
+  if(!current())return false;
+  if (applied) localStorage.setItem('michi_lang_manual','true');
+  qhRenderSettings(); return applied;
+}
+
+// Verified local Fluent UI icon subset (MIT). Names are allowlisted to avoid path injection.
+const MICHI_FLUENT_ICONS = new Set(["overview", "general", "library", "streaming", "devices", "integrations", "maintenance", "advanced", "empty", "warning", "lock", "star", "history", "phone", "desktop", "server", "play", "stop", "shuffle", "repeat", "list", "mic", "question", "moon", "community", "check", "open", "cast", "add", "album", "arrow-down", "back", "clock", "delete", "dismiss", "error", "flow", "folder", "info", "link", "menu", "pause", "person", "pulse", "refresh", "scan", "search", "star-filled", "sun"]);
+function fluentIcon(name) {
+  if (!MICHI_FLUENT_ICONS.has(name)) name = 'question';
+  return '<span class="ui-icon fluent-' + name + '" aria-hidden="true"></span>';
 }
 
 // ── State ───────────────────────────────────────────────────────
@@ -686,7 +819,6 @@ const State = {
   allTracks: [],
   currentTrack: null,
   queue: [],
-  polling: null,
   audio: null,
   eventWs: null,
 };
@@ -722,53 +854,55 @@ function fmtBytes(bytes) {
 
 function fmtDate(iso) {
   if (!iso) return '';
-  const d = new Date(iso);
-  return d.toLocaleDateString() + ' ' + d.toLocaleTimeString();
+  const d = new Date(iso);if(!Number.isFinite(d.getTime()))return '—';
+  return d.toLocaleDateString(QH_LOCALES.has(_currentLang)?_currentLang:'en') + ' ' + d.toLocaleTimeString(QH_LOCALES.has(_currentLang)?_currentLang:'en');
 }
 
 function renderLoading(container, lines) {
   if (!container) return;
   container.innerHTML = Array.from({ length: lines || 3 }, () =>
-    '<div class="skeleton" style="height:32px;margin-bottom:6px">&nbsp;</div>'
+    '<div class="skeleton qh-skeleton-line">&nbsp;</div>'
   ).join('');
 }
 
-function renderEmpty(container, icon, title, msg) {
+function renderEmpty(container, icon, title, msg, localeKey, messageKey) {
   if (!container) return;
   container.innerHTML =
     '<div class="empty-state mascot">' +
-    '<div class="icon">' + (icon || '📭') + '</div>' +
-    '<p><strong>' + esc(title || 'Nothing here') + '</strong></p>' +
-    '<p style="font-size:.78rem;margin-top:4px">' + esc(msg || '') + '</p>' +
+    '<div class="icon">' + (icon || fluentIcon('empty')) + '</div>' +
+    '<p><strong>' + esc(title || t('common.empty')) + '</strong></p>' +
+    '<p class="qh-empty-description">' + esc(msg || '') + '</p>' +
     '</div>';
+  const heading=container.querySelector('strong'),description=container.querySelector('.empty-state p:last-child');
+  if(heading&&(localeKey||!title))heading.dataset.i18n=localeKey||'common.empty';
+  if(description&&messageKey)description.dataset.i18n=messageKey;
 }
 
 function renderError(container, message, retryFn) {
-  if (!container) return;
-  container.innerHTML =
-    '<div class="empty-state">' +
-    '<div class="icon">⚠️</div>' +
-    '<p style="color:var(--error)">' + esc(message || 'An error occurred') + '</p>' +
-    (retryFn ? '<button class="btn btn-sm btn-ghost" style="margin-top:8px" onclick="(' + retryFn + ')()">Retry</button>' : '') +
-    '</div>';
+  if(!container)return;
+  renderEmpty(container,fluentIcon('warning'),message||t('common.error'),'',message?null:'common.error');
+  if(typeof retryFn==='function'){const button=document.createElement('button');button.type='button';button.className='btn btn-sm btn-ghost';button.dataset.i18n='common.retry';button.textContent=t('common.retry');button.addEventListener('click',retryFn);container.append(button);}
 }
 
+function qhRenderLocalizedBadge(el,value,yes,no,unknown){
+  if(!el)return;const span=document.createElement('span');span.className='badge '+(value===true?'stable':'disabled');qhLocaleText(span,value===true?yes:value===false?no:unknown);el.replaceChildren(span);
+}
 function renderTruthfulBadge(val, trueLabel, falseLabel, unknownLabel) {
   if (val === true) {
-    return '<span class="badge stable">' + esc(trueLabel || 'Enabled') + '</span>';
+    return '<span class="badge stable">' + esc(trueLabel || t('qh.ui.enabled')) + '</span>';
   }
   if (val === false) {
-    return '<span class="badge disabled">' + esc(falseLabel || 'Disabled') + '</span>';
+    return '<span class="badge disabled">' + esc(falseLabel || t('qh.ui.disabled')) + '</span>';
   }
-  return '<span class="badge disabled">' + esc(unknownLabel || 'Unavailable') + '</span>';
+  return '<span class="badge disabled">' + esc(unknownLabel || t('qh.legacy.unavailable')) + '</span>';
 }
 window.renderTruthfulBadge = renderTruthfulBadge;
 
 function renderTruthfulNumber(val, suffix, fallback) {
-  if (typeof val === 'number' && !isNaN(val)) {
+  if (Number.isFinite(val)) {
     return val + (suffix ? ' ' + suffix : '');
   }
-  return fallback || 'Unavailable';
+  return fallback || t('qh.legacy.unavailable');
 }
 window.renderTruthfulNumber = renderTruthfulNumber;
 
@@ -786,7 +920,7 @@ function setTruthfulBooleanSelect(el, val) {
   if (!unavailOpt) {
     unavailOpt = document.createElement('option');
     unavailOpt.value = '';
-    unavailOpt.textContent = 'Unavailable';
+    unavailOpt.dataset.i18n='qh.legacy.unavailable';unavailOpt.textContent=t('qh.legacy.unavailable');
     el.insertBefore(unavailOpt, el.firstChild);
   }
   if (typeof val === 'boolean') {
@@ -798,11 +932,12 @@ function setTruthfulBooleanSelect(el, val) {
     el.title = '';
   } else {
     el.value = '';
+    unavailOpt.dataset.i18n='qh.legacy.unavailable';unavailOpt.textContent=t('qh.legacy.unavailable');
     el.dataset.truthState = 'unknown';
     el.disabled = true;
     el.style.opacity = '0.65';
     el.style.cursor = 'not-allowed';
-    el.title = 'Unavailable';
+    qhLocaleBind(el,'title',()=>t('qh.legacy.unavailable'));
   }
 }
 window.setTruthfulBooleanSelect = setTruthfulBooleanSelect;
@@ -813,7 +948,7 @@ function setTruthfulSelect(el, val) {
   if (!unavailOpt) {
     unavailOpt = document.createElement('option');
     unavailOpt.value = '';
-    unavailOpt.textContent = 'Unavailable';
+    unavailOpt.dataset.i18n='qh.legacy.unavailable';unavailOpt.textContent=t('qh.legacy.unavailable');
     el.insertBefore(unavailOpt, el.firstChild);
   }
   if (val !== null && val !== undefined && val !== '') {
@@ -825,19 +960,34 @@ function setTruthfulSelect(el, val) {
     el.title = '';
   } else {
     el.value = '';
+    unavailOpt.dataset.i18n='qh.legacy.unavailable';unavailOpt.textContent=t('qh.legacy.unavailable');
     el.dataset.truthState = 'unknown';
     el.disabled = true;
     el.style.opacity = '0.65';
     el.style.cursor = 'not-allowed';
-    el.title = 'Unavailable';
+    qhLocaleBind(el,'title',()=>t('qh.legacy.unavailable'));
   }
 }
 window.setTruthfulSelect = setTruthfulSelect;
 
+const qhTruthfulPlaceholders=new WeakMap();
+function qhUnavailablePlaceholder(el){
+  if(!qhTruthfulPlaceholders.has(el))qhTruthfulPlaceholders.set(el,el.getAttribute('placeholder'));
+  qhLocaleTextAttribute(el,'placeholder','qh.legacy.unavailable');
+}
+function qhLocaleTextAttribute(el,attr,key){qhLocaleBind(el,attr,()=>t(key));}
+function qhRestoreTruthfulPlaceholder(el){
+  if(!qhTruthfulPlaceholders.has(el))return;
+  const previous=qhTruthfulPlaceholders.get(el);qhTruthfulPlaceholders.delete(el);
+  qhLocaleBindings.get(el)?.delete('placeholder');
+  if(el.dataset.i18n)el.placeholder=t(el.dataset.i18n);
+  else if(previous===null)el.removeAttribute('placeholder');else el.setAttribute('placeholder',previous);
+}
 function setTruthfulNumberInput(el, val) {
   if (!el) return;
-  if (typeof val === 'number' && !isNaN(val)) {
+  if (Number.isFinite(val)) {
     el.value = val;
+    qhRestoreTruthfulPlaceholder(el);
     el.dataset.truthState = 'known';
     el.disabled = false;
     el.style.opacity = '1.0';
@@ -845,12 +995,12 @@ function setTruthfulNumberInput(el, val) {
     el.title = '';
   } else {
     el.value = '';
-    el.placeholder = 'Unavailable';
+    qhUnavailablePlaceholder(el);
     el.dataset.truthState = 'unknown';
     el.disabled = true;
     el.style.opacity = '0.65';
     el.style.cursor = 'not-allowed';
-    el.title = 'Unavailable';
+    qhLocaleBind(el,'title',()=>t('qh.legacy.unavailable'));
   }
 }
 window.setTruthfulNumberInput = setTruthfulNumberInput;
@@ -859,6 +1009,7 @@ function setTruthfulTextInput(el, val) {
   if (!el) return;
   if (val !== null && val !== undefined && String(val).trim() !== '') {
     el.value = String(val);
+    qhRestoreTruthfulPlaceholder(el);
     el.dataset.truthState = 'known';
     el.disabled = false;
     el.style.opacity = '1.0';
@@ -866,26 +1017,26 @@ function setTruthfulTextInput(el, val) {
     el.title = '';
   } else {
     el.value = '';
-    el.placeholder = 'Unavailable';
+    qhUnavailablePlaceholder(el);
     el.dataset.truthState = 'unknown';
     el.disabled = true;
     el.style.opacity = '0.65';
     el.style.cursor = 'not-allowed';
-    el.title = 'Unavailable';
+    qhLocaleBind(el,'title',()=>t('qh.legacy.unavailable'));
   }
 }
 window.setTruthfulTextInput = setTruthfulTextInput;
 
-function showToast(msg, isErr) {
-  const el = $('#toast');
-  if (!el) return;
-  el.textContent = msg;
-  el.className = 'toast ' + (isErr ? 'toast-error' : 'toast-success');
-  el.style.display = 'block';
-  setTimeout(() => {
-    el.classList.add('toast-hiding');
-    setTimeout(() => { el.style.display = 'none'; el.classList.remove('toast-hiding'); }, 200);
-  }, 3000);
+let qhToastTimer=null,qhToastHideTimer=null;
+function showToast(msg, isErr, key, vars) {
+  const el=$('#toast');if(!el)return;
+  clearTimeout(qhToastTimer);clearTimeout(qhToastHideTimer);
+  el.className='toast '+(isErr?'toast-error':'toast-success');
+  el.setAttribute('role',isErr?'alert':'status');el.setAttribute('aria-live',isErr?'assertive':'polite');el.setAttribute('aria-atomic','true');
+  el.style.display='block';
+  if(key){qhLocaleBind(el,'textContent',()=>Array.isArray(key)?key.map(k=>t(k)).join(': '):t(key,vars));}
+  else{if(typeof qhLocaleBindings!=='undefined')qhLocaleBindings.get(el)?.delete('textContent');el.textContent=String(msg??'');}
+  qhToastTimer=setTimeout(()=>{el.classList.add('toast-hiding');qhToastHideTimer=setTimeout(()=>{el.style.display='none';el.classList.remove('toast-hiding');if(typeof qhLocaleBindings!=='undefined')qhLocaleBindings.get(el)?.delete('textContent');el.textContent='';},200);},isErr?6000:3000);
 }
 
 // ── Modals ───────────────────────────────────────────────────────
@@ -898,9 +1049,9 @@ function showModal(title, message, confirmText, callback) {
   var msgEl = $('#modal-message');
   var btn = $('#modal-confirm-btn');
   if (!overlay) return;
-  titleEl.textContent = title;
-  msgEl.textContent = message;
-  btn.textContent = confirmText || t('common.confirm');
+  qhLocaleValue(titleEl,title);
+  qhLocaleValue(msgEl,message);
+  qhLocaleValue(btn,confirmText || (()=>t('common.confirm')));
   _modalCallback = callback;
   _modalPreviousFocus = document.activeElement;
   btn.onclick = function () {
@@ -909,28 +1060,109 @@ function showModal(title, message, confirmText, callback) {
     if (typeof fn === 'function') fn();
   };
   overlay.classList.remove('hidden');
-  requestAnimationFrame(function () { btn.focus(); });
+  requestAnimationFrame(function () { if(!overlay.classList.contains('hidden')) (overlay.querySelector('[data-i18n="common.cancel"]')||btn).focus(); });
 }
 
 function closeModal() {
   var overlay = $('#modal-overlay');
   if (overlay) overlay.classList.add('hidden');
   _modalCallback = null;
+  for(const id of ['#modal-title','#modal-message','#modal-confirm-btn']){const el=$(id);if(el)qhLocaleBindings.get(el)?.delete('textContent');}
   if (_modalPreviousFocus && typeof _modalPreviousFocus.focus === 'function') {
     _modalPreviousFocus.focus();
   }
   _modalPreviousFocus = null;
 }
 
+// QH modal coordinator: one active custom overlay, nested confirmation before its parent.
+let qhModalStack=[], qhModalReturn=new WeakMap(), qhModalOwnedInert=new Set(), qhModalLastFocus=null, qhModalSyncing=false;
+function qhModalVisible(el){return !!el?.isConnected&&!el.hidden&&!el.classList.contains('hidden')&&(el.tagName==='DIALOG'?el.open:el.getClientRects().length>0);}
+function qhModalTabStops(root){
+  return Array.from(root.querySelectorAll('button, a[href], input:not([type="hidden"]), select, textarea, summary, [tabindex], [contenteditable="true"]')).filter(el=>!el.matches(':disabled')&&el.tabIndex>=0&&!el.closest('[hidden], [inert]')&&el.getClientRects().length&&getComputedStyle(el).visibility==='visible');
+}
+function qhModalFocus(root, preferred){
+  if(preferred?.isConnected&&root.contains(preferred)&&qhModalTabStops(root).includes(preferred)){preferred.focus();return;}
+  const first=qhModalTabStops(root)[0];if(first)first.focus();else{const target=root.querySelector('[role="dialog"]')||root;target.setAttribute('tabindex','-1');target.focus();}
+}
+function qhModalSync(){
+  if(qhModalSyncing||!document.body)return qhModalStack.at(-1)||null;
+  qhModalSyncing=true;
+  try{
+    const before=qhModalStack.at(-1), visible=Array.from(document.querySelectorAll('.modal-overlay, dialog[open]')).filter(qhModalVisible);
+    // The mobile navigation overlay shares the modal isolation owner; nested
+    // dialogs take precedence and closing them resumes navigation, not the page.
+    const drawer=$('#sidebar'), backdrop=$('#nav-backdrop');
+    const drawerOpen=document.body.classList.contains('nav-open')&&drawer?.getClientRects().length&&getComputedStyle(drawer).visibility==='visible';
+    if(drawerOpen)visible.unshift(drawer);
+    const previous=before?qhModalReturn.get(before):null;
+    // Static overlays are long-lived keys; their return targets must not keep
+    // removed rows (and associated listener closures) alive after closing.
+    for(const el of qhModalStack)if(!visible.includes(el))qhModalReturn.delete(el);
+    qhModalStack=qhModalStack.filter(el=>visible.includes(el));
+    if(!qhModalLastFocus?.isConnected)qhModalLastFocus=document.activeElement;
+    for(const el of qhModalStack)if(!qhModalReturn.get(el)?.isConnected)qhModalReturn.delete(el);
+    for(const el of visible)if(!qhModalStack.includes(el)){qhModalReturn.set(el,qhModalLastFocus);qhModalStack.push(el);}
+    const native=visible.filter(el=>el.tagName==='DIALOG').at(-1);const top=native||qhModalStack.filter(el=>el!==drawer).at(-1)||(drawerOpen?drawer:null);
+    const allowed=el=>el===top||el.contains(top)||(top===drawer&&el===backdrop);
+    for(const el of qhModalOwnedInert)if(!top||allowed(el)||!el.isConnected){el.inert=false;qhModalOwnedInert.delete(el);}
+    for(const el of visible){if(el===top)el.dataset.qhModalTop='true';else delete el.dataset.qhModalTop;}
+    if(before&&before!==top)delete before.dataset.qhModalTop;
+    if(top)for(const el of document.body.children){if(allowed(el)||el.inert||['SCRIPT','STYLE','LINK'].includes(el.tagName))continue;el.inert=true;qhModalOwnedInert.add(el);}
+    if(top&&top.tagName!=='DIALOG'&&!top.contains(document.activeElement))qhModalFocus(top,before&&!qhModalVisible(before)?previous:top.id==='auth-overlay'?top.querySelector('#auth-username'):null);
+    if(!top&&before){
+      // A refreshed list may have removed or disabled the invoking control.
+      // Never retain its detached node or steal focus from a valid new target.
+      const eligible=el=>!!el?.isConnected&&el!==document.body&&el!==document.documentElement&&!el.matches(':disabled')&&!el.closest('[hidden], [inert], .hidden')&&el.getClientRects().length>0&&getComputedStyle(el).visibility==='visible';
+      if(eligible(previous))previous.focus();
+      if(!eligible(document.activeElement)){const main=$('#main-content');if(eligible(main))main.focus({preventScroll:true});}
+    }
+    qhModalLastFocus=document.activeElement;
+    return top;
+  }finally{qhModalSyncing=false;}
+}
+function qhModalKey(e){
+  const top=qhModalSync();if(!top)return;
+  // Native dialog retains browser Tab and Escape behavior; suppress document shortcuts.
+  if(top.tagName==='DIALOG'){e.stopImmediatePropagation();return;}
+  if(e.key==='Escape'){
+    e.preventDefault();e.stopImmediatePropagation();
+    const close={ 'sidebar':()=>toggleNavigation(false), 'modal-overlay':()=>closeModal(), 'auth-overlay':()=>closeAuthModal(), 'track-detail-modal':()=>closeTrackDetailModal(), 'receiver-diagnostics-modal':()=>closeReceiverDiagnosticsModal(), 'output-selector-modal':()=>{if(!qhOutputBusy)closeOutputSelectorModal();} }[top.id];
+    if(close)close();qhModalSync();return;
+  }
+  if(e.key==='Tab'){
+    e.preventDefault();e.stopImmediatePropagation();const items=qhModalTabStops(top),idx=items.indexOf(document.activeElement);
+    if(!items.length){qhModalFocus(top);return;}items[idx<0?(e.shiftKey?items.length-1:0):(idx+(e.shiftKey?-1:1)+items.length)%items.length].focus();return;
+  }
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();e.stopImmediatePropagation();}
+  else if(e.key===' '){e.stopImmediatePropagation();} // Keep native input/activation default, never dispatch global playback.
+}
+let qhModalInitialized=false;
+function qhModalInit(){
+  if(qhModalInitialized)return;
+  qhModalInitialized=true;
+  qhModalLastFocus=document.activeElement;
+  document.addEventListener('keydown',qhModalKey,true);
+  document.addEventListener('focusin',e=>{if(qhModalSyncing)return;const top=qhModalSync();if(!top||top.contains(e.target))qhModalLastFocus=e.target;},true);
+  new MutationObserver(records=>{if(!qhModalLastFocus?.isConnected||qhModalStack.some(el=>qhModalReturn.has(el)&&!qhModalReturn.get(el)?.isConnected)||records.some(r=>r.target===document.body||r.target.matches?.('.modal-overlay, dialog')))qhModalSync();}).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden','open']});
+  qhModalSync();
+}
+document.addEventListener('DOMContentLoaded',qhModalInit);
+
+document.addEventListener('keydown',e=>{
+  const modal=$('#modal-overlay');if(e.key!=='Tab'||!modal||modal.classList.contains('hidden'))return;
+  const items=Array.from(modal.querySelectorAll('button:not([disabled])')).filter(x=>x.getClientRects().length);
+  if(!items.length)return;const first=items[0],last=items[items.length-1],active=document.activeElement;
+  if(!items.includes(active)||(e.shiftKey&&active===first)||(!e.shiftKey&&active===last)){e.preventDefault();(e.shiftKey?last:first).focus();}
+});
 function canPerformProtectedAction() {
   if (AuthSession.state === 'authenticated') {
     return true;
   }
   if (AuthSession.state === 'disabled') {
-    showToast(t('auth.disabled_notice') || 'Administrative actions are unavailable because authentication is disabled for this deployment.', true);
+    showToast(t('auth.disabled_notice'),true,'auth.disabled_notice');
     return false;
   }
-  showToast(t('auth.signin_required') || 'Sign in required to perform this action.', true);
+  showToast(t('auth.signin_required'),true,'auth.signin_required');
   openAuthModal();
   return false;
 }
@@ -950,132 +1182,170 @@ function openAuthModal() {
   var overlay = $('#auth-overlay');
   if (overlay) overlay.classList.remove('hidden');
   AuthSession.render();
+  if(overlay) {const input=overlay.querySelector('#auth-username');if(input?.getClientRects().length)input.focus();else overlay.querySelector('#auth-session-container button')?.focus();}
 }
 
-function closeAuthModal() {
+function closeAuthModal(force=false) {
+  if(qhAuthBusy&&!force)return;
   var overlay = $('#auth-overlay');
   if (overlay) overlay.classList.add('hidden');
   var errEl = $('#auth-error-msg');
   if (errEl) errEl.style.display = 'none';
+  const password=$('#auth-password');if(password)password.value='';
 }
 
 var _authMode = 'login';
+let qhAuthBusy=null;
+function qhAuthControls(){
+  for(const id of ['#auth-username','#auth-password','#auth-tab-login','#auth-tab-register','#auth-submit-btn','#auth-cancel-btn','#auth-close-btn','#auth-logout-btn']){const el=$(id);if(el)el.disabled=!!qhAuthBusy;}
+}
 function switchAuthTab(mode) {
+  if(qhAuthBusy&&mode!==_authMode)return;
+  if(mode==='register'&&AuthSession.registrationAllowed===false)mode='login';
   _authMode = mode;
   var logTab = $('#auth-tab-login');
   var regTab = $('#auth-tab-register');
   var submitBtn = $('#auth-submit-btn');
-  if (logTab) logTab.classList.toggle('active', mode === 'login');
-  if (regTab) regTab.classList.toggle('active', mode === 'register');
-  if (submitBtn) submitBtn.textContent = mode === 'login' ? 'Sign In' : 'Register';
+  if (logTab) {logTab.classList.toggle('active', mode === 'login');logTab.setAttribute('aria-pressed',String(mode==='login'));}
+  if (regTab) {regTab.classList.toggle('active', mode === 'register');regTab.setAttribute('aria-pressed',String(mode==='register'));}
+  if (submitBtn) submitBtn.textContent = t(mode === 'login' ? 'qh.ui.sign_in' : 'qh.ui.register');
 }
 
 async function submitAuth() {
+  if(qhAuthBusy||(AuthSession.state!=='anonymous'&&AuthSession.state!=='checking'))return;
   var username = $('#auth-username')?.value.trim();
   var password = $('#auth-password')?.value;
   var errEl = $('#auth-error-msg');
   if (errEl) errEl.style.display = 'none';
 
   if (!username || !password) {
-    if (errEl) { errEl.textContent = 'Username and password required'; errEl.style.display = 'block'; }
+    if (errEl) { qhLocaleText(errEl,'qh.ui.credentials_required'); errEl.style.display = 'block'; }
     return;
   }
 
+  const operation={};qhAuthBusy=operation;qhAuthControls();
+  let generation=AuthSession.generation;const mode=_authMode;
   try {
-    if (_authMode === 'login') {
-      await MichiAPI.login(username, password);
-      showToast('Signed in successfully');
-    } else {
-      await MichiAPI.register(username, password);
-      showToast('Registered and signed in');
+    if(AuthSession.state==='checking'){
+      await AuthSession.check();
+      if(AuthSession.state==='authenticated'){
+        closeAuthModal(true);
+        const confirmed=AuthSession.generation;
+        await bootstrapPublic();
+        if(confirmed===AuthSession.generation&&AuthSession.state==='authenticated')await bootstrapProtected();
+        return;
+      }
+      if(AuthSession.state!=='anonymous')return;
+      generation=AuthSession.generation;
     }
-    closeAuthModal();
-    _authEpoch += 1;
-    if (typeof _liveRefreshCoordinator !== 'undefined' && _liveRefreshCoordinator) {
-      _liveRefreshCoordinator.reset();
-    }
+    if(mode==='register'&&AuthSession.registrationAllowed===false)throw Error('Registration unavailable');
+    await (mode==='login'?MichiAPI.login(username,password):MichiAPI.register(username,password));
+    if(generation!==AuthSession.generation)return;
     await AuthSession.check();
+    if(AuthSession.state!=="authenticated")throw Error("Unconfirmed authentication");
+    closeAuthModal(true);
+    const confirmed=AuthSession.generation;
     await bootstrapPublic();
-    await bootstrapProtected();
+    if(confirmed===AuthSession.generation&&AuthSession.state==='authenticated')await bootstrapProtected();
   } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message || 'Authentication failed';
+    if (errEl&&generation===AuthSession.generation&&AuthSession.state==='anonymous') {
+      qhLocaleText(errEl,'qh.ui.sign_in_error');
       errEl.style.display = 'block';
     }
-  }
+  } finally {if(qhAuthBusy===operation){qhAuthBusy=null;qhAuthControls();}const field=$('#auth-password');if(field&&generation===AuthSession.generation)field.value='';}
 }
 
 async function handleLogout() {
+  if(qhAuthBusy||AuthSession.state!=='authenticated')return;
+  const operation={};qhAuthBusy=operation;qhAuthControls();
+  const generation=AuthSession.generation;
   try {
     await MichiAPI.logout();
-    showToast('Signed out');
-    closeAuthModal();
+    if(generation!==AuthSession.generation)return;
+    closeAuthModal(true);
     AuthSession.setUnauthenticated();
     teardownProtected();
+    showToast(t('qh.ui.sign_out'),false,'qh.ui.sign_out');
     await bootstrapPublic();
   } catch (e) {
-    showToast(e.message, true);
-  }
+    if(generation===AuthSession.generation)showToast(t('common.error'),true,'common.error');
+  } finally {if(qhAuthBusy===operation){qhAuthBusy=null;qhAuthControls();}}
 }
 
-function openTrackDetailModal(idx) {
-  var t = State.tracks[idx];
-  if (!t) return;
+let qhDetailTrackId=null, qhDetailGeneration=0, qhDetailPreviousFocus=null;
+const qhTrackMutations=new Map();
+function qhValidTrackId(id){return typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);}
+function openTrackDetailModal(idx) { return qhOpenTrackDetail(State.tracks[idx]); }
+function qhTrackFallback(key,vars){return t(key,vars);}
+function qhOpenTrackDetail(t) {
+  if (AuthSession.state!=='authenticated'||!qhValidTrackId(t?.id)) return;
   var overlay = $('#track-detail-modal');
   var body = $('#td-modal-body');
   if (!overlay || !body) return;
 
+  if(overlay.classList.contains("hidden"))qhDetailPreviousFocus=document.activeElement;
+  qhDetailTrackId=t.id; ++qhDetailGeneration;
   body.innerHTML =
-    '<div style="display:flex;gap:16px;align-items:flex-start;margin-bottom:12px">' +
-    (t.artwork_id ? '<img class="michi-artwork" src="/api/v1/artwork/' + t.artwork_id + '" alt="" style="width:80px;height:80px;border-radius:6px;object-fit:cover">' : '<div style="width:80px;height:80px;background:var(--bg-card);border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:2rem">🎵</div>') +
-    '<div><h3 style="margin:0 0 4px 0">' + esc(t.title || 'Unknown Title') + '</h3>' +
-    '<p style="color:var(--text-2);margin:0">' + esc(t.artist || 'Unknown Artist') + '</p>' +
-    '<p style="color:var(--text-3);font-size:.78rem;margin:2px 0 0 0">' + esc(t.album || 'Unknown Album') + '</p>' +
+    '<div class="qh-detail-heading">' +
+    (typeof t.artwork_id==='string'&&t.artwork_id ? '<img class="michi-artwork qh-detail-art" src="/api/v1/artwork/' + encodeURIComponent(t.artwork_id) + '" alt="">' : '<div class="qh-detail-art qh-detail-art-placeholder">' + fluentIcon('streaming') + '</div>') +
+    '<div><h3 class="qh-detail-title">' + esc(t.title || qhTrackFallback('qh.ui.unknown_title')) + '</h3>' +
+    '<p class="qh-detail-artist">' + esc(t.artist || qhTrackFallback('qh.ui.unknown_artist')) + '</p>' +
+    '<p class="qh-detail-album">' + esc(t.album || qhTrackFallback('qh.ui.unknown_album')) + '</p>' +
     '</div></div>' +
-    '<div class="panel" style="margin-top:12px">' +
+    '<div class="panel qh-detail-panel">' +
     '<div class="panel-row"><span class="panel-label">ID</span><span class="panel-mono">' + esc(t.id) + '</span></div>' +
-    '<div class="panel-row"><span class="panel-label">Format</span><span>' + esc(t.format || 'Unknown') + '</span></div>' +
-    '<div class="panel-row"><span class="panel-label">Duration</span><span>' + fmtDur(t.duration_ms) + '</span></div>' +
-    '<div class="panel-row"><span class="panel-label">Sample Rate</span><span>' + (t.sample_rate ? t.sample_rate + ' Hz' : 'N/D') + '</span></div>' +
-    '<div class="panel-row"><span class="panel-label">Bit Depth</span><span>' + (t.bit_depth ? t.bit_depth + '-bit' : 'N/D') + '</span></div>' +
-    '<div class="panel-row"><span class="panel-label">Channels</span><span>' + (t.channels ? t.channels + ' ch' : 'N/D') + '</span></div>' +
-    '<div class="panel-row"><span class="panel-label">Rating</span><span>' +
+    '<div class="panel-row"><span class="panel-label" data-i18n="qh.ui.format">' + esc(qhTrackFallback('qh.ui.format')) + '</span><span>' + esc(t.format || '—') + '</span></div>' +
+    '<div class="panel-row"><span class="panel-label" data-i18n="qh.music.duration">' + esc(qhTrackFallback('qh.music.duration')) + '</span><span>' + fmtDur(t.duration_ms) + '</span></div>' +
+    '<div class="panel-row"><span class="panel-label" data-i18n="qh.ui.sample_rate">' + esc(qhTrackFallback('qh.ui.sample_rate')) + '</span><span>' + (Number.isFinite(t.sample_rate) ? t.sample_rate + ' Hz' : '—') + '</span></div>' +
+    '<div class="panel-row"><span class="panel-label" data-i18n="qh.ui.bit_depth">' + esc(qhTrackFallback('qh.ui.bit_depth')) + '</span><span>' + (Number.isFinite(t.bit_depth) ? t.bit_depth + '-bit' : '—') + '</span></div>' +
+    '<div class="panel-row"><span class="panel-label" data-i18n="qh.ui.channels">' + esc(qhTrackFallback('qh.ui.channels')) + '</span><span>' + (Number.isFinite(t.channels) ? t.channels + ' ch' : '—') + '</span></div>' +
+    '<div class="panel-row"><span class="panel-label" data-i18n="qh.ui.rating">' + esc(qhTrackFallback('qh.ui.rating')) + '</span><span>' +
       [1, 2, 3, 4, 5].map(function(star) {
         var active = t.rating && t.rating >= star;
-        return '<button type="button" class="icon-btn star-btn" style="color:' + (active ? 'var(--gold, #f59e0b)' : 'var(--text-dim)') + ';cursor:pointer;background:none;border:none;padding:0 2px" onclick="rateTrack(\'' + esc(t.id) + '\', ' + star + ')">★</button>';
+        return '<button type="button" class="icon-btn star-btn" aria-label="' + esc(qhTrackFallback('qh.ui.rate',{n:star})) + '" aria-pressed="' + (active ? 'true' : 'false') + '" title="' + esc(qhTrackFallback('qh.ui.rate',{n:star})) + '">' + fluentIcon(active ? 'star-filled' : 'star') + '</button>';
       }).join('') +
       '</span></div>' +
-    '<div class="panel-row"><span class="panel-label">Starred</span><span>' + (t.starred ? '⭐ Starred' : 'No') + '</span></div>' +
-    '<div class="panel-row"><span class="panel-label">File Size</span><span>' + fmtBytes(t.file_size) + '</span></div>' +
-    '<div class="panel-row"><span class="panel-label">Content Hash</span><span class="panel-mono">' + esc(t.content_hash || 'N/D') + '</span></div>' +
+    '<div class="panel-row"><span class="panel-label" data-i18n="qh.music.favorite">' + esc(qhTrackFallback('qh.music.favorite')) + '</span><span>' + (t.starred ? fluentIcon('star') + ' <span data-i18n="common.yes">' + esc(qhTrackFallback('common.yes'))+'</span>' : '<span data-i18n="common.no">'+esc(qhTrackFallback('common.no'))+'</span>') + '</span></div>' +
+    '<div class="panel-row"><span class="panel-label" data-i18n="qh.ui.file_size">' + esc(qhTrackFallback('qh.ui.file_size')) + '</span><span>' + fmtBytes(t.file_size) + '</span></div>' +
+    '<div class="panel-row"><span class="panel-label" data-i18n="qh.ui.content_hash">' + esc(qhTrackFallback('qh.ui.content_hash')) + '</span><span class="panel-mono">' + esc(t.content_hash || '—') + '</span></div>' +
     '</div>';
 
+  const fields=body.querySelectorAll('h3, p');
+  for(const [i,key,value] of [[0,'qh.ui.unknown_title',t.title],[1,'qh.ui.unknown_artist',t.artist],[2,'qh.ui.unknown_album',t.album]])if(!value&&fields[i])qhLocaleText(fields[i],key);
+  const detailTrackId=t.id,detailGeneration=qhDetailGeneration;
+  body.querySelectorAll('.star-btn').forEach((button,i)=>{button.addEventListener('click',()=>{if(button.isConnected&&qhDetailTrackId===detailTrackId&&qhDetailGeneration===detailGeneration)rateTrack(detailTrackId,i+1);});for(const attr of ['aria-label','title'])qhLocaleBind(button,attr,()=>qhTrackFallback('qh.ui.rate',{n:i+1}));});
   overlay.classList.remove('hidden');
+  overlay.querySelector('.modal-actions button')?.focus();
 }
 
 async function rateTrack(id, rating) {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
+  if (!canPerformProtectedAction()||!qhValidTrackId(id)||!Number.isInteger(rating)||rating<1||rating>5||qhTrackMutations.has(id)) return;
+  const epoch=qhLibraryEpoch,detail=qhDetailGeneration,token={};qhTrackMutations.set(id,token);
+  const current=()=>epoch===qhLibraryEpoch&&AuthSession.state==='authenticated'&&qhTrackMutations.get(id)===token;
   try {
-    await MichiAPI.rateTrack(id, rating);
-    showToast('Rating saved: ' + rating + ' ★');
-    var tr = await MichiAPI.track(id);
-    if (tr && tr.track) {
-      showTrackDetailModal(tr.track);
-    }
-  } catch (e) {
-    showToast('Failed to save rating: ' + e.message, true);
-  }
+    await MichiAPI.rateTrack(id,rating);
+    if(!current())return;
+    const track=await MichiAPI.track(id);if(!current())return;
+    if(track?.id!==id||track.rating!==rating)throw Error('Unconfirmed rating');
+    qhMergeTrack(track);
+    if(qhDetailTrackId===id&&detail===qhDetailGeneration)qhOpenTrackDetail(track);
+    showToast(t('toast.saved'),false,'toast.saved');
+  }catch(_){if(current())showToast(t('common.error'),true,'common.error');}
+  finally{if(qhTrackMutations.get(id)===token)qhTrackMutations.delete(id);}
 }
 
 function closeTrackDetailModal() {
+  qhDetailTrackId=null; ++qhDetailGeneration;
   var overlay = $('#track-detail-modal');
   if (overlay) overlay.classList.add('hidden');
+  const body=$('#td-modal-body');if(body)body.textContent='';
+  if(qhDetailPreviousFocus?.isConnected)qhDetailPreviousFocus.focus();qhDetailPreviousFocus=null;
 }
 
+document.addEventListener('keydown', e=>{const overlay=$('#track-detail-modal');if(e.key!=='Tab'||!overlay||overlay.classList.contains('hidden'))return;const items=Array.from(overlay.querySelectorAll('button:not([disabled])')).filter(b=>b.getClientRects().length);if(!items.length)return;const first=items[0],last=items.at(-1);if(!items.includes(document.activeElement)||(e.shiftKey&&document.activeElement===first)||(!e.shiftKey&&document.activeElement===last)){e.preventDefault();(e.shiftKey?last:first).focus();}});
 document.addEventListener('keydown', function (e) {
-  if (e.key === 'Escape') {
+  if (e.key === 'Escape' && document.querySelector('.modal-overlay:not(.hidden)')) {
+    e.preventDefault();
     closeModal();
     closeAuthModal();
     closeTrackDetailModal();
@@ -1083,29 +1353,50 @@ document.addEventListener('keydown', function (e) {
   }
 });
 
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetToast(){
+  clearTimeout(qhToastTimer);clearTimeout(qhToastHideTimer);qhToastTimer=null;qhToastHideTimer=null;
+  const toast=$('#toast');if(toast){qhLocaleValue(toast,'');toast.style.display='none';toast.classList.remove('toast-hiding');}
+}
+
 // ── Theme / Shell ───────────────────────────────────────────────
+function qhMatchMedia(query) {
+  const mql = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(query)
+    : null;
+  if (!mql) return { matches: false, addEventListener() {}, removeEventListener() {} };
+  if (typeof mql.addEventListener === 'function') return mql;
+  return {
+    get matches() { return !!mql.matches; },
+    addEventListener(type, fn) { if (type === 'change' && typeof mql.addListener === 'function') mql.addListener(fn); },
+    removeEventListener(type, fn) { if (type === 'change' && typeof mql.removeListener === 'function') mql.removeListener(fn); },
+  };
+}
+
 function resolvedTheme(theme) {
   if (theme === 'system') {
-    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    return qhMatchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   }
   return theme === 'light' ? 'light' : 'dark';
 }
 
 function setTheme(theme, persist) {
   var selected = ['dark', 'light', 'system'].includes(theme) ? theme : 'dark';
+  if (persist && AuthSession.state === 'authenticated') return saveSetting('theme',selected);
   document.documentElement.dataset.theme = resolvedTheme(selected);
   document.documentElement.dataset.themePreference = selected;
   document.querySelector('meta[name="theme-color"]')?.setAttribute(
     'content',
-    resolvedTheme(selected) === 'light' ? '#EFF2F4' : '#090B10'
+    resolvedTheme(selected) === 'light' ? '#F2F5F7' : '#0D1117'
   );
   $$('.theme-options [data-theme-option]').forEach(function (button) {
     button.classList.toggle('active', button.dataset.themeOption === selected);
+    button.setAttribute('aria-pressed',String(button.dataset.themeOption===selected));
   });
   localStorage.setItem('michi_theme', selected);
   if (persist) {
     localStorage.setItem('michi_theme_manual', 'true');
-    saveSetting('theme', selected);
+    qhRenderSettings();
   }
 }
 
@@ -1114,11 +1405,71 @@ function toggleTheme() {
   setTheme(current === 'light' ? 'dark' : 'light', true);
 }
 
+// Presentation only: one transport controller, two mutually exclusive presentations.
+let qhPlayerChoice = null;
+const QH_MUSICAL_SECTIONS = new Set(['dashboard','library','playlists','broadcast','history']);
+function qhPlayerMode(section, wide, hasTrack, choice) {
+  const expand = choice === null ? wide && hasTrack && QH_MUSICAL_SECTIONS.has(section) : choice;
+  return expand ? (wide ? 'expanded' : 'detail') : 'compact';
+}
+function qhRenderShell() {
+  const wide = qhMatchMedia('(min-width: 1280px)').matches;
+  const mode = qhPlayerMode(currentSection, wide, !!State.currentTrack, qhPlayerChoice);
+  const active = document.activeElement;
+  const oldMode = document.body.dataset.qhPlayer;
+  // Track updates must not hide the control that the user is operating.
+  if (qhPlayerChoice === null && oldMode === 'compact' && mode === 'expanded' && active?.closest('#mini-player')) qhPlayerChoice = false;
+  const next = qhPlayerMode(currentSection, wide, !!State.currentTrack, qhPlayerChoice);
+  document.body.dataset.qhSection = currentSection;
+  document.body.dataset.qhPlayer = next;
+  $$('#mini-player [data-play-icon], #qh-now-playing [data-play-icon]').forEach(btn => { btn.disabled = AuthSession.state !== 'authenticated'||(typeof ServerPlayback!=='undefined'&&ServerPlayback.outputTarget==='server'&&ServerPlayback.playing===null); });
+  const expand = $('#qh-player-expand');
+  if (expand) expand.setAttribute('aria-expanded', String(next !== 'compact'));
+  if (oldMode !== next && next === 'compact' && active?.closest('#qh-now-playing')) expand?.focus();
+  if(typeof qhTransportInit==='function')qhTransportInit();
+}
+function qhTogglePlayer(expand) {
+  qhPlayerChoice = !!expand;
+  qhRenderShell();
+  $(expand ? '#qh-player-collapse' : '#qh-player-expand')?.focus();
+}
+function qhResetShellPlayer() {
+  qhPlayerChoice = null;
+  for (const id of ['#np-title','#minibar-title']) { const el=$(id); if(el) el.textContent=t('qh.player.empty'); }
+  for (const id of ['#np-artist','#minibar-artist']) { const el=$(id); if(el) el.textContent='—'; }
+  for (const id of ['#np-cover','#minibar-cover']) { const el=$(id); if(el) el.innerHTML=fluentIcon('streaming'); }
+  for (const id of ['#np-format-badge','#np-source-badge']) { const el=$(id); if(el) el.style.display='none'; }
+  for (const id of ['#np-progress-fill','#mini-progress-fill']) { const el=$(id); if(el) el.style.width='0%'; }
+  const current=$('#np-current'),duration=$('#np-duration');if(current)current.textContent='0:00';if(duration)duration.textContent='--:--';
+  qhRenderShell();
+}
+qhMatchMedia('(min-width: 1280px)').addEventListener('change', qhRenderShell);
+qhMatchMedia('(min-width: 768px)').addEventListener('change', e => { if(e.matches) toggleNavigation(false); });
+document.addEventListener('keydown', e => {
+  if(e.defaultPrevented || document.querySelector('.modal-overlay:not(.hidden)')) return;
+  if(document.body.classList.contains('nav-open')) {
+    if(e.key === 'Escape') { e.preventDefault(); toggleNavigation(false); return; }
+    if(e.key === 'Tab') {
+      const items = Array.from($$('#sidebar button:not([disabled])')).filter(el => el.getClientRects().length);
+      const first=items[0], last=items[items.length-1], active=document.activeElement;
+      if(first && (!items.includes(active) || (e.shiftKey && active===first) || (!e.shiftKey && active===last))) {
+        e.preventDefault(); (e.shiftKey ? last : first).focus();
+      }
+    }
+    return;
+  }
+  if(e.key === 'Escape' && document.body.dataset.qhPlayer === 'detail') { e.preventDefault(); qhTogglePlayer(false); }
+});
+
 function toggleNavigation(force) {
-  var open = typeof force === 'boolean' ? force : !document.body.classList.contains('nav-open');
+  var open = !qhMatchMedia('(min-width: 768px)').matches && (typeof force === 'boolean' ? force : !document.body.classList.contains('nav-open'));
+  const wasOpen = document.body.classList.contains('nav-open');
   document.body.classList.toggle('nav-open', open);
   var button = $('#mobile-menu-btn');
   if (button) button.setAttribute('aria-expanded', String(open));
+  if(open!==wasOpen)qhModalSync();
+  if(open && !wasOpen) $('#sidebar .nav-item.active')?.focus();
+  if(!open && wasOpen && button?.getClientRects().length) button.focus();
 }
 
 // ── Navigation & Section Policy ─────────────────────────────────
@@ -1144,21 +1495,22 @@ function reevaluateCurrentSectionAccess() {
 
   var policy = SECTION_POLICY[section] || 'protected';
   var existingAuthGate = page.querySelector('.auth-required-gate');
+  const active=document.activeElement, hadFocus=typeof page.contains==='function'&&page.contains(active);
   var isAuthRequired = policy === 'protected' && AuthSession.state !== 'authenticated';
 
   if (isAuthRequired) {
     var isDisabled = AuthSession.state === 'disabled';
     var gateHtml = isDisabled
-      ? '<div class="empty-state mascot" style="padding:48px 16px;text-align:center">' +
-        '<div class="icon" style="font-size:2.5rem;margin-bottom:12px">🔒</div>' +
-        '<p><strong style="font-size:1.1rem">' + (t('auth.disabled_title') || 'Administrative access unavailable') + '</strong></p>' +
-        '<p style="color:var(--text-3);font-size:.85rem;margin:6px 0 16px 0">' + (t('auth.disabled_explanation') || 'Administrative access is unavailable because authentication is disabled for this deployment.') + '</p>' +
+      ? '<div class="empty-state mascot qh-auth-gate-copy">' +
+        '<div class="icon qh-auth-gate-icon">' + fluentIcon('lock') + '</div>' +
+        '<p><strong class="qh-auth-gate-title" data-i18n="auth.disabled_title">' + (t('auth.disabled_title')) + '</strong></p>' +
+        '<p class="qh-auth-gate-description" data-i18n="auth.disabled_explanation">' + (t('auth.disabled_explanation')) + '</p>' +
         '</div>'
-      : '<div class="empty-state mascot" style="padding:48px 16px;text-align:center">' +
-        '<div class="icon" style="font-size:2.5rem;margin-bottom:12px">🔒</div>' +
-        '<p><strong style="font-size:1.1rem">' + (t('auth.signin_required_title') || 'Sign in required') + '</strong></p>' +
-        '<p style="color:var(--text-3);font-size:.85rem;margin:6px 0 16px 0">' + (t('auth.signin_required_desc') || 'Authentication is enabled on this server. Please sign in to view and manage this section.') + '</p>' +
-        '<button class="btn btn-primary" onclick="openAuthModal()">' + (t('auth.signin_action') || 'Sign in to Michi') + '</button>' +
+      : '<div class="empty-state mascot qh-auth-gate-copy">' +
+        '<div class="icon qh-auth-gate-icon">' + fluentIcon('lock') + '</div>' +
+        '<p><strong class="qh-auth-gate-title" data-i18n="auth.signin_required_title">' + (t('auth.signin_required_title')) + '</strong></p>' +
+        '<p class="qh-auth-gate-description" data-i18n="auth.signin_required_desc">' + (t('auth.signin_required_desc')) + '</p>' +
+        '<button class="btn btn-primary" data-i18n="auth.signin_action">' + (t('auth.signin_action')) + '</button>' +
         '</div>';
 
     if (!existingAuthGate) {
@@ -1166,7 +1518,13 @@ function reevaluateCurrentSectionAccess() {
       existingAuthGate.className = 'auth-required-gate';
       page.prepend(existingAuthGate);
     }
-    existingAuthGate.innerHTML = gateHtml;
+    const gateState=isDisabled?'disabled':'signin';
+    if(existingAuthGate.dataset.qhAccess!==gateState){
+      existingAuthGate.innerHTML=gateHtml;
+      existingAuthGate.dataset.qhAccess=gateState;
+      const heading=existingAuthGate.querySelector('.qh-auth-gate-title');if(heading)heading.tabIndex=-1;
+      existingAuthGate.querySelector('button')?.addEventListener('click',()=>openAuthModal());
+    }
     existingAuthGate.style.display = '';
     Array.from(page.children).forEach(function(child) {
       if (child !== existingAuthGate) {
@@ -1175,11 +1533,11 @@ function reevaluateCurrentSectionAccess() {
       }
     });
     // Safely move focus away from hidden protected controls to the auth gate button
-    var gateBtn = existingAuthGate.querySelector('button');
-    if (gateBtn && document.activeElement && page.contains(document.activeElement)) {
-      gateBtn.focus();
+    if(hadFocus&&!existingAuthGate.contains(active)){
+      (existingAuthGate.querySelector('button')||existingAuthGate.querySelector('.qh-auth-gate-title'))?.focus({preventScroll:true});
     }
   } else {
+    const restoreFocus=existingAuthGate?.contains(active);
     if (existingAuthGate) existingAuthGate.remove();
     Array.from(page.children).forEach(function(child) {
       if (child.dataset.authHidden === 'true') {
@@ -1187,11 +1545,20 @@ function reevaluateCurrentSectionAccess() {
         child.style.display = '';
       }
     });
+    if(restoreFocus)$('#main-content')?.focus({preventScroll:true});
   }
 }
 
 function showSection(section) {
+  cancelChainVolume();
+  const previousSection = currentSection;
+  clearTimeout(qhSectionTimer);qhSectionTimer=null;
   currentSection = section || 'dashboard';
+  if(previousSection==='chains'&&currentSection!=='chains')qhLeaveChains();
+  if(previousSection==='playlists'&&currentSection!=='playlists')qhResetPlaylistEditor();
+  if(previousSection!==currentSection)qhLeaveLibraryView();
+  if(previousSection !== currentSection || document.body.dataset.qhPlayer === 'detail') { qhPlayerChoice = null; $('#main-content')?.scrollTo(0,0); }
+  qhRenderShell();
   $$('.nav-item').forEach(n => {
     n.classList.remove('active');
     n.removeAttribute('aria-current');
@@ -1201,7 +1568,7 @@ function showSection(section) {
     nav.classList.add('active');
     nav.setAttribute('aria-current', 'page');
     var title = $('#current-section-title');
-    var label = nav.querySelector('span');
+    var label = nav.querySelector('[data-i18n]');
     if (title && label) title.textContent = label.textContent;
   }
   $$('.section-page').forEach(p => {
@@ -1230,111 +1597,157 @@ function showSection(section) {
 
   // Lazy loaders for sections
   if (section === 'playlists') loadPlaylists();
-  if (section === 'settings') { loadSettings(); setTimeout(loadRoomGroups, 100); }
-  if (section === 'michilink') {
-    setTimeout(function () {
-      loadEcosystemDevices();
-      refreshHomeEnrollmentRequests();
-      refreshHomeRoster();
-      loadPairingSessions();
-    }, 150);
-  }
-  if (section === 'history') { _historyOffset = 0; loadHistory(); }
-  if (section === 'chains') { _currentChainId = null; loadChains(); }
+  if (section === 'settings') { qhFindInit(); qhFindDecorate(); loadSettings(); qhScheduleSectionRead('settings',loadRoomGroups,100); }
+  if (section === 'michilink') qhScheduleSectionRead('michilink',()=>{loadEcosystemDevices();scheduleLivePairingRefresh('all');},200);
+  if (section === 'history') { qhResetHistoryOffset(); loadHistory(); }
+  if (section === 'chains') { qhEnterChains(); }
   if (section === 'broadcast') loadSources();
 }
 
+// Delayed reads belong to the section and the session that scheduled them.
+let qhSectionTimer=null;
+function qhScheduleSectionRead(section,read,delay){clearTimeout(qhSectionTimer);const generation=AuthSession.generation;const timer=setTimeout(()=>{if(qhSectionTimer!==timer)return;qhSectionTimer=null;if(generation===AuthSession.generation&&AuthSession.state==='authenticated'&&currentSection===section)read();},delay);qhSectionTimer=timer;}
 // ── Bootstrap Authority ──────────────────────────────────────────
 async function bootstrapPublic() {
   await Promise.allSettled([loadStatus(), loadServerInfo()]);
 }
 
+// Session-owned periodic reads. No overlapping tick per job and no stale
+// callback may start work after its owner has been stopped or replaced.
+function qhCreateSessionPolls({schedule=setInterval,cancel=clearInterval,onError=()=>console.warn('Periodic read failed')}={}) {
+  const jobs=new Map();
+  function stop(name) {
+    const job=jobs.get(name);if(!job)return;
+    jobs.delete(name);cancel(job.timer);
+  }
+  function start(name,delay,current,read) {
+    if(jobs.has(name))return;
+    const job={busy:false,timer:null};
+    const active=()=>jobs.get(name)===job;
+    job.timer=schedule(async()=>{
+      if(!active()||!current()||job.busy)return;
+      job.busy=true;
+      try{await read();}catch(_){if(active()&&current())onError(name);}
+      finally{job.busy=false;}
+    },delay);
+    jobs.set(name,job);
+  }
+  function stopAll(){for(const name of [...jobs.keys()])stop(name);}
+  return Object.freeze({start,stop,stopAll,pending:()=>jobs.size});
+}
+const qhSessionPolls=qhCreateSessionPolls();
+// Coalesce overlapping bootstrap calls in the same session; an old completion
+// cannot clear a new flight. After settlement explicit bootstrap can reread.
+const qhProtectedBootstrap=(()=>{
+  let flight=null;
+  function run(generation,read){
+    if(flight?.generation===generation)return flight.promise;
+    const token={generation,promise:null};
+    token.promise=Promise.resolve().then(read).finally(()=>{if(flight===token)flight=null;});
+    flight=token;return token.promise;
+  }
+  return Object.freeze({run,reset:()=>{flight=null;},pending:()=>flight!==null});
+})();
 async function bootstrapProtected() {
   if (AuthSession.state !== 'authenticated') {
     teardownProtected();
     return;
   }
-  await Promise.allSettled([
-    loadDashboard(),
-    loadTracks(),
-    loadCanonicalPlaybackState(),
-    loadCanonicalQueue(),
-    loadSettings()
-  ]);
-
-  if (!State.polling) {
-    State.polling = setInterval(function () {
-      if (!document.hidden && AuthSession.state === 'authenticated') {
-        loadStatus();
-        loadDashboard();
-      }
-    }, 30000);
-  }
-
-  if (!ServerPlayback.pollTimer) {
-    ServerPlayback.pollTimer = setInterval(function () {
-      if (!document.hidden && AuthSession.state === 'authenticated' && ServerPlayback.outputTarget === 'server') {
-        loadCanonicalPlaybackState();
-      }
-    }, 3000);
-  }
-
-  setupLiveEvents();
+  const generation=AuthSession.generation;
+  const current=()=>generation===AuthSession.generation&&AuthSession.state==='authenticated';
+  return qhProtectedBootstrap.run(generation,async()=>{
+    if(!current())return;
+    await Promise.allSettled([
+      loadDashboard(),loadTracks(),loadCanonicalPlaybackState(),loadCanonicalQueue(),loadSettings()
+    ]);
+    if(!current())return;
+    const visible=()=>current()&&!document.hidden;
+    qhSessionPolls.start('dashboard',30000,visible,()=>Promise.allSettled([loadStatus(),loadDashboard()]));
+    qhSessionPolls.start('playback',3000,visible,()=>{
+      if(ServerPlayback.outputTarget==='server')return loadCanonicalPlaybackState();
+      if(qhHandoffOutput)return qhRefreshOutputObservation();
+    });
+    setupLiveEvents();
+  });
 }
 
-function teardownProtected() {
-  _authEpoch += 1;
-  _pairingSessionsReqSeq += 1;
-  _homeEnrollmentsReqSeq += 1;
-  if (typeof _liveRefreshCoordinator !== 'undefined' && _liveRefreshCoordinator) {
-    _liveRefreshCoordinator.reset();
-  }
-  if (State.polling) { clearInterval(State.polling); State.polling = null; }
-  if (ServerPlayback.pollTimer) { clearInterval(ServerPlayback.pollTimer); ServerPlayback.pollTimer = null; }
-  if (State.eventWs) {
-    try { State.eventWs.close(); } catch (e) {}
-    State.eventWs = null;
-  }
-  State.dashboard = null;
-  State.tracks = [];
-  State.allTracks = [];
-  State.currentTrack = null;
-  State.queue = [];
+function teardownProtected(options = {}) {
+  qhProtectedBootstrap.reset();qhSessionPolls.stopAll();
+  qhInvalidateLiveAuth();
+  qhInvalidateLinkReads();
+  qhResetLiveRefresh();
+  qhResetToast();
+  AuthSession.invalidateRequests();
+  clearTimeout(qhSectionTimer);qhSectionTimer=null;
+  qhResetDiscoverySession();
+  qhResetPlaybackSession();
+  qhDisconnectLiveSocket();
+  if (typeof resetQR === 'function') resetQR();
+  qhResetChains();
+  qhResetLinkReads();
+  qhResetRoomReads();
+  qhResetHandoffSession();
+  qhResetRoomPresentation();
+  qhResetLinkPresentation();
+  resetIntegrityResult();
+  resetQhSettings();
+  qhFindReset();
+  qhResetScan();
+  qhResetLibrarySession();
+  qhResetHistoryReads();qhResetSourceReads();qhResetSmartPresentation();qhResetSourceEpisodes();qhResetHistoryPresentation();qhResetSourcePresentation();
+  qhResetLibraryPresentation();
+  closeModal();
+  const authFields = options?.preserveAuthDraft && !$('#auth-overlay')?.classList.contains('hidden')
+    ? ['#modal-title','#modal-message']
+    : ['#modal-title','#modal-message','#auth-error-msg','#auth-username','#auth-password'];
+  for(const id of authFields){const el=$(id);if(el){if('value' in el)el.value='';else qhLocaleValue(el,'');}}
+  qhResetHistoryOffset();
+  qhResetServices(); qhResetMaintenance(); qhResetUpdate();
+  resetLocalPlaylistCreation();
+  qhResetChainSession();
+  qhResetCatalogData();
+  qhClearPlaybackProjection();
+  qhResetShellPlayer();updatePlaybackControlsUI();updatePlayButtons();
+  if(typeof qhResetQueue==='function')qhResetQueue();
   renderDashboard();
   renderTracks([], 'tracks-table');
   renderTracks([], 'library-table');
+  qhRenderLibraryPagination();
   renderQueue([], 0);
-  if (typeof closeHomeEnrollmentQr === 'function') {
-    closeHomeEnrollmentQr();
-  }
-  var pinListEl = $('#pin-sessions-list');
-  if (pinListEl) {
-    pinListEl.textContent = 'Inicia sesión como administrador en HTTPS para ver solicitudes de PIN.';
-  }
-  var pendingListEl = $('#home-pending-enrollments-list');
-  if (pendingListEl) {
-    pendingListEl.textContent = 'Inicia sesión como administrador en HTTPS para gestionar solicitudes Home.';
-  }
+  qhResetHomePresentation();
   reevaluateCurrentSectionAccess();
 }
 
-async function init() {
-  setTheme(localStorage.getItem('michi_theme') || 'dark', false);
-  await loadI18n();
-  updateServerUrlDisplay();
-  showSection('dashboard');
+let qhInitFlight = null;
+function init() {
+  if (qhInitFlight) return qhInitFlight;
+  const flight = (async () => {
+    try {
+      setTheme(localStorage.getItem('michi_theme') || 'dark', false);
+      await loadI18n();
+      updateServerUrlDisplay();
+      showSection('dashboard');
 
-  await bootstrapPublic();
-  const authState = await AuthSession.check();
-  if (authState === 'authenticated') {
-    await bootstrapProtected();
-  } else {
-    teardownProtected();
-  }
+      await bootstrapPublic();
+      if (!qhAuthBusy) {
+        const authState = await AuthSession.check();
+        if (authState === 'authenticated') {
+          await bootstrapProtected();
+        } else if (!qhAuthBusy && AuthSession.state !== 'authenticated') {
+          teardownProtected({ preserveAuthDraft: authState === 'anonymous' });
+        }
+      }
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(function () {});
-  }
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(function () {});
+      }
+    } catch (err) {
+      if (qhInitFlight === flight) qhInitFlight = null;
+      throw err;
+    }
+  })();
+  qhInitFlight = flight;
+  return flight;
 }
 
 document.addEventListener('DOMContentLoaded', init);
@@ -1361,6 +1774,8 @@ function createLiveRefreshCoordinator(handlers, options) {
   var dirty = {};
   var timerId = null;
   var firstScheduledAt = null;
+  var generation = 0;
+  var timerGeneration = 0;
 
   function addCategory(cat) {
     if (cat === 'all') {
@@ -1381,10 +1796,12 @@ function createLiveRefreshCoordinator(handlers, options) {
     }
     inFlight[cat] = true;
     dirty[cat] = false;
+    var runGeneration = generation;
     Promise.resolve()
-      .then(function () { return handlers[cat](); })
-      .catch(function (err) { onError(cat, err); })
+      .then(function () { if(runGeneration===generation&&canRun())return handlers[cat](); })
+      .catch(function (err) { if(runGeneration===generation)onError(cat, err); })
       .finally(function () {
+        if(runGeneration!==generation)return;
         inFlight[cat] = false;
         if (dirty[cat]) {
           dirty[cat] = false;
@@ -1426,6 +1843,7 @@ function createLiveRefreshCoordinator(handlers, options) {
           cancelTimer(timerId);
           timerId = null;
         }
+        ++timerGeneration;
         flush();
         return;
       }
@@ -1436,10 +1854,12 @@ function createLiveRefreshCoordinator(handlers, options) {
     if (timerId !== null) {
       cancelTimer(timerId);
     }
-    timerId = scheduleTimer(flush, nextDelay);
+    var scheduledGeneration=++timerGeneration;
+    timerId = scheduleTimer(function(){if(scheduledGeneration===timerGeneration)flush();}, nextDelay);
   }
 
   function reset() {
+    ++generation;++timerGeneration;
     if (timerId !== null) {
       cancelTimer(timerId);
       timerId = null;
@@ -1448,12 +1868,14 @@ function createLiveRefreshCoordinator(handlers, options) {
     categories.forEach(function (c) {
       pending[c] = false;
       dirty[c] = false;
+      inFlight[c] = false;
     });
   }
 
   return {
     schedule: schedule,
     flushNow: function () {
+      ++timerGeneration;
       if (timerId !== null) {
         cancelTimer(timerId);
         timerId = null;
@@ -1484,27 +1906,27 @@ var _liveRefreshCoordinator = createLiveRefreshCoordinator({
   }
 }, {
   delayMs: 150,
-  canRun: function () { return canPerformProtectedAction(); }
+  canRun: function () { return AuthSession.state==='authenticated'; }
 });
 
 function scheduleLivePairingRefresh(kind) {
   _liveRefreshCoordinator.schedule(kind);
 }
 
+let qhEventReconnect=null;
 function setupLiveEvents() {
-  if (State.eventWs) return;
+  if (AuthSession.state !== 'authenticated' || State.eventWs) return;
+  clearTimeout(qhEventReconnect);qhEventReconnect=null;
+  const generation=AuthSession.generation;
+  const active=()=>AuthSession.state==='authenticated'&&AuthSession.generation===generation;
   try {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = protocol + '//' + window.location.host + '/api/v1/events';
-    State.eventWs = new WebSocket(wsUrl);
-
-    State.eventWs.onopen = function () {
-      if (State.eventWsEverDisconnected && canPerformProtectedAction()) {
-        scheduleLivePairingRefresh('all');
-      }
-    };
-
-    State.eventWs.onmessage = function (ev) {
+    const socket=new WebSocket(wsUrl);State.eventWs=socket;
+    const current=()=>active()&&State.eventWs===socket;
+    socket.onopen=()=>{if(current()&&State.eventWsEverDisconnected)scheduleLivePairingRefresh('all');};
+    socket.onmessage = function (ev) {
+      if(!current())return;
       try {
         const data = JSON.parse(ev.data);
         if (data.type === 'playback_state_changed' || data.event === 'playback') {
@@ -1514,8 +1936,7 @@ function setupLiveEvents() {
         } else if (data.type === 'playlist_updated' || data.event === 'playlist') {
           loadPlaylists();
         } else if (data.type === 'scan_completed' || data.event === 'library') {
-          loadDashboard();
-          loadTracks();
+          qhRefreshCatalog();
         } else if (data.type === 'pairing_sessions_updated' || data.event === 'pairing' || data.type === 'device_paired') {
           scheduleLivePairingRefresh('pairing');
         } else if (data.type === 'home_enrollments_updated' || data.event === 'home_enrollment') {
@@ -1528,12 +1949,14 @@ function setupLiveEvents() {
       }
     };
 
-    State.eventWs.onclose = function () {
-      State.eventWs = null;
-      State.eventWsEverDisconnected = true;
-      if (AuthSession.state !== 'anonymous') {
-        setTimeout(setupLiveEvents, 5000);
-      }
+    socket.onclose = function () {
+      if(!current())return;
+      State.eventWs=null;State.eventWsEverDisconnected=true;socket.onopen=null;socket.onmessage=null;socket.onclose=null;socket.onerror=null;
+      const timer=setTimeout(()=>{
+        if(qhEventReconnect!==timer)return;
+        qhEventReconnect=null;if(active())setupLiveEvents();
+      },10000);
+      qhEventReconnect=timer;
     };
   } catch (e) {
     console.warn('live event websocket setup failed:', e && e.message ? e.message : e);
@@ -1541,87 +1964,94 @@ function setupLiveEvents() {
 }
 
 // ── Status & Connection State Machine ────────────────────────────
-async function loadStatus() {
-  try {
-    State.status = await MichiAPI.status();
-    ConnectionStatus.update(State.status);
-    renderStatus();
-    renderStatusPage();
-  } catch (e) {
-    ConnectionStatus.setOffline();
-    renderOfflineStatus();
-  }
+let qhStatusRead=0,qhStatusAt=null;
+function qhStatusSummary(s){
+  return {status:['ok','degraded','error','unhealthy'].includes(s?.status)?s.status:'—',database:['connected','disconnected','error'].includes(s?.database)?s.database:'—',uptime_seconds:Number.isSafeInteger(s?.uptime_seconds)&&s.uptime_seconds>=0?s.uptime_seconds:null};
 }
-
-function renderStatus() {
-  const s = State.status;
-  if (!s) { renderOfflineStatus(); return; }
-
-  const sid = $('#sidebar-server-id');
-  if (sid && s.server_id) sid.textContent = s.server_id.slice(0, 8) + '..';
-
-  const suptime = $('#sidebar-uptime');
-  if (suptime) {
-    const h = Math.floor((s.uptime_seconds || 0) / 3600);
-    const m = Math.floor(((s.uptime_seconds || 0) % 3600) / 60);
-    suptime.textContent = (h || m) ? h + 'h ' + m + 'm' : '<1m';
-  }
-
-  const db = $('#sidebar-db-status');
-  if (db) db.textContent = s.database === 'connected' ? 'OK' : 'ERR';
+async function loadStatus(){
+  const read=++qhStatusRead,generation=AuthSession.generation,current=()=>read===qhStatusRead&&generation===AuthSession.generation;
+  try{const value=await MichiAPI.status();if(!current())return;if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Unconfirmed status');State.status=value;qhStatusAt=new Date();ConnectionStatus.update(value);renderStatus();renderStatusPage();}
+  catch(_){if(current()){State.status=null;qhStatusAt=null;ConnectionStatus.setOffline();renderOfflineStatus();renderStatusPage();}}
 }
-
-function renderOfflineStatus() {
-  const db = $('#sidebar-db-status');
-  if (db) db.textContent = 'ERR';
+function renderStatus(){
+  const s=State.status;if(!s){renderOfflineStatus();return;}
+  const v=qhStatusSummary(s),sid=$('#sidebar-server-id'),uptime=$('#sidebar-uptime'),db=$('#sidebar-db-status'),paths=$('#scan-paths');
+  if(sid)sid.textContent=typeof s.server_id==='string'&&s.server_id?s.server_id.slice(0,8)+'…':'—';
+  if(uptime)uptime.textContent=v.uptime_seconds===null?'—':Math.floor(v.uptime_seconds/3600)+'h '+Math.floor(v.uptime_seconds%3600/60)+'m';
+  if(db)db.textContent=v.database==='connected'?'OK':v.database==='—'?'—':'ERR';
+  if(paths)paths.textContent=Array.isArray(s.music_paths)&&s.music_paths.every(x=>typeof x==='string')?(s.music_paths.length?s.music_paths.join(' · '):t('qh.scan.no_paths')):'—';
 }
-
-function renderStatusPage() {
-  const container = $('#status-content');
-  if (!container) return;
-  const s = State.status;
-  if (!s) {
-    container.innerHTML = '<div class="empty-state"><p style="color:var(--error)">' + t('error.could_not_load_status') + '</p></div>';
-    return;
+function renderOfflineStatus(){for(const id of ['#sidebar-server-id','#sidebar-uptime','#sidebar-db-status','#scan-paths']){const el=$(id);if(el)el.textContent='—';}}
+function qhStatusCopy(s){const v=qhStatusSummary(s);return JSON.stringify({status:v.status,database:v.database,uptime_seconds:v.uptime_seconds});}
+function qhRelabelPublicStatus(){
+  ConnectionStatus.render();renderStatus();renderStatusPage();renderServerInfo();updatePlaybackControlsUI();updatePlayButtons();
+  if(State.currentTrack){updateNowPlaying(State.currentTrack);updateMiniPlayer(State.currentTrack);if(ServerPlayback.outputTarget==='server')updatePlaybackProgress();}
+}
+// Keep confirmed Status nodes stable across polling and locale changes. The weak
+// registry owns no detached container; actions resolve the current observation.
+const qhStatusViews=new WeakMap();
+function qhStatusSetText(node,value){if(node.textContent!==value)node.textContent=value;}
+function qhStatusBuild(container,ready,expanded){
+  const view={ready,cards:[],nodes:[]};
+  const toolbar=document.createElement('div');toolbar.className='qh-status-toolbar';
+  const observed=document.createElement('span');toolbar.append(observed);
+  const refresh=document.createElement('button');refresh.type='button';refresh.dataset.qhStatusFocus='refresh';refresh.className='btn btn-ghost';
+  const current=()=>container.isConnected&&qhStatusViews.get(container)===view;
+  refresh.addEventListener('click',()=>{if(current()&&refresh.isConnected)loadStatus();});toolbar.append(refresh);
+  view.observed=observed;view.refresh=refresh;view.nodes.push(toolbar);
+  if(!ready){const error=document.createElement('p');error.setAttribute('role','status');view.error=error;view.nodes.push(error);}
+  else{
+    for(const icon of ['info','library','clock','server','desktop']){
+      const el=document.createElement('div');el.className='status-item';const symbol=document.createElement('div');symbol.className='icon';symbol.innerHTML=fluentIcon(icon);
+      const info=document.createElement('div');info.className='info';const title=document.createElement('div');title.className='label';const data=document.createElement('div');data.className='value';info.append(title,data);el.append(symbol,info);view.cards.push({title,data});view.nodes.push(el);
+    }
+    const details=document.createElement('details');details.className='qh-status-details';details.open=expanded;const title=document.createElement('summary');title.dataset.qhStatusFocus='details';const identity=document.createElement('p'),paths=document.createElement('p');details.append(title,identity,paths);view.nodes.push(details);Object.assign(view,{details,title,identity,paths});
+    const copy=document.createElement('button');copy.type='button';copy.dataset.qhStatusFocus='copy';copy.className='btn btn-ghost';
+    copy.addEventListener('click',async()=>{if(!current()||!copy.isConnected||!State.status)return;const generation=AuthSession.generation;const data=qhStatusCopy(State.status);try{await navigator.clipboard.writeText(data);if(current()&&generation===AuthSession.generation)showToast(t('qh.maint.copied'),false,'qh.maint.copied');}catch(_){if(current()&&generation===AuthSession.generation)showToast(t('common.error'),true,'common.error');}});toolbar.append(copy);view.copy=copy;
   }
-  container.innerHTML =
-    '<div class="status-item"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="var(--online)" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></div><div class="info"><div class="label">Status</div><div class="value"><span class="badge ' + (s.status === 'ok' ? 'stable' : 'disabled') + '">' + esc(s.status) + '</span></div></div></div>' +
-    '<div class="status-item"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></div><div class="info"><div class="label">Service</div><div class="value">' + esc(s.name || 'Michi Micro Server') + '</div></div></div>' +
-    '<div class="status-item"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg></div><div class="info"><div class="label">Uptime</div><div class="value">' + fmtDur((s.uptime_seconds || 0) * 1000) + '</div></div></div>' +
-    '<div class="status-item"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg></div><div class="info"><div class="label">Version</div><div class="value">' + esc(State.serverInfo?.version || '--') + '</div></div></div>' +
-    '<div class="status-item"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/></svg></div><div class="info"><div class="label">Database</div><div class="value"><span class="badge ' + (s.database === 'connected' ? 'stable' : 'disabled') + '">' + esc(s.database || 'No disponible') + '</span></div></div></div>' +
-    '<div class="status-item"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div><div class="info"><div class="label">Server ID</div><div class="value" style="font-family:var(--font-mono);font-size:.75rem">' + esc(s.server_id || 'No disponible') + '</div></div></div>' +
-    '<div class="status-item"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div><div class="info"><div class="label">Music Paths</div><div class="value">' + esc((s.music_paths || []).join(', ') || 'No disponible') + '</div></div></div>';
+  container.replaceChildren(...view.nodes);qhStatusViews.set(container,view);return view;
+}
+function renderStatusPage(){
+  const container=$('#status-content');if(!container)return;const s=State.status,v=qhStatusSummary(s),ready=!!s;
+  let view=qhStatusViews.get(container);const valid=view&&view.ready===ready&&container.children.length===view.nodes.length&&view.nodes.every((node,i)=>container.children[i]===node);
+  if(!valid){const active=document.activeElement,focusKey=container.contains(active)?active?.dataset?.qhStatusFocus:null,expanded=!!container.querySelector('.qh-status-details')?.open;view=qhStatusBuild(container,ready,expanded);if(focusKey&&['refresh','details','copy'].includes(focusKey))(ready?container.querySelector('[data-qh-status-focus="'+focusKey+'"]')||view.refresh:view.refresh).focus();}
+  qhStatusSetText(view.observed,qhStatusAt?t('qh.maint.last_checked')+': '+fmtDate(qhStatusAt):t('qh.service.unknown'));qhStatusSetText(view.refresh,t('common.retry'));
+  if(!ready){qhStatusSetText(view.error,t('error.could_not_load_status'));return;}
+  const values=[['qh.ui.status',t(({ok:'common.ok',degraded:'qh.maint.health_degraded',error:'common.error',unhealthy:'qh.maint.health_unhealthy'})[v.status]||'qh.service.unknown')],['qh.ui.database',t(({connected:'qh.legacy.connected',disconnected:'qh.legacy.disconnected',error:'common.error'})[v.database]||'qh.service.unknown')],['qh.ui.uptime',v.uptime_seconds===null?'—':fmtDur(v.uptime_seconds*1000)],['qh.ui.service',typeof s.name==='string'?s.name:'—'],['qh.ui.version',typeof State.serverInfo?.version==='string'?State.serverInfo.version:'—']];
+  values.forEach(([label,value],i)=>{qhStatusSetText(view.cards[i].title,t(label));qhStatusSetText(view.cards[i].data,value);});
+  qhStatusSetText(view.title,t('qh.maint.details'));qhStatusSetText(view.identity,t('qh.ui.server_id')+': '+(typeof s.server_id==='string'?s.server_id:'—'));qhStatusSetText(view.paths,t('qh.ui.music_paths')+': '+(Array.isArray(s.music_paths)&&s.music_paths.every(x=>typeof x==='string')?s.music_paths.join(' · ')||t('qh.scan.no_paths'):'—'));qhStatusSetText(view.copy,t('qh.maint.copy_summary'));
 }
 
 // ── Server Info & Michi Link ────────────────────────────────────
+let qhServerInfoRead=0;
 async function loadServerInfo() {
+  const read=++qhServerInfoRead,generation=AuthSession.generation;const current=()=>read===qhServerInfoRead&&generation===AuthSession.generation;
   try {
-    State.serverInfo = await MichiAPI.serverInfo();
+    const info=await MichiAPI.serverInfo();if(!current())return;if(!info||typeof info!=='object'||Array.isArray(info))throw Error('Unconfirmed server info');State.serverInfo=info;
     renderServerInfo();
     renderStatusPage();
     if (State.dashboard) {
       renderDashboard();
     }
-  } catch (e) { console.warn('server info failed:', e.message); }
+  } catch (_) {if(current()){State.serverInfo=null;renderServerInfo();renderStatusPage();renderDashboard();}}
 }
 
 const FEATURE_LABELS = {
-  library:     { label: 'Library',     stable: true },
-  search:      { label: 'Search',      stable: true },
-  streaming:   { label: 'Streaming',   stable: true },
-  download:    { label: 'Download',    stable: true },
-  artwork:     { label: 'Artwork',     stable: true },
-  playlists:   { label: 'Playlists',   stable: true },
-  sync_manifest: { label: 'Sync',      stable: true },
-  import:      { label: 'Import',      stable: true },
-  playback:    { label: 'Playback',    stable: true },
-  queue:       { label: 'Queue',       stable: true },
-  receivers:   { label: 'Receivers',   beta: true },
-  rooms:       { label: 'Rooms',       future: true },
-  events:      { label: 'Events',      beta: true },
-  transcoding: { label: 'Transcoding', future: true },
-  token_refresh: { label: 'Token Refresh', stable: true },
+  library:     { label: 'nav.library',     stable: true },
+  search:      { label: 'qh.feature.search',      stable: true },
+  streaming:   { label: 'settings.streaming',   stable: true },
+  download:    { label: 'qh.feature.download',    stable: true },
+  artwork:     { label: 'settings.cover_art',     stable: true },
+  playlists:   { label: 'nav.playlists',   stable: true },
+  sync_manifest: { label: 'settings.sync',      stable: true },
+  import:      { label: 'qh.operation.import',      stable: true },
+  playback:    { label: 'qh.feature.playback',    stable: true },
+  queue:       { label: 'qh.ui.up_next',       stable: true },
+  receivers:   { label: 'settings.receivers',   beta: true },
+  rooms:       { label: 'qh.operation.rooms',       future: true },
+  events:      { label: 'qh.feature.events',      beta: true },
+  transcoding: { label: 'qh.feature.transcoding', future: true },
+  token_refresh: { label: 'qh.feature.token_refresh', stable: true },
   aircat_original_v1: { label: 'AirCat Original v1', beta: true },
   home_tls_spki_pinned: { label: 'Home TLS SPKI Pin', beta: true },
 };
@@ -1643,19 +2073,19 @@ function hasServerFeature(featureName) {
 }
 
 function featureBadge(enabled, meta) {
-  if (enabled === null || enabled === undefined) {
-    return { cls: 'disabled', text: 'UNKNOWN' };
+  if (typeof enabled !== 'boolean') {
+    return { cls: 'disabled', text: t('qh.link.device.unknown') };
   }
-  if (meta?.future && !enabled) return { cls: 'experimental', text: 'EXP' };
-  if (meta?.beta && enabled) return { cls: 'beta', text: 'BETA' };
-  if (enabled) return { cls: 'stable', text: 'ON' };
-  return { cls: 'disabled', text: 'OFF' };
+  if (meta?.future && !enabled) return { cls: 'experimental', text: t('qh.feature.planned') };
+  if (meta?.beta && enabled) return { cls: 'beta', text: t('qh.feature.beta') };
+  if (enabled) return { cls: 'stable', text: t('qh.settings.on') };
+  return { cls: 'disabled', text: t('qh.settings.off') };
 }
 window.featureBadge = featureBadge;
 
 function renderServerInfo() {
   const info = State.serverInfo;
-  if (!info) return;
+  if(!info){for(const id of ['#sidebar-ver','#server-info-id']){const el=$(id);if(el)el.textContent='—';}const grid=$('#features-grid');if(grid)grid.replaceChildren();return;}
 
   const ver = $('#sidebar-ver');
   if (ver) ver.textContent = info.version || '--';
@@ -1669,35 +2099,66 @@ function renderServerInfo() {
 
   Object.keys(FEATURE_LABELS).forEach(key => {
     const meta = FEATURE_LABELS[key];
-    const val = info.features && info.features[key];
+    const val = Array.isArray(info.features)?hasServerFeature(key):info.features?.[key];
     const fb = featureBadge(val, meta);
     const dotCls = val === true ? 'on' : (val === false ? 'off' : 'unknown');
     const item = document.createElement('div');
     item.className = 'feature-item';
     item.innerHTML =
       '<span class="feature-dot ' + dotCls + '"></span>' +
-      esc(meta.label) +
-      ' <span class="badge ' + fb.cls + '" style="margin-left:auto">' + fb.text + '</span>';
+      esc(Object.hasOwn(_i18n,meta.label)?t(meta.label):meta.label) +
+      ' <span class="badge qh-feature-badge ' + fb.cls + '">' + esc(fb.text) + '</span>';
     grid.appendChild(item);
   });
 }
 
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetLiveRefresh(){
+  if (typeof _liveRefreshCoordinator !== 'undefined' && _liveRefreshCoordinator) {
+    _liveRefreshCoordinator.reset();
+  }
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhDisconnectLiveSocket(){
+  clearTimeout(qhEventReconnect); qhEventReconnect=null;
+  const oldSocket=State.eventWs;State.eventWs=null;
+  if(oldSocket){oldSocket.onopen=null;oldSocket.onmessage=null;oldSocket.onclose=null;oldSocket.onerror=null;try{oldSocket.close();}catch(_){}}
+}
+
+function qhInvalidateLiveAuth(){++_authEpoch;}
+
 // ── Dashboard ───────────────────────────────────────────────────
+let qhLibraryEpoch=0, qhLibraryRead=0, qhDashboardRead=0, qhDashboardState="idle",qhDashboardPending=false;
 async function loadDashboard() {
   if (AuthSession.state !== 'authenticated') return;
+  const epoch=qhLibraryEpoch,read=++qhDashboardRead;
+  qhDashboardPending=true;
+  // Keep the last confirmed view while a read is in flight; errors still fail closed.
+  if(qhDashboardState!=="ready"||!State.dashboard){qhDashboardState="loading";State.dashboard=null;}
+  renderDashboard();
   try {
-    State.dashboard = await MichiAPI.dashboard();
-    renderDashboard();
-  } catch (e) { console.warn('dashboard failed:', e.message); }
+    const dashboard=await MichiAPI.dashboard();
+    if(epoch!==qhLibraryEpoch||read!==qhDashboardRead||AuthSession.state!=='authenticated')return;
+    if(!dashboard||typeof dashboard.library!=='object'||dashboard.library===null)throw Error('Unconfirmed dashboard');
+    State.dashboard=dashboard;qhDashboardState='ready';qhDashboardPending=false;renderDashboard();updateTracksCount();
+  } catch (_) {if(epoch===qhLibraryEpoch&&read===qhDashboardRead&&AuthSession.state==='authenticated'){State.dashboard=null;qhDashboardState='error';qhDashboardPending=false;renderDashboard();updateTracksCount();}}
 }
 
 function renderDashboard() {
   const d = State.dashboard;
   const cd = $('#dashboard-cards');
   if (!cd) return;
+  cd.setAttribute("aria-busy",String(AuthSession.state==='authenticated'&&qhDashboardPending));
+  const guide=$('#qh-dashboard-setup');if(guide)guide.hidden=!(AuthSession.state==='authenticated'&&qhDashboardState==='ready'&&d?.library?.tracks===0);
+  qhRenderScan();
 
   if (!d) {
-    cd.innerHTML = '<div class="empty-state"><div class="icon">📊</div><p><strong>' + (AuthSession.state !== 'authenticated' ? 'Sign in to access dashboard' : t('error.could_not_load_dashboard')) + '</strong></p></div>';
+    const allowed=AuthSession.state==='authenticated';
+    for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
+    const detail=$('#dashboard-now-detail'),meta=$('#dashboard-meta');if(detail)detail.textContent=t(allowed?'qh.ui.choose_song':'auth.signin_required_title');if(meta)meta.textContent='';
+    renderEmpty(cd,fluentIcon(allowed&&qhDashboardState==='error'?'warning':'overview'),t(!allowed?'auth.signin_required_title':qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
+    if(allowed&&qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
     return;
   }
 
@@ -1708,9 +2169,9 @@ function renderDashboard() {
   const nowTitle = $('#dashboard-now-title');
   const nowDetail = $('#dashboard-now-detail');
   const nowState = $('#dashboard-now-state');
-  if (nowTitle) nowTitle.textContent = play.has_current ? (play.title || 'Playing') : 'No track selected';
-  if (nowDetail) nowDetail.textContent = play.has_current ? (play.artist || play.album || '') : 'Choose a track from your library to begin.';
-  if (nowState) nowState.textContent = play.has_current ? (play.state || 'Playing') : 'Ready to listen';
+  if (nowTitle) nowTitle.textContent = play.has_current ? (play.title || t('qh.ui.unknown_title')) : t('qh.player.empty');
+  if (nowDetail) nowDetail.textContent = play.has_current ? (play.artist || play.album || '') : t('qh.ui.choose_song');
+  if (nowState) nowState.textContent = play.has_current ? t(qhEnumKey(play.state,{playing:'qh.chain.reported_playing',paused:'qh.job.paused',stopped:'qh.chain.reported_idle',idle:'qh.chain.reported_idle'})) : t('qh.player.empty');
 
   function fmtHours(ms) {
     if (!ms && ms !== 0) return '—';
@@ -1718,157 +2179,323 @@ function renderDashboard() {
     return h + 'h';
   }
 
-  function val(v) { return v !== null && v !== undefined ? v : '—'; }
+  function val(v) { return Number.isFinite(v) && v>=0 ? esc(String(v)) : '—'; }
 
-  cd.innerHTML =
-    '<div class="card" style="animation-delay:0ms"><div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div><div class="card-value">' + val(lib.tracks) + '</div><div class="card-label">Tracks</div></div>' +
-    '<div class="card" style="animation-delay:40ms"><div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h18"/><rect x="3" y="8" width="18" height="12" rx="2"/></svg></div><div class="card-value">' + val(lib.albums) + '</div><div class="card-label">Albums</div></div>' +
-    '<div class="card" style="animation-delay:80ms"><div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div><div class="card-value">' + val(lib.artists) + '</div><div class="card-label">Artists</div></div>' +
-    '<div class="card" style="animation-delay:120ms"><div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></div><div class="card-value">' + fmtHours(lib.total_duration_ms) + '</div><div class="card-label">Duration</div></div>' +
-    '<div class="card" style="animation-delay:160ms"><div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div><div class="card-value">' + val(health.missing_files) + '</div><div class="card-label">Missing files ' + (health.missing_files !== undefined ? (health.missing_files === 0 ? '<span class="badge stable">Healthy</span>' : '<span class="badge error">Needs attention</span>') : '') + '</div></div>';
+  const markup =
+    '<div class="card"><div class="card-icon">' + fluentIcon('streaming') + '</div><div class="card-value">' + val(lib.tracks) + '</div><div class="card-label">' + esc(t('qh.ui.tracks')) + '</div></div>' +
+    '<div class="card"><div class="card-icon">' + fluentIcon('album') + '</div><div class="card-value">' + val(lib.albums) + '</div><div class="card-label">' + esc(t('qh.ui.albums')) + '</div></div>' +
+    '<div class="card"><div class="card-icon">' + fluentIcon('person') + '</div><div class="card-value">' + val(lib.artists) + '</div><div class="card-label">' + esc(t('qh.ui.artists')) + '</div></div>' +
+    '<div class="card"><div class="card-icon">' + fluentIcon('clock') + '</div><div class="card-value">' + fmtHours(lib.total_duration_ms) + '</div><div class="card-label">' + esc(t('qh.music.duration')) + '</div></div>' +
+    '<div class="card"><div class="card-icon">' + fluentIcon('folder') + '</div><div class="card-value">' + val(health.missing_files) + '</div><div class="card-label">' + esc(t('qh.ui.missing_files')) + ' ' + (Number.isSafeInteger(health.missing_files)&&health.missing_files>=0 ? (health.missing_files === 0 ? '<span class="badge stable">' + esc(t('qh.ui.healthy')) + '</span>' : '<span class="badge error">' + esc(t('qh.ui.attention')) + '</span>') : '') + '</div></div>';
 
+  if(cd.innerHTML!==markup)cd.innerHTML=markup;
   var meta = $('#dashboard-meta');
   if (meta) {
     var statusText = {
-      online: '● Online',
-      degraded: '▲ Degraded',
-      checking: '◌ Checking...',
-      offline: '● Offline',
-    }[ConnectionStatus.state] || '● Offline';
-    meta.textContent = 'Server ' + statusText +
-      ' · v' + (State.serverInfo?.version || '--') +
-      (lib.tracks !== undefined ? ' · ' + lib.tracks + ' tracks' : '');
+      online: 'qh.legacy.online',
+      degraded: 'qh.maint.health_degraded',
+      checking: 'qh.legacy.checking',
+      offline: 'qh.legacy.offline',
+    }[ConnectionStatus.state] || 'qh.legacy.offline';
+    meta.textContent = t(statusText) + ' · v' + (State.serverInfo?.version || '--') +
+      (Number.isSafeInteger(lib.tracks) ? ' · ' + t('qh.ui.tracks') + ': ' + lib.tracks : '') +
+      (qhDashboardPending ? ' · ' + t('common.loading') : '');
   }
 }
 
 // ── Tracks & Library ────────────────────────────────────────────
-async function loadTracks() {
-  if (AuthSession.state !== 'authenticated') return;
-  try {
-    const raw = await MichiAPI.tracks({ limit: 100 });
-    State.tracks = raw.tracks || [];
-    State.allTracks = State.tracks;
-    updateTracksCount();
-    renderTracks(State.tracks, 'tracks-table');
-    renderTracks(State.tracks, 'library-table');
-  } catch (e) { console.warn('tracks failed:', e.message); }
+let qhViewRead=0;
+let qhCatalogState='idle',qhLibraryView={kind:'catalog',state:'idle'};
+const QH_LIBRARY_PAGE=100;
+let qhCatalogOffset=0,qhCatalogPage=null,qhCatalogHasNext=false,qhCatalogPending=false,qhCatalogPageError=false,qhViewOffset=0;
+// Playlist mutations may request a projection update, but never replace view state directly.
+function qhRenameLibraryPlaylist(id,name){
+  if(qhLibraryView.kind!=='playlist'||qhLibraryView.id!==id)return false;
+  qhLibraryView={...qhLibraryView,name};qhRenderLibrary(false);return true;
 }
-
-function updateTracksCount() {
-  const el1 = $('#tracks-count');
-  const el2 = $('#library-meta');
-  const total = State.dashboard?.library?.tracks ?? State.allTracks.length;
-  const text = 'Showing ' + Math.min(State.tracks.length, 100) + ' of ' + total + ' tracks';
-  if (el1) el1.textContent = text;
-  if (el2) el2.textContent = total + ' tracks · ' + (State.dashboard?.library?.albums || '?') + ' albums · ' + (State.dashboard?.library?.artists || '?') + ' artists';
+function qhRemoveLibraryPlaylist(id){
+  if(qhLibraryView.kind!=='playlist'||qhLibraryView.id!==id)return false;
+  qhReturnCatalog();return true;
 }
-
-function renderTracks(tracks, tableId) {
-  const container = $('#' + (tableId || 'tracks-table'));
-  if (!container) return;
-
-  if (!tracks || tracks.length === 0) {
-    renderEmpty(container, '🎵', AuthSession.state !== 'authenticated' ? 'Authentication Required' : 'Library empty', AuthSession.state !== 'authenticated' ? 'Please sign in to view library.' : 'Scan or import music files to populate library.');
-    return;
+function qhLibraryRows(){return qhLibraryView.kind==='catalog'?State.tracks:State.tracks.slice(qhViewOffset,qhViewOffset+QH_LIBRARY_PAGE);}
+let qhCatalogRefreshOwner=null,qhCatalogRefreshStale=false,qhCatalogRevision=0;
+function qhCancelCatalogRefresh(){const owner=qhCatalogRefreshOwner;qhCatalogRefreshOwner=null;if(owner)owner.resolve(false);qhCatalogRefreshStale=false;++qhCatalogRevision;}
+function qhResetCatalogPagination(){qhCancelCatalogRefresh();qhCatalogOffset=0;qhCatalogPage=null;qhCatalogHasNext=false;qhCatalogPending=false;qhCatalogPageError=false;qhViewOffset=0;}
+function qhCatalogRows(){return qhCatalogPage??State.allTracks;}
+function qhRenderLibraryPagination(){
+  const catalog=qhLibraryView.kind==='catalog',offset=catalog?qhCatalogOffset:qhViewOffset,hasNext=catalog?qhCatalogHasNext:offset+QH_LIBRARY_PAGE<State.tracks.length;
+  const ready=AuthSession.state==='authenticated'&&qhLibraryView.state==='ready',busy=catalog&&qhCatalogPending,error=catalog&&(qhCatalogPageError||qhCatalogRefreshStale);
+  for(const suffix of ['', '-top']){
+    const bar=$('#qh-library-pagination'+suffix),prev=$('#qh-library-prev'+suffix),next=$('#qh-library-next'+suffix),status=$('#qh-library-page-status'+suffix);if(!bar||!prev||!next||!status)continue;
+    bar.hidden=!ready||(!offset&&!hasNext&&!busy&&!error);prev.disabled=!ready||offset===0||busy;next.disabled=!ready||!hasNext||busy;
+    status.textContent=!ready?'':busy?t('common.loading'):error?t('common.error'):t('qh.music.page_range',{start:offset+1,end:offset+qhLibraryRows().length});
   }
+}
+async function qhPageLibrary(step){
+  if(![1,-1].includes(step)||AuthSession.state!=='authenticated'||!canPerformProtectedAction()||qhLibraryView.state!=='ready'||(qhLibraryView.kind==='catalog'&&qhCatalogPending))return;
+  const before=document.activeElement,epoch=qhLibraryEpoch,viewRead=qhViewRead,kind=qhLibraryView.kind;
+  const catalog=kind==='catalog',previous=catalog?qhCatalogOffset:qhViewOffset;
+  if(catalog){
+    if((step===-1&&previous===0)||(step===1&&!qhCatalogHasNext))return;
+    await loadTracks(previous+step*QH_LIBRARY_PAGE,true);
+  }else{
+    const offset=previous+step*QH_LIBRARY_PAGE;if(offset<0||offset>=State.tracks.length)return;
+    qhViewOffset=offset;qhRenderLibrary(false);
+  }
+  // Keep the user in the controls after an asynchronous read, but never steal focus from another view.
+  const newOffset=catalog?qhCatalogOffset:qhViewOffset;
+  if(epoch!==qhLibraryEpoch||viewRead!==qhViewRead||kind!==qhLibraryView.kind||currentSection!=='library'||!before?.closest('.qh-page-nav')||!(document.activeElement===document.body||document.activeElement?.closest('.qh-page-nav')))return;
+  const suffix=newOffset!==previous?'-top':before.id.endsWith('-top')?'-top':'';
+  const target=$(step>0?'#qh-library-next'+suffix:'#qh-library-prev'+suffix),fallback=$(step>0?'#qh-library-prev'+suffix:'#qh-library-next'+suffix);
+  if(target&&!target.disabled)target.focus();else if(fallback&&!fallback.disabled)fallback.focus();else $('#library-table .qh-song-details')?.focus();
+}
+function qhBindPagination(){for(const suffix of ['', '-top'])for(const [direction,step] of [['prev',-1],['next',1]]){const el=$('#qh-library-'+direction+suffix);if(el&&!el.dataset.qhBound){el.dataset.qhBound='true';el.addEventListener('click',()=>qhPageLibrary(step));}}}
 
-  let html = '<table><thead><tr>' +
-    '<th>#</th><th>Cover</th><th>Title</th><th>Artist</th><th>Album</th><th>Format</th><th>Rating</th><th>Duration</th><th></th>' +
-    '</tr></thead><tbody>';
-
-  tracks.slice(0, 100).forEach((t, i) => {
-    const realIdx = State.tracks.indexOf(t);
-    const coverHtml = t.artwork_id
-      ? '<img class="michi-artwork" src="/api/v1/artwork/' + t.artwork_id + '" alt="" style="width:32px;height:32px;border-radius:4px;object-fit:cover">'
-      : '<span style="font-size:1rem">🎵</span>';
-
-    const starIcon = t.starred ? '⭐' : '☆';
-    const starsHtml = '<span class="star-rating" style="cursor:pointer" onclick="event.stopPropagation();toggleStar(' + realIdx + ')" title="Toggle Star">' + starIcon + '</span>';
-
-    html += '<tr onclick="openTrackDetailModal(' + realIdx + ')" style="cursor:pointer">' +
-      '<td style="color:var(--text-dim)">' + (i + 1) + '</td>' +
-      '<td>' + coverHtml + '</td>' +
-      '<td class="track-title">' + esc(t.title || 'Unknown') + '</td>' +
-      '<td class="track-artist">' + esc(t.artist || '—') + '</td>' +
-      '<td class="track-artist">' + esc(t.album || '—') + '</td>' +
-      '<td><span class="badge format" data-format="' + esc(t.format || '').toLowerCase() + '">' + esc(t.format || '?') + '</span></td>' +
-      '<td>' + starsHtml + '</td>' +
-      '<td style="color:var(--text-dim)">' + fmtDur(t.duration_ms) + '</td>' +
-      '<td style="white-space:nowrap">' +
-      '<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();playTrack(' + realIdx + ')">Play</button>' +
-      '<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();addToQueue(' + realIdx + ')" style="margin-left:4px" aria-label="Add to queue">+Q</button>' +
-      '</td>' +
-      '</tr>';
+function qhTracksValid(raw){return Array.isArray(raw?.tracks)&&raw.tracks.every(item=>qhValidTrackId(item?.id));}
+function qhMergeTrack(track){
+  if(!qhValidTrackId(track?.id))return;
+  for(const list of [State.allTracks,State.tracks,qhCatalogRows()])for(const item of list)if(item.id===track.id){item.starred=track.starred;item.rating=track.rating;}
+  ++qhCatalogRevision;qhRenderLibrary();
+}
+function qhRenderLibrary(refreshDashboard=true){
+  updateTracksCount();
+  // Dashboard owns the first catalog page; view-only navigation must not replace its DOM.
+  if(refreshDashboard)renderTracks(State.allTracks,'tracks-table', {kind:'catalog',state:qhCatalogState});
+  renderTracks(qhLibraryRows(),'library-table',qhLibraryView,State.tracks);qhBindPagination();qhRenderLibraryPagination();
+  const context=$('#qh-library-context');if(context)context.textContent=qhLibraryView.kind==='search'?t('qh.music.showing',{n:qhLibraryRows().length,total:State.tracks.length}):qhLibraryView.kind==='playlist'?qhLibraryView.name||'':t('qh.music.catalog');
+  if(context&&qhLibraryView.state!=='ready')context.textContent=qhLibraryView.state==='loading'?t('common.loading'):qhLibraryView.state==='error'?t('common.error'):'';
+  const back=$('#qh-library-back');if(back)back.hidden=qhLibraryView.kind==='catalog';
+}
+async function qhReadCatalogPage(offset){
+  const raw=await MichiAPI.tracks({limit:QH_LIBRARY_PAGE+1,offset});
+  if(!qhTracksValid(raw)||raw.tracks.length>QH_LIBRARY_PAGE+1||new Set(raw.tracks.map(x=>x.id)).size!==raw.tracks.length)throw Error('Unconfirmed catalog');
+  return {rows:raw.tracks.slice(0,QH_LIBRARY_PAGE),hasNext:raw.tracks.length>QH_LIBRARY_PAGE};
+}
+function qhSameCatalogRows(a,b){return JSON.stringify(a)===JSON.stringify(b);}
+// Initial load/page turns retain their own authority. Live/scan invalidations
+// use one session-owned drain, with at most one pending trailing refresh.
+function qhRefreshCatalog(){
+  if(AuthSession.state!=='authenticated')return Promise.resolve(false);
+  if(!qhCatalogRefreshOwner){
+    let resolve;const promise=new Promise(r=>resolve=r);
+    qhCatalogRefreshOwner={epoch:qhLibraryEpoch,dirty:true,running:false,promise,resolve,result:false};
+  }
+  const owner=qhCatalogRefreshOwner;owner.dirty=true;qhDrainCatalogRefresh();return owner.promise;
+}
+async function qhDrainCatalogRefresh(){
+  const owner=qhCatalogRefreshOwner;
+  const active=()=>owner&&qhCatalogRefreshOwner===owner&&owner.epoch===qhLibraryEpoch&&AuthSession.state==='authenticated';
+  if(!active()||owner.running||qhCatalogPending)return;
+  owner.running=true;
+  try{
+    while(active()&&owner.dirty&&!qhCatalogPending){
+      owner.dirty=false;
+      if(qhCatalogState!=='ready'){await Promise.allSettled([loadDashboard(),loadTracks()]);if(active())owner.result=qhCatalogState==='ready';continue;}
+      const read=qhLibraryRead,revision=qhCatalogRevision,offset=qhCatalogOffset;
+      // Do not supersede an intentional page turn or overwrite a confirmed mutation.
+      const current=()=>active()&&read===qhLibraryRead&&revision===qhCatalogRevision&&offset===qhCatalogOffset&&!qhCatalogPending;
+      const results=(await Promise.allSettled([qhReadCatalogPage(0),...(offset?[qhReadCatalogPage(offset)]:[]),loadDashboard()])).slice(0,offset?2:1);
+      if(!active())return;
+      if(!current()){owner.dirty=true;continue;}
+      try{
+        if(results.some(r=>r.status!=='fulfilled'))throw Error('Catalog refresh failed');
+        const first=results[0].value,visible=offset?results[1].value:first;
+        // Offset API has no snapshot token. Reject an obvious inconsistent pair.
+        if(offset&&visible.rows.length&&(!first.hasNext||visible.rows.some(t=>first.rows.some(f=>f.id===t.id))))throw Error('Inconsistent catalog pages');
+        // Empty former page: return to the verified first page, not an invented last offset.
+        const fallback=offset>0&&!visible.rows.length,selected=fallback?first:visible;
+        const dashboardChanged=!qhSameCatalogRows(State.allTracks,first.rows);
+        const pageChanged=fallback||!qhSameCatalogRows(qhCatalogRows(),selected.rows);
+        if(dashboardChanged)State.allTracks=first.rows;
+        if(pageChanged)qhCatalogPage=selected.rows;
+        if(fallback)qhCatalogOffset=0;
+        qhCatalogHasNext=selected.hasNext;qhCatalogRefreshStale=false;qhCatalogPageError=false;owner.result=true;
+        if(qhLibraryView.kind==='catalog'){
+          if(pageChanged)State.tracks=qhCatalogRows();
+          if(pageChanged){qhRenderLibrary(dashboardChanged);continue;}
+        }
+        if(dashboardChanged)renderTracks(State.allTracks,'tracks-table',{kind:'catalog',state:qhCatalogState});
+        updateTracksCount();qhRenderLibraryPagination();
+      }catch(_){if(current()){qhCatalogRefreshStale=true;owner.result=false;updateTracksCount();qhRenderLibraryPagination();}}
+    }
+  }finally{
+    owner.running=false;
+    if(active()&&!owner.dirty){qhCatalogRefreshOwner=null;owner.resolve(owner.result);}
+  }
+}
+async function loadTracks(offset=0,turnPage=false) {
+  if(AuthSession.state!=='authenticated'||!Number.isSafeInteger(offset)||offset<0)return;
+  const epoch=qhLibraryEpoch,read=++qhLibraryRead,viewRead=qhViewRead;
+  const current=()=>epoch===qhLibraryEpoch&&read===qhLibraryRead&&AuthSession.state==='authenticated';
+  qhCatalogPending=true;qhCatalogPageError=false;let dashboardChanged=!turnPage,committed=false;
+  if(!turnPage){qhCatalogRefreshStale=false;qhCatalogState='loading';if(qhLibraryView.kind==='catalog'){qhLibraryView={kind:'catalog',state:'loading'};State.tracks=[];} State.allTracks=[];qhCatalogPage=null;qhCatalogOffset=0;qhCatalogHasNext=false;qhRenderLibrary();}else qhRenderLibraryPagination();
+  try{
+    const result=await qhReadCatalogPage(offset);if(!current())return;
+    if(turnPage&&(qhLibraryView.kind!=='catalog'||qhViewRead!==viewRead))return;
+    if(turnPage&&offset>0&&!result.rows.length)throw Error('Catalog changed');
+    const page=result.rows;
+    if(offset===0){State.allTracks=page;dashboardChanged=true;}
+    committed=true;
+    qhCatalogPage=page;qhCatalogOffset=offset;qhCatalogHasNext=result.hasNext;qhCatalogState='ready';
+    if(qhLibraryView.kind==='catalog'){State.tracks=page;qhLibraryView={kind:'catalog',state:'ready'};}
+  }catch(_){if(current()){if(turnPage){if(qhLibraryView.kind==='catalog'&&qhViewRead===viewRead)qhCatalogPageError=true;}else{qhCatalogState='error';if(qhLibraryView.kind==='catalog')qhLibraryView={kind:'catalog',state:'error'};}}}
+  finally{if(current()){qhCatalogPending=false;if(turnPage&&!committed)qhRenderLibraryPagination();else qhRenderLibrary(dashboardChanged);qhDrainCatalogRefresh();}}
+}
+function qhReturnCatalog(clearInput=true){
+  ++qhViewRead;const input=$('#search-input');if(input&&clearInput)input.value='';
+  qhLibraryView={kind:'catalog',state:qhCatalogState};State.tracks=qhCatalogRows();qhViewOffset=0;qhRenderLibrary(false);
+  if(qhCatalogState==='error'||qhCatalogState==='idle')return loadTracks();
+}
+function updateTracksCount(){
+  const el1=$('#tracks-count'),el2=$('#library-meta');const lib=State.dashboard?.library;
+  if(el1)el1.textContent=qhCatalogState==='ready'?t('qh.music.showing',{n:Math.min(State.allTracks.length,100),total:lib?.tracks??'—'})+(qhCatalogRefreshStale?' · '+t('common.error'):''):'—';
+  if(el2)el2.textContent=qhLibraryView.kind==='catalog'&&qhCatalogState==='ready'?t('qh.music.page_range',{start:State.tracks.length?qhCatalogOffset+1:0,end:qhCatalogOffset+State.tracks.length})+(qhCatalogRefreshStale?' · '+t('common.error'):''):'';
+}
+function renderTracks(tracks,tableId,view={kind:'catalog',state:'idle'},queueTracks=tracks){
+  const container=$('#'+(tableId||'tracks-table'));if(!container)return;
+  if(AuthSession.state!=='authenticated'){renderEmpty(container,fluentIcon('lock'),t('auth.signin_required_title'),t('auth.signin_required_desc'),'auth.signin_required_title','auth.signin_required_desc');return;}
+  if(view.state==='loading'||view.state==='idle'){renderEmpty(container,fluentIcon('clock'),t('common.loading'),'','common.loading');return;}
+  if(view.state==='error'){renderEmpty(container,fluentIcon('warning'),t('common.error'),'','common.error');const b=document.createElement('button');b.type='button';b.className='btn btn-primary';b.textContent=t('common.retry');b.addEventListener('click',()=>view.kind==='search'?handleSearch(view.query):view.kind==='playlist'?openPlaylistTracks(view.id,view.name):loadTracks());container.append(b);return;}
+  if(!tracks?.length){renderEmpty(container,fluentIcon('streaming'),view.kind==='catalog'?t('empty.library'):t('qh.music.no_results'),'');if(view.kind==='catalog'){
+    const actions=document.createElement('div');actions.className='qh-empty-actions';
+    for(const [key,fn] of [['qh.operation.scan',()=>{showSection('scan');handleScan();}],['qh.operation.import',()=>{showSection('settings');qhFindNavigate('library','#settings-file-input');}]]){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost';b.textContent=t(key);b.addEventListener('click',()=>{if(AuthSession.state==='authenticated'&&b.isConnected)fn();});actions.append(b);}container.append(actions);
+  }return;}
+  const focused=document.activeElement,focusedRow=focused?.closest?.('tr[data-track-id]');
+  const focusId=focusedRow&&container.contains(focusedRow)?focusedRow.dataset.trackId:null;
+  const focusAction=focusId?focused.dataset.qhTrackAction:null;
+  const expandedIds=new Set(Array.from(container.querySelectorAll('tr[data-track-id] .qh-song-actions[data-expanded="true"]')).map(el=>el.closest('tr').dataset.trackId));
+  // Capture this render's identities and ordering. Never reinterpret an index against State.tracks.
+  const epoch=qhLibraryEpoch,generation=AuthSession.generation,snapshot=tracks.slice(0,100).map(track=>({...track})),queue=queueTracks.slice();
+  const table=document.createElement('table');table.className='qh-music-table';
+  const head=document.createElement('thead');head.innerHTML='<tr><th scope="col">'+esc(t('qh.music.song'))+'</th><th scope="col">'+esc(t('qh.music.duration'))+'</th><th scope="col">'+esc(t('qh.music.actions'))+'</th></tr>';table.append(head);
+  const body=document.createElement('tbody');
+  // Parse only static, allowlisted markup once per render. Track metadata is
+  // assigned as text/encoded URL on clones, never interpolated into HTML.
+  const template=document.createElement('template');
+  template.innerHTML='<tr><td class="qh-song"><button type="button" class="qh-song-details" data-qh-track-action="details"><span class="qh-song-art">'+fluentIcon('streaming')+'</span><span class="qh-song-copy"><strong></strong><span></span><span class="qh-song-compact-duration"></span></span></button></td><td class="qh-song-duration"></td><td class="qh-song-actions"><div class="qh-track-actions">'+
+    '<button type="button" class="btn btn-ghost qh-track-action" data-qh-track-action="play">'+fluentIcon('play')+'</button>'+
+    '<button type="button" class="btn btn-ghost qh-track-action qh-track-more" data-qh-track-action="more">'+fluentIcon('menu')+'</button>'+
+    '<button type="button" class="btn btn-ghost qh-track-action qh-track-secondary" data-qh-track-action="favorite">'+fluentIcon('star')+'</button>'+
+    '<button type="button" class="btn btn-ghost qh-track-action qh-track-secondary" data-qh-track-action="queue">'+fluentIcon('add')+'</button></div></td></tr>';
+  const rowTracks=new WeakMap();
+  const setExpanded=(actions,more,open)=>{actions.dataset.expanded=String(open);more.setAttribute('aria-expanded',String(open));};
+  const currentRow=row=>epoch===qhLibraryEpoch&&generation===AuthSession.generation&&AuthSession.state==='authenticated'&&table.isConnected&&table.parentElement===container&&body.parentElement===table&&row?.parentElement===body&&rowTracks.has(row);
+  for(const track of snapshot){
+    const tr=template.content.firstElementChild.cloneNode(true);tr.dataset.trackId=track.id;
+    const [song,duration,actions]=tr.children,details=song.firstElementChild,copy=details.lastElementChild;
+    if(typeof track.artwork_id==='string'&&track.artwork_id){const img=document.createElement('img');img.className='michi-artwork qh-song-art';img.alt='';img.loading='lazy';img.setAttribute('src','/api/v1/artwork/'+encodeURIComponent(track.artwork_id));details.firstElementChild.replaceWith(img);}
+    copy.children[0].textContent=track.title||'—';copy.children[1].textContent=[track.artist,track.album,track.format].filter(Boolean).join(' · ')||'—';
+    duration.textContent=Number.isFinite(track.duration_ms)?fmtDur(track.duration_ms):'—';copy.children[2].textContent=duration.textContent;
+    rowTracks.set(tr,track);
+    const [play,more,favorite,add]=actions.firstElementChild.children;
+    setExpanded(actions,more,expandedIds.has(track.id));
+    if(track.starred)favorite.firstElementChild.className='ui-icon fluent-star-filled';
+    favorite.setAttribute('aria-pressed',String(!!track.starred));
+    qhLocaleLabel(play,'common.play');qhLocaleLabel(more,'qh.music.actions');
+    qhLocaleLabel(favorite,'qh.music.favorite');qhLocaleLabel(add,'qh.music.queue');
+    body.append(tr);
+  }
+  // One delegated pair per table; identity is tied to the actual row, not a
+  // mutable index or dataset. Removed rows and obsolete tables cannot dispatch.
+  body.addEventListener('click',event=>{
+    const button=event.target?.closest?.('button[data-qh-track-action]'),row=button?.closest('tr');
+    if(!currentRow(row)||button.disabled)return;const track=rowTracks.get(row);
+    switch(button.dataset.qhTrackAction){
+      case 'details':qhOpenTrackDetail(track);break;
+      case 'play':qhPlayTrack(track,queue);break;
+      case 'favorite':qhToggleStar(track);break;
+      case 'queue':qhAddToQueue(track);break;
+      case 'more':{const actions=button.closest('.qh-song-actions');if(actions)setExpanded(actions,button,actions.dataset.expanded!=='true');break;}
+    }
   });
-
-  html += '</tbody></table>';
-  container.innerHTML = html;
+  body.addEventListener('keydown',event=>{
+    if(event.key!=='Escape')return;const actions=event.target?.closest?.('.qh-song-actions'),row=actions?.closest('tr');
+    if(!currentRow(row)||actions.dataset.expanded!=='true')return;const more=actions.querySelector('[data-qh-track-action="more"]');
+    if(more?.getClientRects().length){event.preventDefault();event.stopPropagation();setExpanded(actions,more,false);more.focus();}
+  });
+  table.append(body);container.replaceChildren(table);
+  if(focusId&&focusAction){const rows=Array.from(body.querySelectorAll('tr')).filter(row=>row.dataset.trackId===focusId);if(rows.length===1){const next=Array.from(rows[0].querySelectorAll('button')).find(button=>button.dataset.qhTrackAction===focusAction);if(next?.getClientRects().length)next.focus();else rows[0].querySelector('.qh-song-details')?.focus();}}
 }
-
-async function toggleStar(idx) {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  const t = State.tracks[idx];
-  if (!t) return;
-  const next = !t.starred;
-  try {
-    await MichiAPI.starTrack(t.id, next);
-    t.starred = next;
-    renderTracks(State.tracks, 'tracks-table');
-    renderTracks(State.tracks, 'library-table');
-    showToast(next ? 'Starred' : 'Unstarred');
-  } catch (e) {
-    showToast(e.message, true);
-  }
+async function toggleStar(idx){return qhToggleStar(State.tracks[idx]);}
+async function qhToggleStar(track){
+  if(!canPerformProtectedAction()||!qhValidTrackId(track?.id)||qhTrackMutations.has(track.id))return;
+  const id=track.id,next=!track.starred,epoch=qhLibraryEpoch,token={};qhTrackMutations.set(id,token);
+  const current=()=>epoch===qhLibraryEpoch&&AuthSession.state==='authenticated'&&qhTrackMutations.get(id)===token;
+  try{await MichiAPI.starTrack(id,next);if(!current())return;const confirmed=await MichiAPI.track(id);if(!current())return;if(confirmed?.id!==id||confirmed.starred!==next)throw Error('Unconfirmed favorite');qhMergeTrack(confirmed);showToast(t('toast.saved'),false,'toast.saved');}
+  catch(_){if(current())showToast(t('common.error'),true,'common.error');}finally{if(qhTrackMutations.get(id)===token)qhTrackMutations.delete(id);}
 }
-
 // ── Search ──────────────────────────────────────────────────────
-function isAdvancedQuery(q) {
-  return /(artist|album|genre|format|year|rating):/.test(q);
+function isAdvancedQuery(q){return /(artist|album|genre|format|year|rating):/.test(q);}
+async function qhOpenLibraryView(kind,meta,request){
+  if(!canPerformProtectedAction())return;
+  if(currentSection!=='library')showSection('library');
+  const epoch=qhLibraryEpoch,read=++qhViewRead;
+  const current=()=>epoch===qhLibraryEpoch&&read===qhViewRead&&AuthSession.state==='authenticated';
+  qhLibraryView={kind,...meta,state:'loading'};qhViewOffset=0;State.tracks=[];qhRenderLibrary(false);
+  try{const raw=await request();if(!current())return;if(!qhTracksValid(raw)||(kind==='playlist'&&raw.playlist?.id!==meta.id))throw Error('Unconfirmed results');State.tracks=raw.tracks;qhLibraryView={kind,...meta,state:'ready'};qhRenderLibrary(false);}
+  catch(_){if(current()){qhLibraryView={kind,...meta,state:'error'};qhRenderLibrary(false);}}
 }
-
-async function handleSearch() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  const q = $('#search-input')?.value.trim();
-  if (!q) {
-    State.tracks = State.allTracks;
-    renderTracks(State.tracks, 'tracks-table');
-    renderTracks(State.tracks, 'library-table');
-    updateTracksCount();
-    return;
-  }
-  try {
-    const raw = isAdvancedQuery(q)
-      ? await MichiAPI.searchAdvanced(q)
-      : await MichiAPI.search(q);
-    State.tracks = raw.tracks || [];
-    renderTracks(State.tracks, 'tracks-table');
-    renderTracks(State.tracks, 'library-table');
-    updateTracksCount();
-    $('#tracks-count').textContent = State.tracks.length + ' results';
-    showSection('library');
-    showToast(t('toast.found_results', {n: State.tracks.length}));
-  } catch (e) { showToast(e.message, true); }
+async function handleSearch(explicit){
+  if(!canPerformProtectedAction())return;
+  const q=typeof explicit==='string'?explicit:$('#search-input')?.value.trim();
+  if(!q)return qhReturnCatalog();
+  const input=$('#search-input');if(input)input.value=q;
+  return qhOpenLibraryView('search',{query:q},()=>isAdvancedQuery(q)?MichiAPI.searchAdvanced(q):MichiAPI.search(q));
 }
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'search-input') handleSearch();
 });
+document.addEventListener('input',e=>{if(e.target.id==='search-input'&&qhLibraryView.kind==='search'&&qhLibraryView.state==='loading'&&e.target.value.trim()!==qhLibraryView.query)qhReturnCatalog(false);});
 
 // ── Scan ────────────────────────────────────────────────────────
-async function handleScan() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  try {
-    const r = await MichiAPI.scan();
-    showToast(t('toast.scanned', {n: r.scanned, s: r.saved}));
-    await Promise.all([loadDashboard(), loadTracks()]);
-  } catch (e) { showToast(e.message, true); }
+let qhScanEpoch=0, qhScanBusy=false, qhScanResult=null;
+function qhClassifyScan(r) {
+  return r?.status==='ok' && Number.isSafeInteger(r.scanned) && r.scanned>=0 && Number.isSafeInteger(r.saved) && r.saved>=0
+    ? {state:'reported',scanned:r.scanned,saved:r.saved} : {state:'unknown'};
 }
+function qhRenderScan() {
+  const allowed=AuthSession.state==='authenticated';
+  $$('.qh-scan-action').forEach(button=>{button.disabled=qhScanBusy||!allowed;});
+  $$('.qh-scan-result').forEach(el=>{
+    const result=allowed?qhScanResult:null;
+    el.textContent=result?t('qh.scan.'+result.state,{scanned:result.scanned,saved:result.saved}):'';
+    el.dataset.state=result?.state||'idle';
+  });
+}
+function qhResetScan(){++qhScanEpoch;qhScanBusy=false;qhScanResult=null;qhRenderScan();}
+async function handleScan() {
+  if (!canPerformProtectedAction()||qhScanBusy)return;
+  const epoch=++qhScanEpoch;qhScanBusy=true;qhScanResult={state:'running'};qhRenderScan();
+  const current=()=>epoch===qhScanEpoch&&AuthSession.state==='authenticated';
+  try {
+    const r=await MichiAPI.scan();if(!current())return;
+    qhScanResult=qhClassifyScan(r);qhRenderScan();
+    if(qhScanResult.state==='reported')await qhRefreshCatalog();
+  }catch(_){if(current()){qhScanResult={state:'error'};qhRenderScan();}}
+  finally{if(current()){qhScanBusy=false;qhRenderScan();}}
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetLibrarySession(){
+  ++qhLibraryEpoch; ++qhLibraryRead; ++qhDashboardRead; ++qhViewRead; qhResetPlaylistSession();
+  qhLibraryView={kind:"catalog",state:"idle"}; qhCatalogState="idle";qhResetCatalogPagination(); qhTrackMutations.clear(); closeTrackDetailModal();
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetLibraryPresentation(){
+  for(const id of ["#playlists-list","#smart-playlists-list","#qh-library-context","#playlist-count"]){const el=$(id);if(el)qhLocaleValue(el,'');}
+  const search=$("#search-input");if(search)search.value="";
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetCatalogData(){
+  State.dashboard = null; qhDashboardState="idle";qhDashboardPending=false;
+  State.tracks = [];
+  State.allTracks = [];
+}
+
+function qhLeaveLibraryView(){++qhViewRead;if(qhLibraryView.state==='loading'&&qhLibraryView.kind!=='catalog'){qhLibraryView={kind:'catalog',state:qhCatalogState};State.tracks=qhCatalogRows();qhViewOffset=0;qhRenderLibrary(false);}}
 
 // ── Canonical Playback & Up Next Queue ───────────────────────────
 var ServerPlayback = {
@@ -1883,7 +2510,6 @@ var ServerPlayback = {
   playing: false,
   outputTarget: 'browser', // 'browser' | 'server'
   remoteTargetName: null,  // Room or Chain name if selected
-  pollTimer: null,
 };
 
 function toggleOutputTarget() {
@@ -1894,118 +2520,87 @@ function toggleOutputTarget() {
 }
 
 function updateOutputRoutingBadge() {
-  var badge = $('#np-target-badge');
-  if (!badge) return;
-  if (ServerPlayback.outputTarget === 'browser') {
-    badge.textContent = 'Output: This Browser';
-    badge.className = 'badge format';
-  } else if (ServerPlayback.remoteTargetName) {
-    badge.textContent = 'Output: ' + ServerPlayback.remoteTargetName;
-    badge.className = 'badge stable';
-  } else {
-    badge.textContent = 'Server: No output selected';
-    badge.className = 'badge beta';
-  }
+  const badge=$('#np-target-badge');if(!badge)return;
+  const local=ServerPlayback.outputTarget==='browser';
+  const observed=qhOutputObservation;
+  badge.className='badge '+(local?'format':'beta');
+  badge.textContent=local?t('qh.output.browser'):observed.state==='selected'?t('qh.output.server')+': '+qhOutputLabel(observed.output):t(observed.state==='none'?'qh.output.unselected':'qh.output.unknown');
+  badge.setAttribute('title',t(local?'qh.output.browser':'qh.output.selection_only')+(!local&&observed.state==='selected'?' '+observed.output.id:''));
+  badge.setAttribute('aria-label',t('qh.output.title')+': '+badge.textContent);
 }
 
-async function showOutputSelectorModal() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  closeOutputSelectorModal();
-  try {
-    var [recResp, groupResp, chainResp, curOut] = await Promise.all([
-      MichiAPI.getReceivers(),
-      MichiAPI.getRoomGroups(),
-      MichiAPI.getChains(),
-      MichiAPI.getPlaybackOutput(),
-    ]);
-
-    var receivers = recResp.receivers || [];
-    var groups = groupResp.groups || [];
-    var chains = chainResp.chains || [];
-    var activeSel = curOut.output;
-
-    var modal = document.createElement('div');
-    modal.className = 'modal-backdrop';
-    modal.id = 'output-selector-modal';
-    modal.style.display = 'flex';
-    modal.innerHTML = '<div class="modal-card" style="max-width:440px">' +
-      '<div class="modal-header"><h3>Select Playback Output</h3><button class="modal-close" onclick="closeOutputSelectorModal()">&times;</button></div>' +
-      '<div class="modal-body" style="display:flex;flex-direction:column;gap:12px;max-height:60vh;overflow-y:auto">' +
-        '<div style="font-weight:600;font-size:0.85rem;color:var(--text-2);margin-top:4px">Local Output</div>' +
-        '<label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;cursor:pointer;background:' + (ServerPlayback.outputTarget === 'browser' ? 'var(--bg-card-hover)' : 'transparent') + '">' +
-          '<input type="radio" name="output-target" value="browser" ' + (ServerPlayback.outputTarget === 'browser' ? 'checked' : '') + ' onchange="selectLocalBrowserOutput()">' +
-          '<div><div style="font-weight:500">This Browser (Web Audio)</div><div style="font-size:0.75rem;color:var(--text-3)">Play audio locally in this browser</div></div>' +
-        '</label>' +
-        '<div style="font-weight:600;font-size:0.85rem;color:var(--text-2);margin-top:8px">Receivers</div>' +
-        (receivers.length === 0 ? '<div style="font-size:0.8rem;color:var(--text-3);padding:4px 8px">No paired receivers found</div>' : receivers.map(function(r) {
-          var isSel = ServerPlayback.outputTarget === 'server' && activeSel && activeSel.kind === 'receiver' && activeSel.id === r.id;
-          return '<label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;cursor:pointer;background:' + (isSel ? 'var(--bg-card-hover)' : 'transparent') + '">' +
-            '<input type="radio" name="output-target" value="receiver:' + r.id + '" ' + (isSel ? 'checked' : '') + ' onchange="selectServerOutputTarget(\'receiver\', \'' + r.id + '\', \'' + esc(r.name) + '\')">' +
-            '<div><div style="font-weight:500">' + esc(r.name) + '</div><div style="font-size:0.75rem;color:var(--text-3)">' + esc(r.device_type || 'Receiver') + ' &bull; ' + (r.online ? 'Online' : 'Offline') + '</div></div>' +
-          '</label>';
-        }).join('')) +
-        '<div style="font-weight:600;font-size:0.85rem;color:var(--text-2);margin-top:8px">Room Groups</div>' +
-        (groups.length === 0 ? '<div style="font-size:0.8rem;color:var(--text-3);padding:4px 8px">No room groups defined</div>' : groups.map(function(g) {
-          var isSel = ServerPlayback.outputTarget === 'server' && activeSel && activeSel.kind === 'room_group' && activeSel.id === g.id;
-          return '<label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;cursor:pointer;background:' + (isSel ? 'var(--bg-card-hover)' : 'transparent') + '">' +
-            '<input type="radio" name="output-target" value="room_group:' + g.id + '" ' + (isSel ? 'checked' : '') + ' onchange="selectServerOutputTarget(\'room_group\', \'' + g.id + '\', \'' + esc(g.name) + '\')">' +
-            '<div><div style="font-weight:500">' + esc(g.name) + '</div><div style="font-size:0.75rem;color:var(--text-3)">' + (g.receivers ? g.receivers.length : 0) + ' speakers</div></div>' +
-          '</label>';
-        }).join('')) +
-        '<div style="font-weight:600;font-size:0.85rem;color:var(--text-2);margin-top:8px">Chains</div>' +
-        (chains.length === 0 ? '<div style="font-size:0.8rem;color:var(--text-3);padding:4px 8px">No audio chains defined</div>' : chains.map(function(c) {
-          var isSel = ServerPlayback.outputTarget === 'server' && activeSel && activeSel.kind === 'chain' && activeSel.id === c.id;
-          return '<label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;cursor:pointer;background:' + (isSel ? 'var(--bg-card-hover)' : 'transparent') + '">' +
-            '<input type="radio" name="output-target" value="chain:' + c.id + '" ' + (isSel ? 'checked' : '') + ' onchange="selectServerOutputTarget(\'chain\', \'' + c.id + '\', \'' + esc(c.name) + '\')">' +
-            '<div><div style="font-weight:500">' + esc(c.name) + '</div><div style="font-size:0.75rem;color:var(--text-3)">' + (c.receivers ? c.receivers.length : 0) + ' nodes</div></div>' +
-          '</label>';
-        }).join('')) +
-      '</div>' +
-      '<div class="modal-footer"><button class="btn btn-secondary" onclick="closeOutputSelectorModal()">Close</button></div>' +
-    '</div>';
-
-    document.body.appendChild(modal);
-  } catch (e) {
-    showToast('Failed to load output targets: ' + e.message, true);
-  }
+let qhOutputRead=0,qhOutputBusy=false,qhOutputPreviousFocus=null,qhHandoffOutput=null;
+function qhOutputMatches(value,kind,id){return !!value&&value.kind===kind&&value.id===id;}
+// Server output selection is global; it is not a playback or acoustic-health signal.
+let qhOutputObservation={state:'unknown',output:null},qhOutputObserveRead=0,qhOutputObserveFlight=null,qhOutputNamed=null;
+function qhOutputValue(raw){
+  if(!raw||!Object.hasOwn(raw,'output'))throw Error('Missing output');
+  const value=raw.output;if(value===null)return null;
+  if(!value||!['receiver','room_group','chain'].includes(value.kind)||typeof value.id!=='string'||!value.id.trim()||value.id.trim()!==value.id||value.id.length>512||value.id==='.'||value.id==='..'||/[\u0000-\u001f\u007f]/.test(value.id)||(value.kind!=='receiver'&&!qhValidTrackId(value.id)))throw Error('Invalid output');
+  return {kind:value.kind,id:value.id};
 }
-
-function closeOutputSelectorModal() {
-  var el = $('#output-selector-modal');
-  if (el) el.remove();
+function qhOutputLabel(value){
+  if(qhOutputNamed&&qhOutputMatches(value,qhOutputNamed.kind,qhOutputNamed.id))return qhOutputNamed.name || qhOutputFallback(value);
+  return qhOutputFallback(value);
 }
-
-function selectLocalBrowserOutput() {
-  ServerPlayback.outputTarget = 'browser';
-  ServerPlayback.remoteTargetName = null;
+function qhOutputFallback(value){
+  return t(value.kind==='receiver'?'qh.output.receiver':value.kind==='room_group'?'qh.output.room':'qh.output.chain')+' · '+(value.id.length<=24?value.id:value.id.slice(0,12)+'…'+value.id.slice(-6));
+}
+function qhPublishOutput(value,known=true){
+  qhOutputObservation={state:!known?'unknown':value===null?'none':'selected',output:known?value:null};
+  if(!known||!value||!qhOutputMatches(value,qhOutputNamed?.kind,qhOutputNamed?.id))qhOutputNamed=null;
+  ServerPlayback.remoteTargetName=ServerPlayback.outputTarget==='server'&&known&&value?qhOutputLabel(value):null;
+  if(qhHandoffOutput&&(!known||!qhOutputMatches(value,qhHandoffOutput.kind,qhHandoffOutput.id))){qhHandoffOutput=null;const el=$('#qh-handoff-output');if(el){el.textContent=t('qh.output.required');if(typeof qhLocaleText==='function')qhLocaleText(el,'qh.output.required');}}
   updateOutputRoutingBadge();
-  closeOutputSelectorModal();
-  updatePlaybackControlsUI();
-  BrowserPlayback.renderQueue();
-  showToast('Output: This Browser');
+}
+function qhResetOutputObservation(){++qhOutputObserveRead;qhOutputObserveFlight=null;qhOutputNamed=null;qhHandoffOutput=null;qhPublishOutput(null,false);}
+async function qhRefreshOutputObservation(){
+  if(AuthSession.state!=='authenticated'||qhOutputBusy)return;
+  const epoch=qhLibraryEpoch;if(qhOutputObserveFlight?.epoch===epoch)return qhOutputObserveFlight.promise;
+  const read=++qhOutputObserveRead,flight={epoch};qhOutputObserveFlight=flight;
+  const current=()=>qhLinkCurrent(epoch)&&read===qhOutputObserveRead&&!qhOutputBusy;
+  flight.promise=(async()=>{try{const raw=await MichiAPI.getPlaybackOutput();if(current())qhPublishOutput(qhOutputValue(raw));}catch(_){if(current())qhPublishOutput(null,false);}finally{if(qhOutputObserveFlight===flight)qhOutputObserveFlight=null;}})();
+  return flight.promise;
+}
+async function showOutputSelectorModal(forHandoff=false){
+  if(!canPerformProtectedAction()||qhOutputBusy||qhHandoffBusy)return;
+  closeOutputSelectorModal();const epoch=qhLibraryEpoch,read=++qhOutputRead,current=()=>qhLinkCurrent(epoch)&&read===qhOutputRead;
+  qhOutputPreviousFocus=document.activeElement;
+  const modal=document.createElement('div');modal.className='modal-overlay';modal.id='output-selector-modal';modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-labelledby','qh-output-title');
+  const card=document.createElement('div');card.className='modal qh-output-card';const title=document.createElement('h3');title.id='qh-output-title';qhLocaleText(title,'qh.output.title');const list=document.createElement('div');list.className='qh-output-list';qhLocaleText(list,'common.loading');list.setAttribute('aria-live','polite');
+  const close=document.createElement('button');close.type='button';close.className='btn btn-ghost';qhLocaleText(close,'common.cancel');close.addEventListener('click',closeOutputSelectorModal);card.append(title,list,close);modal.append(card);document.body.append(modal);close.focus();
+  try{
+    const [rec,group,chain,out]=await Promise.all([MichiAPI.getReceivers(),MichiAPI.getRoomGroups(),MichiAPI.getChains(),MichiAPI.getPlaybackOutput()]);if(!current())return;
+    if(!Array.isArray(rec?.receivers)||!Array.isArray(group?.groups)||!Array.isArray(chain?.chains)||!out||!Object.hasOwn(out,'output'))throw Error('Unconfirmed outputs');
+    list.replaceChildren();
+    const append=(label,meta,fn,selected)=>{const btn=document.createElement('button');btn.type='button';btn.className='qh-output-option';const copy=document.createElement('span'),name=document.createElement('strong'),sub=document.createElement('span');qhLocaleValue(name,label);qhLocaleValue(sub,meta);copy.append(name,sub);btn.append(copy);if(selected){btn.classList.add('selected');btn.setAttribute('aria-current','true');}btn.addEventListener('click',()=>{if(current()&&btn.isConnected&&!qhOutputBusy)fn();});list.append(btn);};
+    if(!forHandoff)append(()=>t('qh.output.browser'),'',selectLocalBrowserOutput,ServerPlayback.outputTarget==='browser');
+    const items=[...rec.receivers.filter(r=>qhRoomEligible(r)&&rec.receivers.filter(x=>x?.receiver_id===r.receiver_id).length===1).map(r=>({kind:'receiver',id:r.receiver_id,name:r.name,meta:()=>t(r.presence==='verified_online'?'qh.room.present':'qh.room.unverified')})),...group.groups.filter(g=>qhValidTrackId(g?.id)&&Array.isArray(g.receiver_ids)&&g.receiver_ids.length>0).map(g=>({kind:'room_group',id:g.id,name:g.name,meta:()=>t('qh.output.room')})),...chain.chains.filter(c=>qhValidTrackId(c?.id)).map(c=>({kind:'chain',id:c.id,name:c.name,meta:()=>t('qh.output.chain')}))];
+    const keys=items.map(x=>x.kind+':'+x.id);for(const x of items){if(keys.filter(k=>k===x.kind+':'+x.id).length!==1)continue;append(x.name||x.id,x.meta,()=>selectServerOutputTarget(x.kind,x.id,x.name||x.id,forHandoff),(forHandoff||ServerPlayback.outputTarget==='server')&&qhOutputMatches(out.output,x.kind,x.id));}
+    if(!list.children.length)qhLocaleText(list,'qh.output.none');
+  }catch(_){if(current())qhLocaleText(list,'common.error');}
+}
+function closeOutputSelectorModal(){++qhOutputRead;const el=$('#output-selector-modal');if(el)el.remove();if(qhOutputPreviousFocus?.isConnected)qhOutputPreviousFocus.focus();qhOutputPreviousFocus=null;}
+document.addEventListener('keydown',e=>{const modal=$('#output-selector-modal');if(!modal)return;if(e.key==='Escape'){e.preventDefault();if(!qhOutputBusy)closeOutputSelectorModal();return;}if(e.key!=='Tab')return;const buttons=Array.from(modal.querySelectorAll('button:not([disabled])'));if(!buttons.length)return;const first=buttons[0],last=buttons.at(-1),active=document.activeElement;if(!buttons.includes(active)||(e.shiftKey&&active===first)||(!e.shiftKey&&active===last)){e.preventDefault();(e.shiftKey?last:first).focus();}});
+function selectLocalBrowserOutput(){if(!canPerformProtectedAction()||qhOutputBusy||qhHandoffBusy)return;if(ServerPlayback.outputTarget!=='browser'){if(typeof qhStopBrowserAudio==='function')qhStopBrowserAudio(false);State.currentTrack=null;if(typeof qhResetShellPlayer==='function')qhResetShellPlayer();}ServerPlayback.outputTarget='browser';if(typeof qhResetQueue==='function')qhResetQueue();ServerPlayback.remoteTargetName=null;updateOutputRoutingBadge();closeOutputSelectorModal();updatePlaybackControlsUI();updatePlayButtons();BrowserPlayback.renderQueue();showToast(t('qh.output.browser'),false,'qh.output.browser');}
+async function selectServerOutputTarget(kind,id,name,forHandoff=false){
+  if(!canPerformProtectedAction()||qhOutputBusy||qhHandoffBusy)return;try{qhOutputValue({output:{kind,id}});}catch(_){showToast(t('qh.room.unconfirmed'),true,'qh.room.unconfirmed');return;}
+  const epoch=qhLibraryEpoch,read=qhOutputRead,current=()=>qhLinkCurrent(epoch)&&read===qhOutputRead;qhOutputBusy=true;++qhOutputObserveRead;qhOutputObserveFlight=null;
+  const buttons=Array.from($('#output-selector-modal')?.querySelectorAll('button')||[]);buttons.forEach(b=>b.disabled=true);
+  try{
+    const receipt=await MichiAPI.setPlaybackOutput({kind,id});if(!current())return;
+    if(receipt?.status!=='output_selected'||!qhOutputMatches(receipt.output,kind,id))throw Error('Unconfirmed output');
+    const confirmed=await MichiAPI.getPlaybackOutput();if(!current())return;const value=qhOutputValue(confirmed);if(!qhOutputMatches(value,kind,id))throw Error('Output changed');
+    qhOutputNamed={kind,id,name:typeof name==='string'&&name.trim()?name:null};
+    if(forHandoff){qhHandoffOutput={kind,id};const el=$('#qh-handoff-output');if(el){if(typeof qhLocaleValue==='function')qhLocaleValue(el,typeof name==='string'&&name.trim()?name:()=>qhOutputFallback(value));else el.textContent=name||qhOutputFallback(value);}}
+    else{if(typeof qhStopBrowserAudio==='function')qhStopBrowserAudio(false);qhHandoffOutput=null;const handoffOutput=$('#qh-handoff-output');if(handoffOutput)qhLocaleValue(handoffOutput,'');ServerPlayback.outputTarget='server';if(typeof qhResetQueue==='function')qhResetQueue();updatePlaybackControlsUI();}
+    qhPublishOutput(value);
+    closeOutputSelectorModal();if(!forHandoff){await loadCanonicalPlaybackState();if(qhLinkCurrent(epoch))await loadCanonicalQueue();}if(qhLinkCurrent(epoch))showToast(t('toast.saved'),false,'toast.saved');
+  }catch(_){if(current()){qhPublishOutput(null,false);showToast(t('qh.room.unconfirmed'),true,'qh.room.unconfirmed');}}
+  finally{if(qhLinkCurrent(epoch)){qhOutputBusy=false;buttons.forEach(b=>b.disabled=false);if(ServerPlayback.outputTarget==='server'||qhHandoffOutput)void qhRefreshOutputObservation();}}
 }
 
-async function selectServerOutputTarget(kind, id, name) {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  try {
-    await MichiAPI.setPlaybackOutput({ kind: kind, id: id });
-    ServerPlayback.outputTarget = 'server';
-    ServerPlayback.remoteTargetName = name;
-    updateOutputRoutingBadge();
-    closeOutputSelectorModal();
-    updatePlaybackControlsUI();
-    await loadCanonicalPlaybackState();
-    await loadCanonicalQueue();
-    showToast('Output: ' + name);
-  } catch (e) {
-    showToast('Failed to select output: ' + e.message, true);
-  }
-}
-
+const QH_AUDIO_EVENTS=Object.freeze(['timeupdate','loadedmetadata','durationchange','progress','volumechange','ended','error']);
 function getAudio() {
   if (!State.audio) {
     State.audio = document.getElementById('audio-player');
@@ -2014,15 +2609,38 @@ function getAudio() {
       State.audio.id = 'audio-player';
       document.body.appendChild(State.audio);
     }
-    State.audio.ontimeupdate = updatePlaybackProgress;
-    State.audio.onended = onTrackEnd;
-    State.audio.onerror = function () {
-      showToast(t('error.playback_error', {msg: State.audio?.error?.message || 'unknown'}), true);
-    };
+    const audio=State.audio,generation=AuthSession.generation;
+    const current=()=>AuthSession.state==='authenticated'&&generation===AuthSession.generation&&State.audio===audio&&ServerPlayback.outputTarget==='browser';
+    audio.ontimeupdate=()=>{if(current())updatePlaybackProgress();};
+    for(const event of ['loadedmetadata','durationchange','progress','volumechange'])audio['on'+event]=()=>{if(current()&&typeof qhTransportRefresh==='function')qhTransportRefresh();};
+    audio.onended=()=>{if(current())onTrackEnd();};
+    audio.onerror=()=>{if(current()&&audio.getAttribute('src'))showToast(t('common.error'),true,'common.error');};
   }
   return State.audio;
 }
 
+// A play promise belongs to its audio element, session, source and latest intent.
+const qhBrowserPlayAttempts=new WeakMap();
+async function qhRequestBrowserPlay(audio,report){
+  const generation=AuthSession.generation,source=audio.src,token={};
+  qhBrowserPlayAttempts.set(audio,token);
+  const current=()=>qhBrowserPlayAttempts.get(audio)===token&&State.audio===audio&&AuthSession.state==='authenticated'&&AuthSession.generation===generation&&ServerPlayback.outputTarget==='browser'&&audio.src===source;
+  try{await audio.play();}
+  catch(error){if(current()&&error?.name!=='AbortError')report(error);}
+  finally{if(qhBrowserPlayAttempts.get(audio)===token)qhBrowserPlayAttempts.delete(audio);}
+}
+
+function qhStopBrowserAudio(clearQueue=false) {
+  qhInvalidateBroadcastPlayback();clearTimeout(_podcastProgressDebounce);_podcastProgressDebounce=null;
+  State.currentPodcastEpisode=null;BrowserPlayback.currentTrack=null;BrowserPlayback.resetScrobbleState();
+  if(clearQueue){BrowserPlayback.queue=[];BrowserPlayback.originalQueue=[];BrowserPlayback.currentIndex=-1;BrowserPlayback.shuffle=false;BrowserPlayback.repeat='off';}
+  const audio=State.audio;
+  if(audio){State.audio=null;for(const event of QH_AUDIO_EVENTS)audio['on'+event]=null;audio.pause();audio.removeAttribute('src');audio.load();if(audio.isConnected){const fresh=audio.cloneNode(false);fresh.volume=audio.volume;fresh.muted=audio.muted;audio.replaceWith(fresh);}}
+}
+function qhStartBrowserSource(){
+  qhStopBrowserAudio(true);ServerPlayback.outputTarget='browser';qhResetQueue();
+  State.currentTrack=null;qhResetShellPlayer();updatePlaybackControlsUI();BrowserPlayback.renderQueue();
+}
 // ── Browser Playback Authority State & Controller ──────────────
 const BrowserPlayback = {
   queue: [],
@@ -2045,7 +2663,7 @@ const BrowserPlayback = {
   },
 
   onTimeUpdate(currentMs) {
-    if (!this.currentTrack) return;
+    if (AuthSession.state!=='authenticated'||ServerPlayback.outputTarget!=='browser'||!this.currentTrack) return;
     if (this.lastPositionMs > 0 && currentMs > this.lastPositionMs) {
       const delta = currentMs - this.lastPositionMs;
       if (delta < 5000) {
@@ -2054,25 +2672,19 @@ const BrowserPlayback = {
     }
     this.lastPositionMs = currentMs;
 
-    if (!this.scrobbledForCurrentTrack && !this.scrobbleInFlight && this.currentTrack.duration_ms) {
-      const qualifyingThreshold = Math.min(Math.floor(this.currentTrack.duration_ms / 2), 240000);
-      if (this.listenAccumulatorMs >= qualifyingThreshold) {
-        this.scrobbleInFlight = true;
-        const trackId = this.currentTrack.id;
-        const duration = Math.floor(this.listenAccumulatorMs);
-        const eventId = this.currentEventId;
-        const self = this;
-        MichiAPI.recordPlay(trackId, duration, eventId).then(function(res) {
-          self.scrobbleInFlight = false;
-          if (res && res.status !== 'threshold_not_reached') {
-            self.scrobbledForCurrentTrack = true;
-          }
-        }).catch(function(err) {
-          self.scrobbleInFlight = false;
-          console.warn('Failed to record qualifying play:', err);
-        });
-      }
-    }
+    this.recordQualifyingPlay();
+  },
+
+  recordQualifyingPlay() {
+    if(AuthSession.state!=='authenticated'||ServerPlayback.outputTarget!=='browser'||!this.currentTrack||this.scrobbledForCurrentTrack||this.scrobbleInFlight||!this.currentTrack.duration_ms)return;
+    const threshold=Math.min(Math.floor(this.currentTrack.duration_ms/2),240000);
+    if(this.listenAccumulatorMs<threshold)return;
+    const trackId=this.currentTrack.id,eventId=this.currentEventId,generation=AuthSession.generation;
+    const current=()=>AuthSession.state==='authenticated'&&generation===AuthSession.generation&&this.currentTrack?.id===trackId&&this.currentEventId===eventId;
+    this.scrobbleInFlight=true;
+    MichiAPI.recordPlay(trackId,Math.floor(this.listenAccumulatorMs),eventId).then(res=>{
+      if(current()&&['ok','duplicate_skipped'].includes(res?.status)&&qhValidTrackId(res.id))this.scrobbledForCurrentTrack=true;
+    }).catch(()=>{if(current())console.warn("Michi: play history submission unconfirmed");}).finally(()=>{if(current())this.scrobbleInFlight=false;});
   },
 
   addToQueue(track) {
@@ -2089,6 +2701,8 @@ const BrowserPlayback = {
   },
 
   playTrack(track) {
+    if(AuthSession.state!=='authenticated'||ServerPlayback.outputTarget!=='browser')return;
+    qhStopBrowserAudio(false);
     this.currentTrack = track;
     this.resetScrobbleState();
     State.currentTrack = track;
@@ -2097,10 +2711,8 @@ const BrowserPlayback = {
 
     const audio = getAudio();
     audio.src = MichiAPI.streamUrl(track.id);
-    audio.play().catch(function (err) {
-      showToast(t('error.could_not_play', {msg: err.message}), true);
-    });
-    updatePlayButtons();
+    void qhRequestBrowserPlay(audio,()=>showToast(t('common.error'),true,'common.error'));
+    updatePlaybackControlsUI();updatePlayButtons();
     this.renderQueue();
   },
 
@@ -2126,7 +2738,7 @@ const BrowserPlayback = {
     }
     updatePlaybackControlsUI();
     this.renderQueue();
-    showToast('Browser Shuffle ' + (this.shuffle ? 'ON' : 'OFF'));
+    showToast(t('qh.ui.shuffle')+': '+t(this.shuffle?'qh.settings.on':'qh.settings.off'),false,['qh.ui.shuffle',this.shuffle?'qh.settings.on':'qh.settings.off']);
   },
 
   toggleRepeat() {
@@ -2134,36 +2746,17 @@ const BrowserPlayback = {
     else if (this.repeat === 'all') this.repeat = 'one';
     else this.repeat = 'off';
     updatePlaybackControlsUI();
-    showToast('Browser Repeat: ' + this.repeat.toUpperCase());
+    showToast(t('qh.ui.repeat')+': '+t(({one:'qh.queue.repeat_one',all:'qh.queue.repeat_all',off:'qh.settings.off'})[this.repeat]||'qh.service.unknown'),false,['qh.ui.repeat',({one:'qh.queue.repeat_one',all:'qh.queue.repeat_all',off:'qh.settings.off'})[this.repeat]||'qh.service.unknown']);
   },
 
   onTrackEnded() {
-    if (this.currentTrack && !this.scrobbledForCurrentTrack && !this.scrobbleInFlight && this.currentTrack.duration_ms) {
-      const qualifyingThreshold = Math.min(Math.floor(this.currentTrack.duration_ms / 2), 240000);
-      if (this.listenAccumulatorMs >= qualifyingThreshold) {
-        this.scrobbleInFlight = true;
-        const trackId = this.currentTrack.id;
-        const duration = Math.floor(this.listenAccumulatorMs);
-        const eventId = this.currentEventId;
-        const self = this;
-        MichiAPI.recordPlay(trackId, duration, eventId).then(function(res) {
-          self.scrobbleInFlight = false;
-          if (res && res.status !== 'threshold_not_reached') {
-            self.scrobbledForCurrentTrack = true;
-          }
-        }).catch(function(err) {
-          self.scrobbleInFlight = false;
-          console.warn('Failed to record play on track end:', err);
-        });
-      }
-    }
+    if(AuthSession.state!=='authenticated'||ServerPlayback.outputTarget!=='browser'||!this.currentTrack)return;
+    this.recordQualifyingPlay();
 
     if (this.repeat === 'one') {
       const audio = getAudio();
       audio.currentTime = 0;
-      audio.play().catch(function(err) {
-        console.warn('Audio replay failed:', err);
-      });
+      void qhRequestBrowserPlay(audio,err=>console.warn('Audio replay failed:',err));
       return;
     }
 
@@ -2172,24 +2765,23 @@ const BrowserPlayback = {
     } else if (this.repeat === 'all' && this.queue.length > 0) {
       this.jumpToIndex(0);
     } else {
-      showToast(t('toast.track_ended'));
+      showToast(t('toast.track_ended'),false,'toast.track_ended');
       updatePlayButtons();
     }
   },
 
   renderQueue() {
     const authorityLabel = $('#queue-authority-label');
-    if (authorityLabel) authorityLabel.textContent = 'Browser Queue (' + this.queue.length + ')';
+    if (authorityLabel) authorityLabel.textContent = t('qh.ui.browser_queue')+' ('+this.queue.length+')';
     renderQueue(this.queue, this.currentIndex);
   }
 };
 
 window.BrowserPlayback = BrowserPlayback;
 
-async function playTrack(idx) {
-  const tracks = State.tracks;
-  if (!tracks || idx < 0 || idx >= tracks.length) return;
-  const t = tracks[idx];
+async function playTrack(idx) { return qhPlayTrack(State.tracks[idx],State.tracks); }
+async function qhPlayTrack(t,tracks) {
+  if(!canPerformProtectedAction()||!qhValidTrackId(t?.id)||!Array.isArray(tracks)||!tracks.some(item=>item.id===t.id))return;
 
   if (ServerPlayback.outputTarget === 'browser') {
     if (BrowserPlayback.queue.length === 0 || !BrowserPlayback.queue.some(item => item.id === t.id)) {
@@ -2205,16 +2797,20 @@ async function playTrack(idx) {
   }
 
   // Canonical server playback
+  const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
+  const current=()=>qhLinkCurrent(epoch)&&authority===qhQueueAuthority&&ServerPlayback.outputTarget==='server';
   try {
     await MichiAPI.playbackControl({
       command: 'play',
       track_id: t.id,
       position_ms: 0
     });
+    if(!current())return;
     await loadCanonicalPlaybackState();
-    await loadCanonicalQueue();
+    if(current())await loadCanonicalQueue();
   } catch (err) {
-    showToast('Server playback failed: ' + err.message, true);
+    if(!current())return;
+    showToast(t('common.error'),true,'common.error');
     if (err.message && err.message.includes('NO_OUTPUT_SELECTED')) {
       showOutputSelectorModal();
     }
@@ -2222,21 +2818,18 @@ async function playTrack(idx) {
 }
 
 async function playPause() {
+  if(!canPerformProtectedAction())return;
   if (ServerPlayback.outputTarget === 'browser') {
     const audio = getAudio();
     if (audio.paused) {
       if (!audio.src && State.currentTrack) {
-        const idx = State.tracks ? State.tracks.indexOf(State.currentTrack) : -1;
-        if (idx >= 0) {
-          playTrack(idx);
-          return;
-        }
+        const track=State.currentTrack;
+        const queue=BrowserPlayback.queue.some(item=>item.id===track.id)?BrowserPlayback.queue:[track];
+        if(qhValidTrackId(track.id)){qhPlayTrack(track,queue);return;}
       }
-      audio.play().catch(function (err) {
-        console.warn('Browser audio resume failed:', err);
-      });
+      void qhRequestBrowserPlay(audio,err=>console.warn('Browser audio resume failed:',err));
     } else {
-      audio.pause();
+      qhBrowserPlayAttempts.delete(audio);audio.pause();
     }
     updatePlayButtons();
     return;
@@ -2247,18 +2840,24 @@ async function playPause() {
   }
 
   // Canonical server toggle
+  if(ServerPlayback.playing===null){showToast(t('qh.service.unknown'),true,'qh.service.unknown');return;}
+  const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
+  const current=()=>qhLinkCurrent(epoch)&&authority===qhQueueAuthority&&ServerPlayback.outputTarget==='server';
   try {
     await MichiAPI.playbackControl({ command: 'toggle' });
-    await loadCanonicalPlaybackState();
+    if(current())await loadCanonicalPlaybackState();
   } catch (err) {
-    showToast('Server playback control failed: ' + err.message, true);
+    if(!current())return;
+    showToast(t('common.error'),true,'common.error');
     if (err.message && err.message.includes('NO_OUTPUT_SELECTED')) {
       showOutputSelectorModal();
     }
   }
 }
 
+let qhRemoteModeWrite=null;
 async function toggleShuffle() {
+  if(!canPerformProtectedAction())return;
   if (ServerPlayback.outputTarget === 'browser') {
     BrowserPlayback.toggleShuffle();
     return;
@@ -2266,18 +2865,27 @@ async function toggleShuffle() {
   if (!canPerformProtectedAction()) {
     return;
   }
+  if(qhRemoteModeWrite)return;
+  const operation={};qhRemoteModeWrite=operation;
+  const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
+  const current=()=>qhRemoteModeWrite===operation&&qhLinkCurrent(epoch)&&authority===qhQueueAuthority&&ServerPlayback.outputTarget==='server';
   try {
+    if(typeof ServerPlayback.shuffle!=='boolean')throw Error('Unconfirmed shuffle');
     var nextVal = !ServerPlayback.shuffle;
     var resp = await MichiAPI.playbackControl({ command: 'shuffle', value: nextVal });
-    ServerPlayback.shuffle = !!resp.shuffle;
+    if(!current())return;
+    if(typeof resp?.shuffle!=='boolean')throw Error('Unconfirmed shuffle');
+    ++qhPlaybackStateRead;
+    ServerPlayback.shuffle = resp.shuffle;
     updatePlaybackControlsUI();
-    showToast('Shuffle ' + (ServerPlayback.shuffle ? 'ON' : 'OFF'));
+    showToast(t('qh.ui.shuffle')+': '+t(ServerPlayback.shuffle?'qh.settings.on':'qh.settings.off'),false,['qh.ui.shuffle',ServerPlayback.shuffle?'qh.settings.on':'qh.settings.off']);
   } catch (e) {
-    showToast('Failed to toggle shuffle: ' + e.message, true);
-  }
+    if(current())showToast(t('common.error'),true,'common.error');
+  } finally {if(qhRemoteModeWrite===operation)qhRemoteModeWrite=null;}
 }
 
 async function toggleRepeat() {
+  if(!canPerformProtectedAction())return;
   if (ServerPlayback.outputTarget === 'browser') {
     BrowserPlayback.toggleRepeat();
     return;
@@ -2285,19 +2893,27 @@ async function toggleRepeat() {
   if (!canPerformProtectedAction()) {
     return;
   }
+  if(qhRemoteModeWrite)return;
+  const operation={};qhRemoteModeWrite=operation;
+  const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
+  const current=()=>qhRemoteModeWrite===operation&&qhLinkCurrent(epoch)&&authority===qhQueueAuthority&&ServerPlayback.outputTarget==='server';
   try {
+    if(!['off','all','one'].includes(ServerPlayback.repeat))throw Error('Unconfirmed repeat');
     var nextMode = 'off';
     if (ServerPlayback.repeat === 'off') nextMode = 'all';
     else if (ServerPlayback.repeat === 'all') nextMode = 'one';
     else nextMode = 'off';
 
     var resp = await MichiAPI.playbackControl({ command: 'repeat', value: nextMode });
-    ServerPlayback.repeat = resp.repeat || nextMode;
+    if(!current())return;
+    if(!['off','all','one'].includes(resp?.repeat))throw Error('Unconfirmed repeat');
+    ++qhPlaybackStateRead;
+    ServerPlayback.repeat = resp.repeat;
     updatePlaybackControlsUI();
-    showToast('Repeat mode: ' + ServerPlayback.repeat.toUpperCase());
+    showToast(t('qh.ui.repeat')+': '+t(({one:'qh.queue.repeat_one',all:'qh.queue.repeat_all',off:'qh.settings.off'})[ServerPlayback.repeat]||'qh.service.unknown'),false,['qh.ui.repeat',({one:'qh.queue.repeat_one',all:'qh.queue.repeat_all',off:'qh.settings.off'})[ServerPlayback.repeat]||'qh.service.unknown']);
   } catch (e) {
-    showToast('Failed to toggle repeat: ' + e.message, true);
-  }
+    if(current())showToast(t('common.error'),true,'common.error');
+  } finally {if(qhRemoteModeWrite===operation)qhRemoteModeWrite=null;}
 }
 
 function updatePlaybackControlsUI() {
@@ -2305,26 +2921,33 @@ function updatePlaybackControlsUI() {
   var repeatBtn = $('#btn-repeat');
   var isBrowser = ServerPlayback.outputTarget === 'browser';
 
+  var sourceOnly=isBrowser&&!!State.currentTrack&&qhSyntheticTracks.has(State.currentTrack);
   var isShuffle = isBrowser ? BrowserPlayback.shuffle : ServerPlayback.shuffle;
   var repeatVal = isBrowser ? BrowserPlayback.repeat : ServerPlayback.repeat;
 
   if (shuffleBtn) {
+    shuffleBtn.disabled=sourceOnly||AuthSession.state!=='authenticated'||(!isBrowser&&typeof isShuffle!=='boolean');
     shuffleBtn.style.color = isShuffle ? 'var(--primary)' : 'var(--text-3)';
+    shuffleBtn.setAttribute('aria-pressed',String(isShuffle===true));
   }
   if (repeatBtn) {
+    repeatBtn.disabled=sourceOnly||AuthSession.state!=='authenticated'||(!isBrowser&&!['off','one','all'].includes(repeatVal));
     repeatBtn.style.color = (repeatVal && repeatVal !== 'off') ? 'var(--primary)' : 'var(--text-3)';
+    repeatBtn.setAttribute('aria-pressed',String(repeatVal==='one'||repeatVal==='all'));
+    const label=t('qh.ui.repeat')+': '+t(repeatVal==='one'?'qh.queue.repeat_one':repeatVal==='all'?'qh.queue.repeat_all':repeatVal==='off'?'qh.ui.disabled':'qh.service.unknown');
+    repeatBtn.setAttribute('aria-label',label);repeatBtn.title=label;
   }
   updateOutputRoutingBadge();
+  if(typeof qhTransportRefresh==='function')qhTransportRefresh();
 }
 
-async function addToQueue(idx) {
-  const tracks = State.tracks;
-  if (!tracks || idx < 0 || idx >= tracks.length) return;
-  const t = tracks[idx];
+async function addToQueue(idx){return qhAddToQueue(State.tracks[idx]);}
+async function qhAddToQueue(t) {
+  if(!canPerformProtectedAction()||!qhValidTrackId(t?.id))return;
 
   if (ServerPlayback.outputTarget === 'browser') {
     BrowserPlayback.addToQueue(t);
-    showToast('Added to Browser Up Next');
+    showToast(qhTrackFallback('qh.queue.added'),false,'qh.queue.added');
     return;
   }
 
@@ -2332,95 +2955,111 @@ async function addToQueue(idx) {
     return;
   }
 
+  if(qhQueueBusy)return;
+  const operation={};qhQueueBusy=operation;
+  const epoch=qhLibraryEpoch,authority=qhQueueAuthority,current=()=>epoch===qhLibraryEpoch&&authority===qhQueueAuthority&&qhQueueBusy===operation&&AuthSession.state==='authenticated'&&ServerPlayback.outputTarget==='server';
   try {
-    await MichiAPI.addQueueItems([t.id]);
-    await loadCanonicalQueue();
-    showToast('Added to Up Next');
+    const observed=qhQueueDecode(await MichiAPI.queue());if(!current())return;
+    const pre=observed.version!==undefined?{queue_id:observed.id,expected_queue_version:observed.version,server_boot_id:observed.boot}:undefined;
+    const receipt=pre?await MichiAPI.addQueueItems([t.id],undefined,pre):await MichiAPI.addQueueItems([t.id]);if(!current())return;
+    if(receipt?.status!=='ok'||receipt.added!==1||receipt.queue_id!==observed.id)throw Error('Unconfirmed queue addition');
+    const confirmed=await loadCanonicalQueue();if(!current())return;
+    const revisioned=!!pre||qhQueueSnapshot?.version!==undefined||['server_boot_id','queue_version','added_item_ids'].some(k=>Object.hasOwn(receipt,k));
+    const itemId=Array.isArray(receipt.added_item_ids)&&receipt.added_item_ids.length===1?receipt.added_item_ids[0]:null;
+    const exact=!revisioned||(!!pre&&receipt.server_boot_id===pre.server_boot_id&&qhQueueSnapshot?.boot===receipt.server_boot_id&&Number.isSafeInteger(receipt.queue_version)&&receipt.queue_version>pre.expected_queue_version&&qhQueueSnapshot.version>=receipt.queue_version&&qhValidTrackId(itemId));
+    const added=confirmed&&exact&&qhQueueSnapshot?.id===observed.id&&qhQueueSnapshot.items.some(item=>item.track_id===t.id&&!observed.items.some(old=>old.id===item.id)&&(!revisioned||item.id===itemId));
+    showToast(qhTrackFallback(added?'qh.queue.added':'qh.queue.unavailable'),!added,added?'qh.queue.added':'qh.queue.unavailable');
   } catch (e) {
-    showToast('Failed to add to queue: ' + e.message, true);
-  }
+    if(current()){await loadCanonicalQueue();if(current())showToast(qhTrackFallback('common.error'),true,'common.error');}
+  }finally{if(qhQueueBusy===operation)qhQueueBusy=null;}
 }
 
-async function loadCanonicalQueue() {
-  if (ServerPlayback.outputTarget === 'browser') {
-    BrowserPlayback.renderQueue();
-    return;
-  }
-  if (AuthSession.state !== 'authenticated') return;
-  try {
-    const raw = await MichiAPI.queue();
-    const items = raw.items || [];
-    State.queue = items;
-    const authorityLabel = $('#queue-authority-label');
-    if (authorityLabel) authorityLabel.textContent = 'Server Queue (' + items.length + ')';
-    renderQueue(items, raw.current_index || 0);
-  } catch (e) {}
+// Queue observation is scoped to a session, output authority and exact read generation.
+let qhQueueRead=0,qhQueueSnapshot=null,qhQueueBusy=null,qhQueueRender=0,qhQueueAuthority=0;
+function qhQueueDecode(raw){
+  if(!qhValidTrackId(raw?.queue_id)||!Array.isArray(raw.items)||raw.items_count!==raw.items.length||raw.items.some(x=>!qhValidTrackId(x?.id)||!qhValidTrackId(x?.track_id)||!Number.isSafeInteger(x.position)||x.position<0)||new Set(raw.items.map(x=>x.id)).size!==raw.items.length||raw.items.some((x,i)=>i>0&&x.position<=raw.items[i-1].position))throw Error('Invalid queue');
+  const index=raw.current_index;
+  if(index!==null&&(!Number.isSafeInteger(index)||index<0||index>=raw.items.length||raw.items[index].track_id!==raw.current_track_id))throw Error('Invalid current index');
+  const revisionFields=['queue_version','server_boot_id','queue_degraded','current_item_id'];
+  const versioned=revisionFields.some(k=>Object.hasOwn(raw,k));
+  if(versioned&&(!Number.isSafeInteger(raw.queue_version)||raw.queue_version<0||!qhValidTrackId(raw.server_boot_id)||raw.queue_degraded!==false||raw.current_item_id!==(index===null?null:raw.items[index].id)))throw Error('Invalid or degraded versioned queue');
+  return {id:raw.queue_id,items:raw.items.map(x=>({id:x.id,track_id:x.track_id,position:x.position})),index,...(versioned?{version:raw.queue_version,boot:raw.server_boot_id}:{})};
+}
+function qhQueueSame(a,b){return !!a&&!!b&&a.id===b.id&&a.version===b.version&&a.boot===b.boot&&a.items.length===b.items.length&&a.items.every((x,i)=>x.id===b.items[i].id&&x.track_id===b.items[i].track_id&&x.position===b.items[i].position);}
+function qhQueueMessage(key,retry=false){
+  ++qhQueueRender;const c=$('#queue-content');if(!c)return;if(typeof qhTransportRefresh==='function')qhTransportRefresh();c.replaceChildren();const p=document.createElement('p');p.className='queue-empty';p.setAttribute('role','status');p.textContent=key?t(key):'';if(key)p.dataset.i18n=key;c.append(p);
+  if(retry){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost';b.dataset.i18n='common.retry';b.textContent=t('common.retry');b.addEventListener('click',loadCanonicalQueue);c.append(b);}
+}
+function qhResetQueue(){if(typeof qhRemoteModeWrite!=='undefined')qhRemoteModeWrite=null;++qhQueueAuthority;++qhQueueRead;qhQueueBusy=null;qhQueueSnapshot=null;State.queue=[];const label=$('#queue-authority-label');if(label)label.textContent='—';qhQueueMessage(AuthSession.state==='authenticated'?'common.loading':null);}
+async function loadCanonicalQueue(){
+  const read=++qhQueueRead,epoch=qhLibraryEpoch;
+  if(AuthSession.state!=='authenticated'){qhResetQueue();return false;}
+  if(ServerPlayback.outputTarget==='browser'){qhQueueSnapshot=null;BrowserPlayback.renderQueue();return true;}
+  const current=()=>epoch===qhLibraryEpoch&&read===qhQueueRead&&AuthSession.state==='authenticated'&&ServerPlayback.outputTarget==='server';
+  try{const snapshot=qhQueueDecode(await MichiAPI.queue());if(!current())return false;qhQueueSnapshot=snapshot;State.queue=snapshot.items;const label=$('#queue-authority-label');if(label)label.textContent=t('qh.queue.server')+' ('+snapshot.items.length+')';renderQueue(snapshot.items,snapshot.index);return true;}
+  catch(_){if(current()){qhQueueSnapshot=null;State.queue=[];const label=$('#queue-authority-label');if(label)qhLocaleBind(label,'textContent',()=>t('qh.queue.server')+' (—)');qhQueueMessage('qh.queue.unavailable',true);}return false;}
+}
+function qhQueueTrackName(item,mode){const id=mode==='browser'?item.id:item.track_id;const track=mode==='browser'?item:(State.tracks?.find(x=>x.id===id)||State.allTracks?.find(x=>x.id===id));return typeof track?.title==='string'&&track.title.trim()?track.title:id||'—';}
+function renderQueue(items,currentIndex){
+  const c=$('#queue-content');if(!c)return;if(typeof qhTransportRefresh==='function')qhTransportRefresh();const render=++qhQueueRender,epoch=qhLibraryEpoch,mode=ServerPlayback.outputTarget,snapshot=qhQueueSnapshot;
+  const focused=c.contains(document.activeElement)?document.activeElement?.dataset?.qhQueueKey:null;
+  c.replaceChildren();if(!Array.isArray(items)||!items.length){qhQueueMessage('queue_empty');return;}
+  items.forEach((item,idx)=>{const id=mode==='browser'?item.id:item.track_id, key=(mode==='browser'?idx+':'+id:item.id);const row=document.createElement('div');row.className='queue-item qh-queue-row'+(idx===currentIndex?' active':'');const name=document.createElement('span');name.className='qh-queue-name';name.textContent=qhQueueTrackName(item,mode);row.append(name);
+    if(idx===currentIndex){row.setAttribute('aria-current','true');const state=document.createElement('small');state.textContent=t('qh.queue.current');state.className='qh-queue-current';row.append(state);}
+    const b=document.createElement('button');b.type='button';b.className='btn btn-ghost qh-queue-jump';b.textContent=t('qh.queue.jump');b.setAttribute('aria-label',t('qh.queue.jump')+': '+name.textContent);b.dataset.qhQueueKey=key;
+    b.addEventListener('click',()=>{if(!b.isConnected||render!==qhQueueRender||epoch!==qhLibraryEpoch||mode!==ServerPlayback.outputTarget||!qhValidTrackId(id))return;void jumpToQueueItem(idx,mode==='browser'?id:snapshot);});row.append(b);c.append(row);if(focused===key)b.focus();});
+}
+function qhRelabelQueue(){if(AuthSession.state!=='authenticated')return;if(ServerPlayback.outputTarget==='browser')BrowserPlayback.renderQueue();else if(qhQueueSnapshot){const label=$('#queue-authority-label');if(label)label.textContent=t('qh.queue.server')+' ('+qhQueueSnapshot.items.length+')';renderQueue(qhQueueSnapshot.items,qhQueueSnapshot.index);}}
+async function jumpToQueueItem(pos,expected,expectedIndex){
+  if(!canPerformProtectedAction()||qhQueueBusy||!Number.isSafeInteger(pos)||pos<0)return false;
+  const mode=ServerPlayback.outputTarget,epoch=qhLibraryEpoch,authority=qhQueueAuthority,current=()=>epoch===qhLibraryEpoch&&authority===qhQueueAuthority&&AuthSession.state==='authenticated'&&ServerPlayback.outputTarget===mode;
+  if(mode==='browser'){const item=BrowserPlayback.queue[pos];if(!qhValidTrackId(item?.id)||(expected!==undefined&&item.id!==expected))return false;BrowserPlayback.jumpToIndex(pos);return true;}
+  const observed=expected||qhQueueSnapshot;if(!observed?.items[pos])return false;
+  const operation={};qhQueueBusy=operation;
+  try{const fresh=qhQueueDecode(await MichiAPI.queue());if(!current())return false;if(!qhQueueSame(observed,fresh)||(expectedIndex!==undefined&&fresh.index!==expectedIndex)){await loadCanonicalQueue();if(current())showToast(t('qh.queue.changed'),true,'qh.queue.changed');return false;}
+    const versioned=fresh.version!==undefined;
+    const receipt=versioned?await MichiAPI.jumpQueue(pos,fresh.id,{queue_item_id:fresh.items[pos].id,expected_queue_version:fresh.version,server_boot_id:fresh.boot}):await MichiAPI.jumpQueue(pos);
+    if(!current())return false;
+    if(versioned&&(receipt?.status!=='ok'||receipt.queue_id!==fresh.id||receipt.queue_item_id!==fresh.items[pos].id||receipt.track_id!==fresh.items[pos].track_id||receipt.server_boot_id!==fresh.boot||!Number.isSafeInteger(receipt.queue_version)||receipt.queue_version<=fresh.version))throw Error('Unconfirmed queue jump');const confirmed=await loadCanonicalQueue();if(!current()||!confirmed)return false;if(versioned&&(qhQueueSnapshot?.id!==fresh.id||qhQueueSnapshot.boot!==fresh.boot||qhQueueSnapshot.version<receipt.queue_version||qhQueueSnapshot.items[qhQueueSnapshot.index]?.id!==fresh.items[pos].id)){showToast(t('qh.queue.changed'),true,'qh.queue.changed');return false;}await loadCanonicalPlaybackState();return current();
+  }catch(_){if(current())showToast(t('common.error'),true,'common.error');return false;}finally{if(qhQueueBusy===operation)qhQueueBusy=null;}
 }
 
-function renderQueue(items, currentIndex) {
-  const container = $('#queue-content');
-  if (!container) return;
-  if (!items || items.length === 0) {
-    container.innerHTML = '<p class="queue-empty" data-i18n="queue_empty">Queue empty</p>';
-    return;
-  }
-
-  container.innerHTML = items.map((item, idx) => {
-    const isCurrent = idx === currentIndex;
-    return '<div class="queue-item ' + (isCurrent ? 'active' : '') + '" style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border-subtle);font-size:.78rem">' +
-      '<div style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
-      (isCurrent ? '<strong style="color:var(--primary)">▶ ' : '') +
-      esc(item.title || item.track_id) +
-      (isCurrent ? '</strong>' : '') +
-      '</div>' +
-      '<button class="btn btn-sm btn-ghost" onclick="jumpToQueueItem(' + idx + ')" style="padding:2px 6px">Jump</button>' +
-      '</div>';
-  }).join('');
+let qhPlaybackStateRead=0;
+function qhPlaybackObservation(st){
+  if(!st||!['playing','paused','stopped'].includes(st.state)||typeof st.playing!=='boolean'||st.playing!==(st.state==='playing'))return false;
+  if(!Number.isSafeInteger(st.position_ms)||st.position_ms<0||!(st.duration_ms===null||Number.isSafeInteger(st.duration_ms)&&st.duration_ms>=0))return false;
+  if(st.track_id===null)return st.current_track===null&&st.playing===false;
+  return qhValidTrackId(st.track_id)&&st.current_track?.id===st.track_id;
 }
-
-async function jumpToQueueItem(pos) {
-  if (ServerPlayback.outputTarget === 'browser') {
-    BrowserPlayback.jumpToIndex(pos);
-    return;
+function qhPlaybackUnknown(){
+  Object.assign(ServerPlayback,{state:'unknown',playing:null,track_id:null,current_track:null,position_ms:0,duration_ms:0,volume:null,shuffle:null,repeat:null});
+  if(ServerPlayback.outputTarget==='server'){
+    State.currentTrack=null;if(typeof qhResetShellPlayer==='function')qhResetShellPlayer();
+    for(const id of ['#np-title','#minibar-title']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
   }
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  try {
-    await MichiAPI.jumpQueue(pos);
-    await loadCanonicalQueue();
-    await loadCanonicalPlaybackState();
-  } catch (e) {
-    showToast(e.message, true);
-  }
+  updatePlaybackControlsUI();updatePlayButtons();
 }
-
 async function loadCanonicalPlaybackState() {
-  if (AuthSession.state !== 'authenticated') return;
-  try {
-    const st = await MichiAPI.playbackState();
-    ServerPlayback.state = st.state;
-    ServerPlayback.playing = st.playing;
-    ServerPlayback.track_id = st.track_id;
-    ServerPlayback.current_track = st.current_track;
-    ServerPlayback.position_ms = st.position_ms || 0;
-    ServerPlayback.duration_ms = st.duration_ms || 0;
-    ServerPlayback.volume = st.volume || 80;
-    ServerPlayback.shuffle = !!st.shuffle;
-    ServerPlayback.repeat = st.repeat || 'off';
-
-    if (ServerPlayback.outputTarget === 'server' && st.current_track) {
-      State.currentTrack = st.current_track;
-      updateNowPlaying(st.current_track);
-      updateMiniPlayer(st.current_track);
+  if(AuthSession.state!=='authenticated')return;
+  const epoch=qhLibraryEpoch,read=++qhPlaybackStateRead,mode=ServerPlayback.outputTarget;
+  const authority=typeof qhQueueAuthority==='number'?qhQueueAuthority:null;
+  const current=()=>qhLinkCurrent(epoch)&&read===qhPlaybackStateRead&&ServerPlayback.outputTarget===mode&&(authority===null||authority===qhQueueAuthority);
+  if(mode==='server'||qhHandoffOutput)void qhRefreshOutputObservation();
+  try{
+    const st=await MichiAPI.playbackState();if(!current())return;
+    if(!qhPlaybackObservation(st)){qhPlaybackUnknown();return;}
+    Object.assign(ServerPlayback,{state:st.state,playing:st.playing,track_id:st.track_id,current_track:st.current_track,position_ms:st.position_ms,duration_ms:st.duration_ms,volume:Number.isFinite(st.volume)&&st.volume>=0&&st.volume<=100?st.volume:null,shuffle:typeof st.shuffle==='boolean'?st.shuffle:null,repeat:['off','one','all'].includes(st.repeat)?st.repeat:null});
+    if(mode==='server'){
+      if(st.current_track){State.currentTrack=st.current_track;updateNowPlaying(st.current_track);updateMiniPlayer(st.current_track);}
+      else{State.currentTrack=null;ServerPlayback.position_ms=0;ServerPlayback.duration_ms=0;if(typeof qhResetShellPlayer==='function')qhResetShellPlayer();}
     }
-    updatePlaybackControlsUI();
-    updatePlayButtons();
-    updatePlaybackProgress();
-  } catch (e) {}
+    updatePlaybackControlsUI();updatePlayButtons();updatePlaybackProgress();
+  }catch(_){if(current())qhPlaybackUnknown();}
 }
 
 function onTrackEnd() {
+  if(AuthSession.state!=='authenticated'||ServerPlayback.outputTarget!=='browser')return;
+  clearTimeout(_podcastProgressDebounce);_podcastProgressDebounce=null;
   if (State.currentPodcastEpisode && State.currentPodcastEpisode.id) {
     var epId = State.currentPodcastEpisode.id;
     var audio = getAudio();
@@ -2429,7 +3068,7 @@ function onTrackEnd() {
       console.warn('Failed to update podcast episode progress on track end:', err);
     });
     State.currentPodcastEpisode = null;
-    showToast(t('toast.track_ended'));
+    showToast(t('toast.track_ended'),false,'toast.track_ended');
     return;
   }
 
@@ -2438,14 +3077,14 @@ function onTrackEnd() {
     return;
   }
 
-  showToast(t('toast.track_ended'));
+  showToast(t('toast.track_ended'),false,'toast.track_ended');
 }
 
 var _podcastProgressDebounce = null;
 function updatePlaybackProgress() {
+  if(AuthSession.state!=='authenticated')return;
   if (ServerPlayback.outputTarget === 'server') {
-    if (!ServerPlayback.duration_ms) return;
-    const pct = (ServerPlayback.position_ms / ServerPlayback.duration_ms) * 100;
+    const pct = ServerPlayback.duration_ms>0?Math.max(0,Math.min(100,ServerPlayback.position_ms/ServerPlayback.duration_ms*100)):0;
     const fill1 = $('#np-progress-fill');
     const fill2 = $('#mini-progress-fill');
     if (fill1) fill1.style.width = pct + '%';
@@ -2453,16 +3092,18 @@ function updatePlaybackProgress() {
 
     const cur = $('#np-current');
     if (cur) cur.textContent = fmtDur(ServerPlayback.position_ms);
+    const duration=$('#np-duration');if(duration)duration.textContent=ServerPlayback.track_id===null?'--:--':fmtDur(ServerPlayback.duration_ms);
+    if(typeof qhTransportRefresh==='function')qhTransportRefresh();
     return;
   }
 
   const audio = getAudio();
-  if (!audio || !audio.duration) return;
+  if (!audio || !Number.isFinite(audio.duration)||audio.duration<=0){if(typeof qhTransportRefresh==='function')qhTransportRefresh();return;}
 
   const currentMs = Math.floor(audio.currentTime * 1000);
   BrowserPlayback.onTimeUpdate(currentMs);
 
-  const pct = (audio.currentTime / audio.duration) * 100;
+  const pct = Math.max(0,Math.min(100,(audio.currentTime / audio.duration) * 100));
   const fill1 = $('#np-progress-fill');
   const fill2 = $('#mini-progress-fill');
   if (fill1) fill1.style.width = pct + '%';
@@ -2470,12 +3111,14 @@ function updatePlaybackProgress() {
 
   const cur = $('#np-current');
   if (cur) cur.textContent = fmtDur(audio.currentTime * 1000);
+  if(typeof qhTransportRefresh==='function')qhTransportRefresh();
 
   if (State.currentPodcastEpisode && State.currentPodcastEpisode.id) {
     if (!_podcastProgressDebounce) {
+      const episode=State.currentPodcastEpisode,generation=AuthSession.generation;
       _podcastProgressDebounce = setTimeout(function() {
         _podcastProgressDebounce = null;
-        if (State.currentPodcastEpisode && State.currentPodcastEpisode.id) {
+        if (AuthSession.state==='authenticated'&&generation===AuthSession.generation&&ServerPlayback.outputTarget==='browser'&&State.currentPodcastEpisode===episode&&State.audio===audio) {
           MichiAPI.updateEpisode(
             State.currentPodcastEpisode.id,
             Math.floor(audio.currentTime * 1000),
@@ -2492,35 +3135,44 @@ function updatePlaybackProgress() {
 function updatePlayButtons() {
   const isPlaying = ServerPlayback.outputTarget === 'server'
     ? ServerPlayback.playing
-    : !getAudio().paused;
+    : State.audio?.paused===false;
 
   const playBtns = $$('[data-play-icon]');
   playBtns.forEach(btn => {
-    btn.innerHTML = isPlaying
-      ? '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>'
-      : '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
+    btn.innerHTML = isPlaying===null?fluentIcon('question'):isPlaying?fluentIcon('pause'):fluentIcon('play');
+    const key=isPlaying===null?'qh.service.unknown':isPlaying?'qh.player.pause':'common.play';
+    const label=t(key);btn.setAttribute('aria-label',label);btn.dataset.i18nLabel=key;btn.title=label;
+    btn.disabled=isPlaying===null||AuthSession.state!=='authenticated';
   });
 }
 
-function updateNowPlaying(t) {
-  if (!t) return;
+const qhSyntheticTracks=new WeakMap();
+function qhSetBroadcastTrack(kind,id){
+  State.currentPodcastEpisode=kind==='podcast'?{id}:null;
+  State.currentTrack=kind==='podcast'?{title:'Podcast Episode (This Browser)',artist:'Podcast',id,duration_ms:0}:{title:'Radio Stream (This Browser)',artist:'Broadcast',id,duration_ms:0};
+  qhSyntheticTracks.set(State.currentTrack,kind);
+}
+function qhTrackTitle(track){const kind=qhSyntheticTracks.get(track);return kind?t('qh.source.'+kind+'_title'):track.title||t('qh.ui.unknown_title');}
+function qhTrackArtist(track){const kind=qhSyntheticTracks.get(track);return kind?t('qh.source.'+kind+'_artist'):track.artist||t('qh.ui.unknown_artist');}
+function updateNowPlaying(track) {
+  if (!track) return;
   const cover = $('#np-cover');
   if (cover) {
-    cover.innerHTML = t.artwork_id
-      ? '<img class="michi-artwork" src="/api/v1/artwork/' + t.artwork_id + '" alt="">'
-      : '🎵';
+    cover.innerHTML = track.artwork_id
+      ? '<img class="michi-artwork" src="/api/v1/artwork/' + encodeURIComponent(track.artwork_id) + '" alt="">'
+      : fluentIcon('streaming');
   }
   const title = $('#np-title');
   const artist = $('#np-artist');
-  if (title) title.textContent = t.title || 'Unknown';
-  if (artist) artist.textContent = (t.artist || 'Unknown') + (t.album ? ' — ' + t.album : '');
+  if (title) title.textContent = qhTrackTitle(track);
+  if (artist) artist.textContent = qhTrackArtist(track) + (track.album ? ' — ' + track.album : '');
   const fmt = $('#np-format-badge');
   if (fmt) {
-    if (t.format) {
+    if (track.format) {
       fmt.style.display = 'inline-block';
       fmt.className = 'badge format';
-      fmt.setAttribute('data-format', (t.format || '').toLowerCase());
-      fmt.textContent = t.format;
+      fmt.setAttribute('data-format', (track.format || '').toLowerCase());
+      fmt.textContent = track.format;
     } else {
       fmt.style.display = 'none';
     }
@@ -2529,76 +3181,121 @@ function updateNowPlaying(t) {
   if (src) {
     src.style.display = 'inline-block';
     src.className = 'badge stable';
-    src.textContent = t.album ? 'Album' : 'Track';
+    src.textContent = track.album ? t('qh.legacy.album') : t('qh.music.song');
   }
   const dur = $('#np-duration');
-  if (dur) dur.textContent = fmtDur(t.duration_ms);
+  if (dur) dur.textContent = fmtDur(track.duration_ms);
 }
 
-function updateMiniPlayer(t) {
+function updateMiniPlayer(track) {
   const mp = $('#mini-player');
   if (!mp) return;
   mp.classList.remove('hidden');
   const cover = $('#minibar-cover');
   if (cover) {
-    cover.innerHTML = t.artwork_id
-      ? '<img class="michi-artwork" src="/api/v1/artwork/' + t.artwork_id + '" alt="">'
-      : '🎵';
+    cover.innerHTML = track.artwork_id
+      ? '<img class="michi-artwork" src="/api/v1/artwork/' + encodeURIComponent(track.artwork_id) + '" alt="">'
+      : fluentIcon('streaming');
   }
   const title = $('#minibar-title');
   const artist = $('#minibar-artist');
-  if (title) title.textContent = t.title || 'Unknown';
-  if (artist) artist.textContent = t.artist || '—';
+  if (title) title.textContent = qhTrackTitle(track);
+  if (artist) artist.textContent = qhTrackArtist(track);
+  qhRenderShell();
 }
 
+// K18 transport: relative navigation is a UI projection of the confirmed queue.
+// Browser seek/volume are local media controls, never a remote write or handoff.
+const qhTransportIntents=new WeakMap();
+const qhTransportEditing=new WeakSet();
+function qhTransportTarget(delta){
+  if(AuthSession.state!=='authenticated'||![-1,1].includes(delta)||qhQueueBusy||qhHandoffBusy||qhOutputBusy)return null;
+  if(ServerPlayback.outputTarget==='browser'){
+    const index=BrowserPlayback.currentIndex,items=BrowserPlayback.queue,track=BrowserPlayback.currentTrack;
+    if(!Number.isSafeInteger(index)||index<0||!track||items[index]?.id!==track.id||State.currentTrack?.id!==track.id)return null;
+    const pos=index+delta,item=items[pos];return qhValidTrackId(item?.id)?{pos,expected:item.id}:null;
+  }
+  const q=qhQueueSnapshot;
+  if(!q||q.version===undefined||ServerPlayback.playing===null||!Number.isSafeInteger(q.index)||q.items[q.index]?.track_id!==ServerPlayback.track_id)return null;
+  const pos=q.index+delta;return q.items[pos]?{pos,expected:q,index:q.index}:null;
+}
+function qhTransportAudio(){
+  const a=State.audio,track=State.currentTrack;
+  if(AuthSession.state!=='authenticated'||ServerPlayback.outputTarget!=='browser'||qhHandoffBusy||qhOutputBusy||!a||!track||!a.getAttribute?.('src'))return null;
+  return {audio:a,track,generation:AuthSession.generation,epoch:qhLibraryEpoch,src:a.getAttribute('src')};
+}
+function qhTransportSame(a,b){return !!a&&!!b&&a.audio===b.audio&&a.track===b.track&&a.generation===b.generation&&a.epoch===b.epoch&&a.src===b.src;}
+function qhTransportSeekable(a){
+  try{if(!a||!Number.isFinite(a.duration)||a.duration<=0||a.seekable?.length!==1)return null;
+    const min=a.seekable.start(0),max=Math.min(a.duration,a.seekable.end(0));return Number.isFinite(min)&&Number.isFinite(max)&&min>=0&&max>min?{min,max}:null;
+  }catch(_){return null;}
+}
+function qhTransportRefresh(){
+  // No API reads and no media creation; update only from observed state.
+  $$('[data-qh-step]').forEach(b=>{b.disabled=!qhTransportTarget(Number(b.dataset.qhStep));});
+  const context=qhTransportAudio(),a=context?.audio,seek=$('#qh-player-seek'),volume=$('#qh-player-volume'),panel=$('#qh-browser-volume'),display=$('#qh-player-progress'),range=qhTransportSeekable(a);
+  if(!seek||!volume||!panel||!display)return;
+  // Retain an invalid intent until the gesture ends. Deleting it here would let
+  // a later input event from the same drag acquire a different track/source.
+  for(const el of [seek,volume])if(qhTransportIntents.has(el)&&!qhTransportSame(qhTransportIntents.get(el),context)){qhTransportIntents.set(el,null);qhTransportEditing.delete(el);}
+  seek.hidden=seek.disabled=!range;display.hidden=!!range;
+  if(range){seek.min=String(range.min);seek.max=String(range.max);if(!qhTransportEditing.has(seek))seek.value=String(Math.max(range.min,Math.min(range.max,a.currentTime)));seek.setAttribute('aria-valuetext',fmtDur(Number(seek.value)*1000));}
+  else{seek.value='0';seek.removeAttribute('aria-valuetext');}
+  const valid=!!a&&Number.isFinite(a.volume)&&a.volume>=0&&a.volume<=1;panel.hidden=volume.disabled=!valid;
+  if(valid&&!qhTransportEditing.has(volume))volume.value=String(Math.round(a.volume*100));
+  const label=$('#qh-player-volume-value');if(label)label.textContent=valid?volume.value+'%':'—';
+}
+async function qhTransportStep(delta){
+  const target=qhTransportTarget(delta);if(!target||!canPerformProtectedAction())return;
+  try{const result=jumpToQueueItem(target.pos,target.expected,target.index);qhTransportRefresh();await result;}
+  finally{qhTransportRefresh();}
+}
+function qhCommitTransportValue(el){
+  if(!el||!['qh-player-seek','qh-player-volume'].includes(el.id)||el!==document.getElementById(el.id))return;
+  const intent=qhTransportIntents.get(el),context=qhTransportAudio(),value=Number(el.value);qhTransportIntents.delete(el);qhTransportEditing.delete(el);if(!el.disabled&&context&&canPerformProtectedAction()&&qhTransportSame(intent,context)&&Number.isFinite(value)){
+      try{if(el.id.endsWith('seek')){const range=qhTransportSeekable(context.audio);if(range&&value>=range.min&&value<=range.max){BrowserPlayback.lastPositionMs=Math.floor(value*1000);context.audio.currentTime=value;}}else if(value>=0&&value<=100)context.audio.volume=value/100;}catch(_){showToast(t('common.error'),true,'common.error');}
+    }qhTransportRefresh();
+}
+function qhTransportInit(){
+  for(const b of $$('[data-qh-step]')){if(b.dataset.qhTransportBound)continue;b.dataset.qhTransportBound='true';b.addEventListener('click',()=>qhTransportStep(Number(b.dataset.qhStep)));}
+  for(const id of ['#qh-player-seek','#qh-player-volume']){const el=$(id);if(!el||el.dataset.qhTransportBound)continue;el.dataset.qhTransportBound='true';
+    const begin=()=>{qhTransportEditing.delete(el);qhTransportIntents.set(el,el.disabled?null:qhTransportAudio());};
+    el.addEventListener('pointerdown',begin);
+    // A press/release without an input must not suspend normal progress updates.
+    el.addEventListener('pointerup',()=>{if(!qhTransportEditing.has(el)&&qhTransportSame(qhTransportIntents.get(el),qhTransportAudio()))qhTransportIntents.delete(el);});
+    el.addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(event.key))begin();});
+    el.addEventListener('input',()=>{const context=qhTransportAudio();if(el.disabled||!context)return;if(!qhTransportIntents.has(el))qhTransportIntents.set(el,context);if(!qhTransportSame(qhTransportIntents.get(el),context)){qhTransportIntents.set(el,null);qhTransportEditing.delete(el);qhTransportRefresh();return;}qhTransportEditing.add(el);if(id.endsWith('seek'))el.setAttribute('aria-valuetext',fmtDur(Number(el.value)*1000));else $('#qh-player-volume-value').textContent=el.value+'%';});
+    el.addEventListener('change',()=>qhCommitTransportValue(el));
+    for(const event of ['blur','pointercancel'])el.addEventListener(event,()=>{if(qhTransportIntents.has(el))qhTransportIntents.set(el,null);qhTransportEditing.delete(el);qhTransportRefresh();});
+  }
+  qhTransportRefresh();
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhClearPlaybackProjection(){State.currentTrack=null;State.queue=[];}
+function qhResetPlaybackSession(){
+  qhStopBrowserAudio(true);
+  Object.assign(ServerPlayback,{state:'unknown',playing:false,track_id:null,current_track:null,position_ms:0,duration_ms:0,shuffle:false,repeat:'off',outputTarget:'browser',remoteTargetName:null});
+  ++qhPlaybackStateRead;
+}
+
+function qhResetOutputSession(){closeOutputSelectorModal();qhOutputBusy=false;qhResetOutputObservation();}
+
 // ── Michi Link & Ecosystem ──────────────────────────────────────
-async function testMichiLink() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  const btn = $('#page-michilink button[onclick="testMichiLink()"]');
-  if (btn) { btn.disabled = true; btn.textContent = 'Testing...'; }
-  try {
-    const [infoRes, capsRes, selfTestRes] = await Promise.allSettled([
-      MichiAPI.serverInfo(),
-      MichiAPI.capabilities(),
-      MichiAPI.linkSelfTest(),
-    ]);
-
-    const resultsEl = $('#michilink-self-test-results');
-    const infoOk = infoRes.status === 'fulfilled' && infoRes.value && !infoRes.value.error;
-    const capsOk = capsRes.status === 'fulfilled' && capsRes.value && !capsRes.value.error;
-    const selfTestVal = selfTestRes.status === 'fulfilled' ? selfTestRes.value : null;
-    const selfTestOk = selfTestVal && selfTestVal.status !== 'failed';
-
-    if (resultsEl && selfTestVal && Array.isArray(selfTestVal.checks)) {
-      resultsEl.innerHTML = '<div style="font-size:0.8rem;padding:6px 0;display:flex;flex-direction:column;gap:4px">' +
-        selfTestVal.checks.map(function(c) {
-          const pass = c.status === 'passed';
-          const icon = pass ? '✓' : '⚠';
-          const color = pass ? 'var(--online)' : 'var(--amber)';
-          return '<div style="display:flex;justify-content:space-between;padding:2px 0">' +
-            '<span>' + icon + ' ' + esc(c.name) + '</span>' +
-            '<span style="color:' + color + '">' + esc(c.status) + (c.info ? ' (' + esc(c.info) + ')' : '') + '</span>' +
-            '</div>';
-        }).join('') +
-        '</div>';
-    }
-
-    if (infoOk && capsOk && selfTestOk) {
-      showToast('Michi Link verified: CONNECTED / HEALTHY');
-      await Promise.allSettled([loadStatus(), loadServerInfo(), loadEcosystemDevices()]);
-    } else {
-      showToast('Michi Link status degraded', true);
-    }
-  } catch (err) {
-    showToast('Michi Link test failed: ' + (err.message || 'Error'), true);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Run Michi Link Self-Test'; }
-  }
+let qhLinkTestRead=0,qhAircatRead=0,qhLinkDevicesRead=0;
+const qhLinkRevocations=new Set();
+function qhLinkCurrent(epoch){return epoch===qhLibraryEpoch&&AuthSession.state==='authenticated';}
+function qhLinkMessage(el,key){qhLocaleText(el,key);}
+function qhLinkRows(el,rows){
+  if(!el)return;el.replaceChildren();
+  for(const [label,value] of rows){const row=document.createElement('div');row.className='panel-row qh-link-row';const a=document.createElement('span'),b=document.createElement('span');a.className='panel-label';qhLocaleValue(a,label);qhLocaleValue(b,value);row.append(a,b);el.append(row);}
 }
 
 // ── Michi Home Administrative Enrollment QR & Pending Approvals (R1.7.3 S3 / S5 / S6) ──
+function qhHomeAdmin(){return AuthSession.state==='authenticated'&&AuthSession.user?.is_admin===true&&window.location.protocol==='https:';}
+const qhHomeMutations=new Map();
+function qhHomeMutationStart(kind,id){if(!qhHomeAdmin()||typeof id!=='string'||!id.trim()||id.trim()!==id||id.length>512||id==='.'||id==='..'||/[\u0000-\u001f\u007f]/.test(id))return null;const key=kind+':'+id,epoch=AuthSession.generation,prior=qhHomeMutations.get(key);if(prior?.epoch===epoch)return null;const op={epoch};qhHomeMutations.set(key,op);return {current:()=>qhHomeAdmin()&&AuthSession.generation===epoch&&qhHomeMutations.get(key)===op,release:()=>{if(qhHomeMutations.get(key)===op)qhHomeMutations.delete(key);}};}
+var _homeQrGeneration=0,_homeQrBusy=null;
 var _homeQrPayload = null;
 var _homeQrBlobUrl = null;
 var _homeQrTimer = null;
@@ -2629,6 +3326,7 @@ function bindMichiHomeQrControls() {
   }
 }
 
+function qhCompatDetail(err){return err?.qhLocaleError==='qh.compat.home_qr_invalid'||err?.qhLocaleError==='qh.room.unconfirmed'?t(err.qhLocaleError):String(err?.message||err); }
 function setHomePairingDiagnostic(kind, text, httpsLinkUrl) {
   var el = $('#home-pairing-diagnostic');
   if (!el) return;
@@ -2639,16 +3337,14 @@ function setHomePairingDiagnostic(kind, text, httpsLinkUrl) {
   }
   el.className = 'pairing-banner pairing-banner--' + (kind || 'warn');
   var span = document.createElement('span');
-  span.textContent = text;
+  qhLocaleValue(span,text);
   el.appendChild(span);
   if (httpsLinkUrl && /^https:\/\//i.test(httpsLinkUrl)) {
     el.appendChild(document.createTextNode(' '));
     var link = document.createElement('a');
     link.href = httpsLinkUrl;
-    link.textContent = 'Abrir WebUI HTTPS (' + httpsLinkUrl + ')';
-    link.style.color = 'inherit';
-    link.style.textDecoration = 'underline';
-    link.style.fontWeight = '600';
+    qhLocaleText(link,'qh.compat.open_https',{url:httpsLinkUrl});
+    link.className='qh-pairing-help-link';
     el.appendChild(link);
   }
 }
@@ -2657,12 +3353,12 @@ function setHomeEnrollmentFeedback(kind, text) {
   var el = $('#home-enrollment-feedback');
   if (!el) return;
   if (!text) {
-    el.textContent = '';
+    qhLocaleValue(el,'');
     el.className = 'pairing-banner hidden';
     return;
   }
   el.className = 'pairing-banner pairing-banner--' + (kind || 'ok');
-  el.textContent = text;
+  qhLocaleValue(el,text);
 }
 
 function revokeHomeQrBlobUrl() {
@@ -2677,7 +3373,10 @@ function revokeHomeQrBlobUrl() {
 }
 
 function closeHomeEnrollmentQr() {
-  _homeQrPayload = null;
+  ++_homeQrGeneration;_homeQrBusy=null;clearTimeout(_homeQrCopyTimer);_homeQrCopyTimer=null;
+  _homeQrPayload = null;setHomePairingDiagnostic(null,'');
+  for(const id of ['#home-qr-home-id','#home-qr-source-id','#home-qr-pinned-url','#home-qr-spki','#home-qr-copy-status']){const el=$(id);if(el)qhLocaleValue(el,'');}
+  const gen=$('#btn-home-qr-generate'),regen=$('#btn-home-qr-regenerate');if(gen)gen.disabled=!qhHomeAdmin();if(regen)regen.disabled=!qhHomeAdmin();
   if (_homeQrTimer) {
     clearInterval(_homeQrTimer);
     _homeQrTimer = null;
@@ -2690,13 +3389,13 @@ function closeHomeEnrollmentQr() {
   var copyBtn = $('#btn-home-qr-copy');
   var genBtn = $('#btn-home-qr-generate');
   var countdown = $('#home-qr-countdown');
-  if (img) img.removeAttribute('src');
+  if (img) { img.removeAttribute('src');qhLocaleTextAttribute(img,'alt','qh.compat.home_qr_alt'); }
   if (container) container.classList.add('hidden');
   if (regenBtn) regenBtn.classList.add('hidden');
   if (closeBtn) closeBtn.classList.add('hidden');
   if (copyBtn) copyBtn.classList.add('hidden');
   if (genBtn) genBtn.classList.remove('hidden');
-  if (countdown) countdown.textContent = '--';
+  if (countdown) qhLocaleValue(countdown,'--');
 }
 window.closeHomeEnrollmentQr = closeHomeEnrollmentQr;
 
@@ -2709,26 +3408,24 @@ function updateHomeQrCountdown() {
       clearInterval(_homeQrTimer);
       _homeQrTimer = null;
     }
-    _homeQrPayload = null;
-    revokeHomeQrBlobUrl();
+    closeHomeEnrollmentQr();
     var img = $('#home-qr-img');
-    if (img) img.removeAttribute('src');
-    countdown.textContent = 'QR expirado — regenera un nuevo QR Home';
-    setHomePairingDiagnostic('warn', 'El QR administrativo Home expiró (vigencia máxima 10 minutos). Pulsa «Regenerar QR Home» para emitir un nuevo nonce.');
+    if (img) { img.removeAttribute('src');qhLocaleTextAttribute(img,'alt','qh.compat.home_qr_alt'); }
+    qhLocaleText(countdown,'qh.link.qr.expired');
+    setHomePairingDiagnostic('warn',qhLocaleKey('qh.link.qr.expired'));
     return;
   }
-  var m = Math.floor(remainingSec / 60);
-  var s = remainingSec % 60;
-  countdown.textContent = 'Expira en ' + m + 'm ' + (s < 10 ? '0' : '') + s + 's';
+  qhLocaleText(countdown,'qh.link.qr.remaining',{seconds:remainingSec});
 }
 
 async function copyHomeEnrollmentQrJson() {
   var statusEl = $('#home-qr-copy-status');
-  if (!_homeQrPayload) {
-    if (statusEl) statusEl.textContent = 'No hay QR activo para copiar.';
+  if (!qhHomeAdmin()||!_homeQrPayload||_homeQrPayload.expiresAtMillis<=Date.now()) {
+    if (statusEl) qhLocaleText(statusEl,'qh.compat.home_copy_unavailable');
     return;
   }
-  var text = JSON.stringify(_homeQrPayload);
+  const generation=_homeQrGeneration,epoch=AuthSession.generation,payload=_homeQrPayload;const current=()=>qhHomeAdmin()&&generation===_homeQrGeneration&&epoch===AuthSession.generation&&payload===_homeQrPayload&&payload.expiresAtMillis>Date.now();
+  var text = JSON.stringify(payload);
   var copied = false;
   try {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -2738,6 +3435,7 @@ async function copyHomeEnrollmentQrJson() {
   } catch (clipErr) {
     console.warn('Async clipboard failed, trying fallback:', clipErr);
   }
+  if(!current())return;
   if (!copied) {
     var prevFocus = document.activeElement;
     var ta = document.createElement('textarea');
@@ -2758,27 +3456,30 @@ async function copyHomeEnrollmentQrJson() {
       }
     }
   }
-  if (statusEl) {
+  if (current()&&statusEl) {
     clearTimeout(_homeQrCopyTimer);
-    var msg = copied ? 'JSON Home copiado' : 'No se pudo copiar';
-    if (msg === _homeQrLastCopyMsg) msg += '\u00A0';
-    _homeQrLastCopyMsg = msg;
-    statusEl.textContent = '';
+    const key=copied?'toast.copied':'qh.compat.home_copy_failed';
+    const suffix=key===_homeQrLastCopyMsg?'\u00A0':'';
+    _homeQrLastCopyMsg=key;
+    qhLocaleValue(statusEl,'');
     requestAnimationFrame(function () {
-      statusEl.textContent = msg;
+      if(current())qhLocaleBind(statusEl,'textContent',()=>t(key)+suffix);
     });
     _homeQrCopyTimer = setTimeout(function () {
-      statusEl.textContent = '';
+      if(current())qhLocaleValue(statusEl,'');
     }, 2500);
   }
 }
 
 async function generateHomeEnrollmentQr() {
   bindMichiHomeQrControls();
-  if (!canPerformProtectedAction()) {
-    setHomePairingDiagnostic('warn', 'Inicia sesión como administrador para generar el QR administrativo Michi Home.');
+  if (!qhHomeAdmin() || !canPerformProtectedAction()) {
+    setHomePairingDiagnostic('warn', qhLocaleKey('qh.compat.admin_help'));
     return;
   }
+  if(_homeQrBusy)return;
+  closeHomeEnrollmentQr();const generation=_homeQrGeneration,epoch=AuthSession.generation,operation={};_homeQrBusy=operation;
+  const current=()=>qhHomeAdmin()&&epoch===AuthSession.generation&&generation===_homeQrGeneration&&_homeQrBusy===operation;
   var genBtn = $('#btn-home-qr-generate');
   var regenBtn = $('#btn-home-qr-regenerate');
   if (genBtn) genBtn.disabled = true;
@@ -2786,20 +3487,20 @@ async function generateHomeEnrollmentQr() {
   setHomeEnrollmentFeedback(null, '');
 
   try {
-    var st = await MichiAPI.aircatStatus();
-    if (!st || !st.tls_listener_ready) {
+    var st = await MichiAPI.aircatStatus();if(!current())return;
+    if (st?.tls_configured!==true||st.tls_listener_ready!==true) {
       closeHomeEnrollmentQr();
-      setHomePairingDiagnostic('error', 'HTTPS/TLS no está configurado en este servidor. Configura /config/tls/fullchain.pem y /config/tls/server.key (o proxy HTTPS autorizado) antes de generar un QR Michi Home.');
-      showToast('HTTPS/TLS requerido para QR Michi Home', true);
+      setHomePairingDiagnostic('error', qhLocaleKey('qh.compat.home_tls_setup'));
+      showToast(null,true,'qh.compat.home_tls_setup');
       return;
     }
 
-    var payload = await MichiAPI.aircatEnrollmentQr();
-    if (!payload || payload.type !== 'michi.aircat.home.enrollment.v1') {
-      throw new Error('Payload de QR Home incompatible con michi.aircat.home.enrollment.v1');
+    var payload = await MichiAPI.aircatEnrollmentQr();if(!current())return;
+    if (!payload || payload.type !== 'michi.aircat.home.enrollment.v1'||!Number.isSafeInteger(payload.expiresAtMillis)||payload.expiresAtMillis<=Date.now()) {
+      throw Object.assign(new Error('Invalid Home QR payload'),{qhLocaleError:'qh.compat.home_qr_invalid'});
     }
 
-    var svgText = await MichiAPI.aircatEnrollmentQrSvg(payload);
+    var svgText = await MichiAPI.aircatEnrollmentQrSvg(payload);if(!current())return;if(payload.expiresAtMillis<=Date.now())throw Object.assign(new Error('Expired Home QR payload'),{qhLocaleError:'qh.compat.home_qr_invalid'});
     revokeHomeQrBlobUrl();
     var svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
     _homeQrBlobUrl = URL.createObjectURL(svgBlob);
@@ -2812,7 +3513,7 @@ async function generateHomeEnrollmentQr() {
 
     if (img) {
       img.src = _homeQrBlobUrl;
-      img.alt = 'Código QR administrativo Michi Home para ' + String(payload.pinnedBaseUrl || '');
+      qhLocaleTextAttribute(img,'alt','qh.compat.home_qr_alt');
     }
     var typeEl = $('#home-qr-type');
     var homeIdEl = $('#home-qr-home-id');
@@ -2833,35 +3534,38 @@ async function generateHomeEnrollmentQr() {
 
     if (_homeQrTimer) clearInterval(_homeQrTimer);
     updateHomeQrCountdown();
-    _homeQrTimer = setInterval(updateHomeQrCountdown, 1000);
+    // The first tick can expire/close a payload whose remaining time is <1s.
+    // Do not reacquire a timer or overwrite its expiry notice in that case.
+    if(!current()||_homeQrPayload!==payload)return;
+    _homeQrTimer = setInterval(()=>{if(_homeQrGeneration===generation&&_homeQrPayload===payload&&qhHomeAdmin())updateHomeQrCountdown();}, 1000);
 
+    const qrUrl=String(payload.pinnedBaseUrl||'');
     var profile = st.certificate_profile || 'unknown';
     if (profile === 'self_signed_verified' || profile === 'self_issued_unverified' || profile === 'incomplete_chain') {
-      setHomePairingDiagnostic('warn', 'QR Home generado. Aviso TLS Android: el certificado actual es autofirmado o incompleto; Android requiere una CA instalada o build debug con CA de laboratorio para confiar en el endpoint HTTPS.');
+      setHomePairingDiagnostic('warn', qhLocaleKey('qh.compat.home_android_warn'));
     } else if (st.android_trust_verification_status !== 'verified_with_explicit_trust_roots') {
-      setHomePairingDiagnostic('ok', 'QR administrativo Home activo sobre HTTPS (' + String(payload.pinnedBaseUrl || '') + '). Si usas una CA privada LAN, asegúrate de que Android confíe en esa CA.');
+      setHomePairingDiagnostic('warn', ()=>t('qh.compat.home_qr_active',{url:qrUrl})+' '+t(st.android_trust_verification_status==='verification_failed'?'qh.compat.aircat.trust_failed':'qh.trust.unknown'));
     } else {
-      setHomePairingDiagnostic('ok', 'QR administrativo Home activo sobre HTTPS (' + String(payload.pinnedBaseUrl || '') + ').');
+      setHomePairingDiagnostic('ok', ()=>t('qh.compat.home_qr_active',{url:qrUrl})+' '+t('qh.compat.aircat.trust_explicit'));
     }
-    showToast('QR Michi Home generado');
+    showToast(null,false,'qh.compat.home_qr_generated');
   } catch (err) {
-    closeHomeEnrollmentQr();
+    if(!current())return;closeHomeEnrollmentQr();
     var pinnedHint = (State.serverInfo && State.serverInfo.tls_ready && State.serverInfo.tls_port)
       ? ('https://' + window.location.hostname + ':' + State.serverInfo.tls_port + '/')
       : null;
     if (err.code === 'TLS_REQUIRED' || (err.status === 403 && window.location.protocol !== 'https:')) {
-      setHomePairingDiagnostic('error', 'No se permite generar el QR Home por HTTP sin cifrar. Abre la WebUI mediante HTTPS autenticado.', pinnedHint);
+      setHomePairingDiagnostic('error', qhLocaleKey('qh.compat.admin_help'), pinnedHint);
     } else if (err.code === 'TLS_NOT_CONFIGURED' || err.status === 503) {
-      setHomePairingDiagnostic('error', 'HTTPS/TLS no está configurado en el servidor. Configura certificados TLS antes de generar el QR Home.');
+      setHomePairingDiagnostic('error', qhLocaleKey('qh.compat.home_tls_setup'));
     } else if (err.status === 401 || err.status === 403) {
-      setHomePairingDiagnostic('error', 'Se requiere sesión de administrador autenticada para generar el QR Home.');
+      setHomePairingDiagnostic('error', qhLocaleKey('qh.compat.admin_help'));
     } else {
-      setHomePairingDiagnostic('error', 'Error al generar QR Home: ' + String(err.message || err));
+      setHomePairingDiagnostic('error', ()=>t('qh.compat.home_qr_failed',{detail:qhCompatDetail(err)}));
     }
-    showToast('No se pudo generar el QR Home: ' + (err.message || 'Error'), true);
+    if(err?.qhLocaleError==='qh.compat.home_qr_invalid')showToast(null,true,'qh.compat.home_qr_invalid');else showToast(null,true,'qh.compat.home_qr_failed',{detail:String(err.message||err)});
   } finally {
-    if (genBtn) genBtn.disabled = false;
-    if (regenBtn) regenBtn.disabled = false;
+    if(current()){_homeQrBusy=null;if (genBtn) genBtn.disabled = false;if (regenBtn) regenBtn.disabled = false;}
   }
 }
 window.generateHomeEnrollmentQr = generateHomeEnrollmentQr;
@@ -2872,84 +3576,80 @@ async function refreshHomeEnrollmentRequests() {
   var reqSeq = ++_homeEnrollmentsReqSeq;
   var authEpoch = _authEpoch;
   var listEl = $('#home-pending-enrollments-list');
-  if (!canPerformProtectedAction()) {
-    if (listEl) listEl.textContent = 'Inicia sesión como administrador para consultar solicitudes Home pendientes.';
+  if (!qhHomeAdmin() || !canPerformProtectedAction()) {
+    if (listEl) qhLocaleText(listEl,'qh.compat.admin_help');
     return;
   }
   if (listEl && !listEl.querySelector('.chain-item')) {
-    listEl.textContent = 'Consultando solicitudes Home pendientes...';
+    qhLocaleText(listEl,'common.loading');
   }
 
   try {
     var st = await MichiAPI.aircatStatus();
-    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
-    if (!st || !st.tls_listener_ready) {
-      setHomePairingDiagnostic('warn', 'HTTPS/TLS no está configurado. El descubrimiento LAN funciona, pero Michi Home (QR y solicitudes) requiere configurar certificados TLS.');
-      if (listEl) listEl.textContent = 'HTTPS/TLS no configurado. Las solicitudes Home solo operan sobre HTTPS.';
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
+    if (st?.tls_configured!==true||st.tls_listener_ready!==true) {
+      setHomePairingDiagnostic('warn', qhLocaleKey('qh.compat.home_tls_setup'));
+      if (listEl) qhLocaleText(listEl,'qh.compat.home_tls_setup');
       return;
     }
 
     var pendRes = await MichiAPI.homePendingEnrollments();
-    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
-    var requests = (pendRes && Array.isArray(pendRes.requests)) ? pendRes.requests : [];
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
+    var requests = qhDeviceRows(pendRes,'requests');
     if (!_homeQrPayload) {
       var profile = st.certificate_profile || 'unknown';
-      if (profile === 'self_signed_verified' || profile === 'incomplete_chain') {
-        setHomePairingDiagnostic('warn', 'HTTPS activo (' + String(st.pinned_base_url || '') + '), pero el certificado puede no ser confiable por defecto en Android sin instalar la CA.');
+      if (profile === 'self_signed_verified' || profile === 'self_issued_unverified' || profile === 'incomplete_chain') {
+        setHomePairingDiagnostic('warn', ()=>t('qh.compat.tls_ready')+' '+String(st.pinned_base_url||'')+' '+t('qh.compat.home_android_warn'));
       } else {
-        setHomePairingDiagnostic('ok', 'HTTPS activo (' + String(st.pinned_base_url || '') + '). Pulsa «Generar QR Home» para mostrar el código administrativo.');
+        setHomePairingDiagnostic('ok', ()=>t('qh.compat.tls_ready')+' '+String(st.pinned_base_url||'')+' '+t('qh.compat.home_help'));
       }
     }
 
     if (!listEl) return;
-    listEl.textContent = '';
+    qhLocaleValue(listEl,'');
     if (requests.length === 0) {
       var emptyP = document.createElement('p');
-      emptyP.style.cssText = 'color:var(--text-dim);font-size:.78rem';
-      emptyP.textContent = 'No hay solicitudes Home pendientes. Escanea el QR Home desde Michi Music Mobile para recibir una solicitud aquí.';
+      emptyP.className='qh-compat-empty';
+      qhLocaleText(emptyP,'qh.compat.home_pending_empty');
       listEl.appendChild(emptyP);
       return;
     }
 
     requests.forEach(function (req) {
       var card = document.createElement('div');
-      card.className = 'chain-item';
-      card.style.cssText = 'cursor:default;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px';
+      card.className = 'chain-item qh-enrollment-card';
 
       var info = document.createElement('div');
       info.className = 'info';
 
       var titleRow = document.createElement('div');
       titleRow.className = 'name';
-      titleRow.textContent = (req.device_name || 'Dispositivo') + ' ';
+      const nameEl=document.createElement('span');if(req.device_name)nameEl.textContent=String(req.device_name);else qhLocaleText(nameEl,'qh.compat.device_generic');titleRow.appendChild(nameEl);titleRow.appendChild(document.createTextNode(' '));
       var typeBadge = document.createElement('span');
       typeBadge.className = 'badge beta';
-      typeBadge.textContent = req.device_type || 'unknown';
+      if(req.device_type)typeBadge.textContent=String(req.device_type);else qhLocaleText(typeBadge,'qh.service.unknown');
       var pendingBadge = document.createElement('span');
-      pendingBadge.className = 'badge';
-      pendingBadge.style.marginLeft = '6px';
-      pendingBadge.textContent = 'PENDIENTE';
+      pendingBadge.className = 'badge qh-enrollment-pending';
+      qhLocaleText(pendingBadge,'qh.job.pending');
       titleRow.appendChild(typeBadge);
       titleRow.appendChild(pendingBadge);
 
       var meta = document.createElement('div');
       meta.className = 'meta';
-      var rolesText = Array.isArray(req.requested_roles) && req.requested_roles.length
-        ? req.requested_roles.join(', ')
-        : 'sin roles declarados';
-      var expiresText = req.expires_at ? (' · Expira: ' + req.expires_at) : '';
-      meta.textContent = 'Michi ID: ' + (req.client_michi_id || '--') + ' · Roles solicitados: ' + rolesText + expiresText;
+      const roles=Array.isArray(req.requested_roles)&&req.requested_roles.length?req.requested_roles.join(', '):null;
+      const expires=req.expires_at?String(req.expires_at):null;
+      qhLocaleBind(meta,'textContent',()=> 'Michi ID: '+(req.client_michi_id||'--')+' · '+t('qh.compat.roles_requested',{roles:roles||t('qh.compat.roles_none')})+(expires?' · '+t('qh.compat.expires_at',{time:expires}):''));
 
       info.appendChild(titleRow);
       info.appendChild(meta);
 
       var actions = document.createElement('div');
-      actions.style.cssText = 'display:flex;gap:6px';
+      actions.className='qh-enrollment-actions';
 
       var approveBtn = document.createElement('button');
       approveBtn.type = 'button';
       approveBtn.className = 'btn btn-sm btn-primary';
-      approveBtn.textContent = 'Aprobar';
+      qhLocaleText(approveBtn,'qh.compat.home_approve');
       approveBtn.setAttribute('data-home-enroll-approve', String(req.request_id || ''));
       approveBtn.addEventListener('click', function () {
         approveHomeEnrollmentRequest(String(req.request_id || ''), req.device_name || req.client_michi_id || '');
@@ -2958,7 +3658,7 @@ async function refreshHomeEnrollmentRequests() {
       var rejectBtn = document.createElement('button');
       rejectBtn.type = 'button';
       rejectBtn.className = 'btn btn-sm btn-ghost';
-      rejectBtn.textContent = 'Rechazar';
+      qhLocaleText(rejectBtn,'qh.compat.home_reject');
       rejectBtn.setAttribute('data-home-enroll-reject', String(req.request_id || ''));
       rejectBtn.addEventListener('click', function () {
         rejectHomeEnrollmentRequest(String(req.request_id || ''), req.device_name || req.client_michi_id || '');
@@ -2971,51 +3671,51 @@ async function refreshHomeEnrollmentRequests() {
       listEl.appendChild(card);
     });
   } catch (err) {
-    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
     var pinnedHint = (State.serverInfo && State.serverInfo.tls_ready && State.serverInfo.tls_port)
       ? ('https://' + window.location.hostname + ':' + State.serverInfo.tls_port + '/')
       : null;
     if (err.code === 'TLS_REQUIRED' || (err.status === 403 && window.location.protocol !== 'https:')) {
-      setHomePairingDiagnostic('warn', 'Las solicitudes Home y el QR administrativo solo están disponibles desde la WebUI HTTPS.', pinnedHint);
-      if (listEl) listEl.textContent = 'Abre la WebUI por HTTPS para ver y aprobar solicitudes Home pendientes.';
+      setHomePairingDiagnostic('warn', qhLocaleKey('qh.compat.admin_help'), pinnedHint);
+      if (listEl) qhLocaleText(listEl,'qh.compat.admin_help');
     } else {
-      if (listEl) listEl.textContent = 'Error al consultar solicitudes Home: ' + String(err.message || err);
+      if (listEl) qhLocaleText(listEl,'qh.compat.home_read_failed',{detail:String(err.message||err)});
     }
   }
 }
 window.refreshHomeEnrollmentRequests = refreshHomeEnrollmentRequests;
 
 async function approveHomeEnrollmentRequest(requestId, deviceLabel) {
-  if (!canPerformProtectedAction() || !requestId) {
-    return;
-  }
+  const op=qhHomeMutationStart('enrollment',requestId);if(!op)return;const current=op.current;++_homeEnrollmentsReqSeq;
   try {
-    await MichiAPI.approveHomeEnrollment(requestId);
-    setHomeEnrollmentFeedback('ok', 'Solicitud aprobada explícitamente' + (deviceLabel ? (' para ' + deviceLabel) : '') + '. El dispositivo ya es Miembro Home autorizado y puede completar la autenticación mutua.');
-    showToast('Home enrollment approved');
+    const receipt=await MichiAPI.approveHomeEnrollment(requestId);if(!current())return;if(receipt?.status!=='approved'||receipt.request_id!==requestId)throw Object.assign(Error('Unconfirmed operation'),{qhLocaleError:'qh.room.unconfirmed'});
+    setHomeEnrollmentFeedback('ok', qhLocaleKey('qh.compat.home_approved',{device:deviceLabel||requestId}));
+    showToast(null,false,'qh.compat.home_approved',{device:deviceLabel||requestId});
     await refreshHomeEnrollmentRequests();
-    if (typeof refreshHomeRoster === 'function') {
+    if (current()&&typeof refreshHomeRoster === 'function') {
       await refreshHomeRoster();
     }
   } catch (err) {
-    setHomeEnrollmentFeedback('error', 'No se pudo aprobar la solicitud: ' + String(err.message || 'Error'));
-    showToast('Failed to approve enrollment: ' + (err.message || 'Error'), true);
-  }
+    if(!current())return;
+    setHomeEnrollmentFeedback('error', ()=>t('qh.compat.home_action_failed',{detail:qhCompatDetail(err)}));
+    if(err?.qhLocaleError==='qh.room.unconfirmed')showToast(null,true,'qh.room.unconfirmed');else showToast(null,true,'qh.compat.home_action_failed',{detail:String(err.message||err)});
+    if(current())await refreshHomeEnrollmentRequests();
+  }finally{op.release();}
 }
 
 async function rejectHomeEnrollmentRequest(requestId, deviceLabel) {
-  if (!canPerformProtectedAction() || !requestId) {
-    return;
-  }
+  const op=qhHomeMutationStart('enrollment',requestId);if(!op)return;const current=op.current;++_homeEnrollmentsReqSeq;
   try {
-    await MichiAPI.rejectHomeEnrollment(requestId);
-    setHomeEnrollmentFeedback('warn', 'Solicitud rechazada' + (deviceLabel ? (' para ' + deviceLabel) : '') + '. No se emitió ninguna membresía.');
-    showToast('Home enrollment rejected');
+    const receipt=await MichiAPI.rejectHomeEnrollment(requestId);if(!current())return;if(receipt?.status!=='rejected'||receipt.request_id!==requestId)throw Object.assign(Error('Unconfirmed operation'),{qhLocaleError:'qh.room.unconfirmed'});
+    setHomeEnrollmentFeedback('warn', qhLocaleKey('qh.compat.home_rejected',{device:deviceLabel||requestId}));
+    showToast(null,false,'qh.compat.home_rejected',{device:deviceLabel||requestId});
     await refreshHomeEnrollmentRequests();
   } catch (err) {
-    setHomeEnrollmentFeedback('error', 'No se pudo rechazar la solicitud: ' + String(err.message || 'Error'));
-    showToast('Failed to reject enrollment: ' + (err.message || 'Error'), true);
-  }
+    if(!current())return;
+    setHomeEnrollmentFeedback('error', ()=>t('qh.compat.home_action_failed',{detail:qhCompatDetail(err)}));
+    if(err?.qhLocaleError==='qh.room.unconfirmed')showToast(null,true,'qh.room.unconfirmed');else showToast(null,true,'qh.compat.home_action_failed',{detail:String(err.message||err)});
+    if(current())await refreshHomeEnrollmentRequests();
+  }finally{op.release();}
 }
 
 // ── SERVER_CODE Numeric PIN Sessions (HTTPS Admin Only — R1.7.3 S2) ──
@@ -3024,25 +3724,25 @@ async function loadPairingSessions() {
   var reqSeq = ++_pairingSessionsReqSeq;
   var authEpoch = _authEpoch;
   var listEl = $('#pin-sessions-list');
-  if (!canPerformProtectedAction()) {
-    if (listEl) listEl.textContent = 'Inicia sesión como administrador en HTTPS para gestionar sesiones de PIN.';
+  if (!qhHomeAdmin() || !canPerformProtectedAction()) {
+    if (listEl) qhLocaleText(listEl,'qh.compat.admin_help');
     return;
   }
   if (listEl && !listEl.querySelector('.pin-session-card')) {
-    listEl.textContent = 'Consultando sesiones activas de pairing por PIN...';
+    qhLocaleText(listEl,'common.loading');
   }
 
   try {
     var data = await MichiAPI.pairingSessions();
-    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
-    var sessions = (data && Array.isArray(data.sessions)) ? data.sessions : [];
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
+    var sessions = qhDeviceRows(data,'sessions');
     if (!listEl) return;
-    listEl.textContent = '';
+    qhLocaleValue(listEl,'');
 
     if (sessions.length === 0) {
       var empty = document.createElement('p');
-      empty.style.cssText = 'color:var(--text-dim);font-size:.78rem';
-      empty.textContent = 'No hay solicitudes de pairing por PIN activas. Cuando un cliente llame a POST /api/v1/pair/start aparecerá aquí el PIN de 6 dígitos asociado a su sesión.';
+      empty.className='qh-compat-empty';
+      qhLocaleText(empty,'qh.compat.pin_empty');
       listEl.appendChild(empty);
       return;
     }
@@ -3052,30 +3752,26 @@ async function loadPairingSessions() {
       card.className = 'pin-session-card';
 
       var info = document.createElement('div');
-      info.style.cssText = 'flex:1;min-width:220px';
+      info.className='qh-pin-info';
 
       var title = document.createElement('div');
-      title.style.cssText = 'font-weight:600;margin-bottom:4px';
-      title.textContent = (sess.device_name || 'Dispositivo') + ' ';
+      title.className='qh-pin-title';
+      const nameEl=document.createElement('span');if(sess.device_name)nameEl.textContent=String(sess.device_name);else qhLocaleText(nameEl,'qh.compat.device_generic');title.appendChild(nameEl);title.appendChild(document.createTextNode(' '));
 
       var stBadge = document.createElement('span');
       var status = String(sess.status || 'unknown');
       stBadge.className = 'badge ' + (status === 'pending' ? 'beta' : (status === 'confirmed' ? 'stable' : 'disabled'));
-      stBadge.textContent = status.toUpperCase();
+      const statusKey=qhEnumKey(status,{pending:'qh.job.pending',confirmed:'qh.compat.pin_confirmed',cancelled:'qh.job.cancelled',expired:'qh.compat.pin_expired'});qhLocaleBind(stBadge,'textContent',()=>t(statusKey)+(statusKey==='qh.service.unknown'&&status!=='unknown'?' ('+status+')':''));
       title.appendChild(stBadge);
 
       var meta1 = document.createElement('div');
-      meta1.className = 'panel-mono';
-      meta1.style.cssText = 'font-size:.74rem;color:var(--text-3);word-break:break-all';
-      meta1.textContent = 'Sesión: ' + (sess.session_id || '--') + ' · Michi ID: ' + (sess.client_michi_id || '--');
+      meta1.className='panel-mono qh-pin-id';
+      qhLocaleBind(meta1,'textContent',()=>t('qh.compat.pin_session')+': '+(sess.session_id||'--')+' · Michi ID: '+(sess.client_michi_id||'--'));
 
       var meta2 = document.createElement('div');
-      meta2.style.cssText = 'font-size:.75rem;color:var(--text-3);margin-top:3px';
+      meta2.className='qh-pin-meta';
       var rem = typeof sess.expires_in_seconds === 'number' ? sess.expires_in_seconds : 0;
-      var remLabel = status === 'pending'
-        ? ('Caduca en ' + Math.floor(rem / 60) + 'm ' + (rem % 60 < 10 ? '0' : '') + (rem % 60) + 's · Intentos restantes: ' + (sess.attempts_remaining ?? 0))
-        : ('Estado final: ' + status);
-      meta2.textContent = 'Tipo: ' + (sess.device_type || 'unknown') + ' · IP: ' + (sess.source_ip || '--') + ' · ' + remLabel;
+      qhLocaleBind(meta2,'textContent',()=>t('qh.compat.pin_device_type',{type:sess.device_type||t('qh.service.unknown')})+' · IP: '+(sess.source_ip||'--')+' · '+(status==='pending'?(t('qh.link.qr.remaining',{seconds:Math.max(0,rem)})+' · '+t('qh.compat.pin_attempts',{attempts:sess.attempts_remaining??0})):(t('qh.ui.status')+': '+t(statusKey)+(statusKey==='qh.service.unknown'&&status!=='unknown'?' ('+status+')':''))));
 
       info.appendChild(title);
       info.appendChild(meta1);
@@ -3083,19 +3779,19 @@ async function loadPairingSessions() {
       card.appendChild(info);
 
       var right = document.createElement('div');
-      right.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+      right.className='qh-pin-actions';
 
-      if (status === 'pending' && sess.pin) {
+      if (status === 'pending' && /^[0-9]{6}$/.test(String(sess.pin)) && Number.isFinite(rem) && rem>0) {
         var pinBox = document.createElement('div');
         pinBox.className = 'pin-code-display';
-        pinBox.setAttribute('aria-label', 'PIN numérico de pairing');
+        qhLocaleTextAttribute(pinBox,'aria-label','qh.compat.pin_label');
         pinBox.textContent = String(sess.pin);
         right.appendChild(pinBox);
 
         var cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'btn btn-sm btn-ghost';
-        cancelBtn.textContent = 'Cancelar sesión';
+        qhLocaleText(cancelBtn,'common.cancel');
         cancelBtn.setAttribute('data-pin-cancel-session', String(sess.session_id || ''));
         cancelBtn.addEventListener('click', function () {
           cancelPairingSession(String(sess.session_id || ''));
@@ -3103,8 +3799,8 @@ async function loadPairingSessions() {
         right.appendChild(cancelBtn);
       } else {
         var cleared = document.createElement('span');
-        cleared.style.cssText = 'font-size:.75rem;color:var(--text-dim)';
-        cleared.textContent = 'PIN eliminado de memoria';
+        cleared.className='qh-pin-cleared';
+        qhLocaleText(cleared,'qh.compat.pin_unavailable');
         right.appendChild(cleared);
       }
 
@@ -3112,18 +3808,18 @@ async function loadPairingSessions() {
       listEl.appendChild(card);
     });
   } catch (err) {
-    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !canPerformProtectedAction()) return;
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
     if (!listEl) return;
-    listEl.textContent = '';
+    qhLocaleValue(listEl,'');
     var banner = document.createElement('div');
     banner.className = 'pairing-banner pairing-banner--warn';
     if (err.code === 'TLS_REQUIRED' || (err.status === 403 && window.location.protocol !== 'https:')) {
-      banner.textContent = 'Por seguridad del contrato Michi Link, los PINs numéricos SERVER_CODE solo se muestran desde una sesión administrativa HTTPS (no por HTTP sin cifrar).';
+      qhLocaleText(banner,'qh.compat.admin_help');
     } else if (err.code === 'TLS_NOT_CONFIGURED' || err.status === 503) {
-      banner.textContent = 'HTTPS/TLS no está configurado. Configura certificados TLS para visualizar PINs SERVER_CODE desde la WebUI administrativa.';
+      qhLocaleText(banner,'qh.compat.home_tls_setup');
     } else {
       banner.className = 'pairing-banner pairing-banner--error';
-      banner.textContent = 'Error al cargar sesiones PIN: ' + String(err.message || err);
+      qhLocaleText(banner,'qh.compat.pin_load_failed',{detail:String(err.message||err)});
     }
     listEl.appendChild(banner);
   }
@@ -3131,151 +3827,186 @@ async function loadPairingSessions() {
 window.loadPairingSessions = loadPairingSessions;
 
 async function cancelPairingSession(sessionId) {
-  if (!canPerformProtectedAction() || !sessionId) return;
+  const op=qhHomeMutationStart('pin',sessionId);if(!op)return;const current=op.current;++_pairingSessionsReqSeq;
   try {
-    await MichiAPI.cancelPairingSession(sessionId);
-    showToast('Sesión de pairing cancelada');
+    const receipt=await MichiAPI.cancelPairingSession(sessionId);if(!current())return;if(receipt?.status!=='cancelled'||receipt.session_id!==sessionId)throw Object.assign(Error('Unconfirmed operation'),{qhLocaleError:'qh.room.unconfirmed'});
+    showToast(null,false,'qh.compat.pin_cancelled');
     await loadPairingSessions();
   } catch (err) {
-    showToast('No se pudo cancelar la sesión: ' + (err.message || 'Error'), true);
-  }
+    if(!current())return;
+    if(err?.qhLocaleError==='qh.room.unconfirmed')showToast(null,true,'qh.room.unconfirmed');else showToast(null,true,'qh.compat.pin_cancel_failed',{detail:String(err.message||err)});
+    if(current())await loadPairingSessions();
+  }finally{op.release();}
 }
 window.cancelPairingSession = cancelPairingSession;
 
+let qhCompatDiscoveryRead=0;
+// A missing observation is not evidence of a disabled or idle publisher.
+function qhCompatDiscoveryState(active,enabled,activeKey){
+  if(active===true&&enabled!==false)return qhLocaleKey(activeKey);
+  if(active===false&&enabled===true)return qhLocaleKey('qh.compat.discovery.enabled_idle');
+  if(active===false&&enabled===false)return qhLocaleKey('qh.compat.discovery.disabled');
+  return qhLocaleKey('qh.service.unknown');
+}
+function qhRenderCompatDiscovery(out,d){
+  if(!out)return;
+  if(!d||typeof d!=='object'||Array.isArray(d)||d.error)throw Error('Invalid discovery observation');
+  const w=d.whisker||{},m=d.mdns||{};
+  const key=name=>qhLocaleKey('qh.compat.discovery.'+name);
+  const unknown=qhLocaleKey('qh.service.unknown');
+  const string=v=>typeof v==='string'&&v.trim()?v:unknown;
+  const port=v=>Number.isInteger(v)&&v>=1&&v<=65535?String(v):unknown;
+  const count=v=>Number.isSafeInteger(v)&&v>=0?String(v):unknown;
+  const addrs=Array.isArray(d.advertised_addresses)&&d.advertised_addresses.every(v=>typeof v==='string'&&v.trim())
+    ? (d.advertised_addresses.length?d.advertised_addresses.join(', '):key('no_addresses')):unknown;
+  const group=typeof w.multicast_group==='string'&&w.multicast_group.trim()?w.multicast_group:null;
+  const multicast=group&&typeof port(w.multicast_port)==='string'?group+':'+w.multicast_port:unknown;
+  const rows=[
+    [key('readiness'),d.ready===true?key('ready'):d.ready===false?key('starting'):unknown],
+    [key('http_port'),port(d.http_port)],
+    ['TLS',d.tls_ready===true?qhLocaleKey('qh.compat.tls_ready'):d.tls_ready===false?qhLocaleKey('qh.link.tls.missing'):unknown],
+    [key('tls_port'),port(d.tls_port)],
+    ['Whisker UDP',qhCompatDiscoveryState(w.announcing,w.enabled,'qh.compat.discovery.announcing')],
+    [key('multicast'),multicast],[key('announces_sent'),count(w.announces_sent)],
+    ['mDNS',qhCompatDiscoveryState(m.publishing,m.enabled,'qh.compat.discovery.publishing')],
+    [key('service_type'),string(m.service_type)],[key('hostname'),string(m.hostname)],
+    [key('lan_ips'),addrs]
+  ];
+  if(typeof w.last_error==='string'&&w.last_error.trim())rows.push([key('whisker_error'),w.last_error]);
+  if(typeof m.last_error==='string'&&m.last_error.trim())rows.push([key('mdns_error'),m.last_error]);
+  if(Array.isArray(d.warnings))for(const msg of d.warnings)if(typeof msg==='string'&&msg.trim())rows.push([key('warning'),msg]);
+  // Text nodes only: backend values, addresses and error details are never interpreted as HTML.
+  qhLocaleValue(out,'');qhLinkRows(out,rows);
+}
 async function loadDiscoveryDiagnostics() {
-  var out = $('#discovery-status-panel');
-  if (out) out.innerHTML = '<p style="color:var(--text-dim);font-size:.78rem">Inspecting Whisker, mDNS, and LAN interfaces...</p>';
+  const epoch=AuthSession.generation,read=++qhCompatDiscoveryRead,current=()=>epoch===AuthSession.generation&&read===qhCompatDiscoveryRead;
+  const out=$('#discovery-status-panel');qhLocaleText(out,'common.loading');
   try {
-    var resp = await fetch('/api/v1/discovery/status');
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    var d = await resp.json();
-    if (!out) return;
-    var w = d.whisker || {};
-    var m = d.mdns || {};
-    var addrs = Array.isArray(d.advertised_addresses) && d.advertised_addresses.length
-      ? d.advertised_addresses.join(', ')
-      : 'none';
-    var warns = Array.isArray(d.warnings) && d.warnings.length
-      ? '<div style="margin-top:8px;padding:8px;border-radius:6px;background:rgba(245,158,11,.12);color:#f59e0b;font-size:.76rem">' +
-        d.warnings.map(function (msg) { return '<div>⚠ ' + escapeHtml(String(msg)) + '</div>'; }).join('') +
-        '</div>'
-      : '';
-    out.innerHTML =
-      '<div style="font-size:.8rem;line-height:1.55">' +
-      '<div><strong>Readiness:</strong> ' + (d.ready ? 'READY' : 'STARTING') + ' · <strong>HTTP Port:</strong> ' + escapeHtml(String(d.http_port || '')) + ' · <strong>TLS:</strong> ' + (d.tls_ready ? ('ACTIVE (:' + escapeHtml(String(d.tls_port || '')) + ')') : 'NOT CONFIGURED (Discovery still active)') + '</div>' +
-      '<div><strong>Whisker UDP:</strong> ' + (w.announcing ? 'ANNOUNCING' : (w.enabled ? 'ENABLED' : 'IDLE')) + ' (' + escapeHtml(String(w.multicast_group || '224.0.0.167')) + ':' + escapeHtml(String(w.multicast_port || 53318)) + ', sent=' + escapeHtml(String(w.announces_sent || 0)) + ')</div>' +
-      '<div><strong>mDNS Publisher:</strong> ' + (m.publishing ? 'PUBLISHING' : (m.enabled ? 'ERROR/IDLE' : 'IDLE')) + ' (' + escapeHtml(String(m.service_type || '_michi-link._tcp.local.')) + (m.hostname ? (' · ' + escapeHtml(String(m.hostname))) : '') + ')</div>' +
-      '<div><strong>Advertised LAN IPs:</strong> <code>' + escapeHtml(addrs) + '</code></div>' +
-      (w.last_error ? ('<div style="color:#ef4444"><strong>Whisker Error:</strong> ' + escapeHtml(String(w.last_error)) + '</div>') : '') +
-      (m.last_error ? ('<div style="color:#ef4444"><strong>mDNS Error:</strong> ' + escapeHtml(String(m.last_error)) + '</div>') : '') +
-      warns +
-      '</div>';
-  } catch (err) {
-    if (out) out.innerHTML = '<p style="color:#ef4444;font-size:.78rem">Failed to load discovery status: ' + escapeHtml(String(err.message || err)) + '</p>';
-  }
+    const d=await MichiAPI.request('/api/v1/discovery/status',{cache:'no-store'});if(!current())return;
+    qhRenderCompatDiscovery(out,d);
+  }catch(_){if(current())qhLocaleText(out,'qh.compat.discovery.read_failed');}
 }
 
-async function loadAirCatStatus() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  var out = $('#aircat-status-panel');
-  if (out) out.innerHTML = '<p style="color:var(--text-dim);font-size:.78rem">Inspecting AirCat producer &amp; TLS SPKI readiness...</p>';
-  try {
-    var st = await MichiAPI.aircatStatus();
-    if (out && st) {
-      var stats = st.stats || {};
-      var profile = st.certificate_profile || 'unknown';
-      var androidStatus = st.android_trust_verification_status || 'not_verified';
-      var trustLabel = 'NOT CONFIGURED';
-      var trustBadge = 'disabled';
-      if (st.tls_configured) {
-        if (profile === 'ca_issued_chain_present') {
-          trustLabel = 'CA CHAIN PRESENT — ANDROID TRUST NOT VERIFIED';
-          trustBadge = 'warning';
-        } else if (profile === 'incomplete_chain') {
-          trustLabel = 'INCOMPLETE / UNVERIFIED CHAIN';
-          trustBadge = 'warning';
-        } else if (profile === 'self_signed_verified') {
-          trustLabel = 'SELF-SIGNED — REJECTED BY ANDROID DEFAULT';
-          trustBadge = 'warning';
-        } else if (profile === 'self_issued_unverified') {
-          trustLabel = 'SELF-ISSUED (UNVERIFIED SIGNATURE)';
-          trustBadge = 'disabled';
-        } else {
-          trustLabel = 'UNKNOWN CERTIFICATE PROFILE';
-          trustBadge = 'disabled';
-        }
-      }
-      var androidTrustLabel = androidStatus === 'verified_with_explicit_trust_roots'
-        ? 'VERIFIED WITH EXPLICIT ROOTS (NOT ANDROID DEFAULT)'
-        : (androidStatus === 'verification_failed' ? 'VERIFICATION FAILED' : 'NOT VERIFIED');
-      var androidTrustBadge = androidStatus === 'verification_failed' ? 'disabled' : 'warning';
-
-      out.innerHTML =
-        '<div class="panel-row"><span class="panel-label">Protocol</span><span class="panel-mono">' + esc(st.protocol || 'michi.aircat.original.v1') + '</span></div>' +
-        '<div class="panel-row"><span class="panel-label">TLS Ready</span><span class="badge ' + (st.tls_listener_ready ? 'stable' : 'disabled') + '">' + (st.tls_listener_ready ? 'HTTPS ACTIVE' : 'TLS NOT CONFIGURED') + '</span></div>' +
-        '<div class="panel-row"><span class="panel-label">X.509 Profile</span><span class="badge ' + trustBadge + '">' + esc(trustLabel) + '</span></div>' +
-        '<div class="panel-row"><span class="panel-label">Android Trust</span><span class="badge ' + androidTrustBadge + '">' + esc(androidTrustLabel) + '</span></div>' +
-        '<div class="panel-row"><span class="panel-label">Chain Signature</span><span class="panel-mono">' + (st.chain_cryptographically_verified ? 'VERIFIED (' + (st.cert_chain_len || 0) + ' certs)' : 'NOT VERIFIED (' + (st.cert_chain_len || 0) + ' certs)') + '</span></div>' +
-        '<div class="panel-row"><span class="panel-label">Pinned URL</span><span class="panel-mono">' + esc(st.pinned_base_url || 'N/A (configure tls.crt / tls.key)') + '</span></div>' +
-        '<div class="panel-row"><span class="panel-label">TLS SPKI Fingerprint</span><span class="panel-mono">' + esc(st.tls_spki_sha256 || 'N/A') + '</span></div>' +
-        (st.cert_not_after ? '<div class="panel-row"><span class="panel-label">Cert Valid Until</span><span class="panel-mono">' + esc(st.cert_not_after) + '</span></div>' : '') +
-        '<div class="panel-row"><span class="panel-label">Snapshots / Cache</span><span class="panel-mono">' + (stats.active_snapshots || 0) + ' active · ' + (stats.cached_digests || 0) + ' cached (' + (stats.digest_cache_hits || 0) + ' hits)</span></div>' +
-        '<div class="panel-row"><span class="panel-label">Transfers / Pending</span><span class="panel-mono">' + (stats.downloads_started || 0) + ' downloads · ' + (stats.bytes_served || 0) + ' B · ' + (stats.midstream_revocations || 0) + ' aborts · ' + (st.pending_enrollments || 0) + ' pending</span></div>' +
-        '<div class="panel-row"><span class="panel-label">Home Pairing QR</span><span style="color:var(--text-3);font-size:.78rem">Usa el panel superior <strong>Michi Home — Vincular dispositivo</strong> para generar el QR escaneable y aprobar solicitudes.</span></div>';
-    }
-  } catch (err) {
-    if (out) {
-      out.innerHTML = '<p style="color:var(--danger);font-size:.78rem">Error: ' + esc(err.message || 'Request failed') + '</p>';
-    }
-    showToast('AirCat status failed: ' + (err.message || 'Error'), true);
-  }
+async function testMichiLink(){
+  if(!canPerformProtectedAction())return;
+  const btn=$('#page-michilink button[data-qh-click="test-michi-link"]');if(btn?.disabled)return;
+  const epoch=qhLibraryEpoch,read=++qhLinkTestRead,current=()=>qhLinkCurrent(epoch)&&read===qhLinkTestRead;
+  const results=$('#michilink-self-test-results'),summary=$('#qh-link-test-summary');if(btn)btn.disabled=true;
+  qhLinkMessage(summary,'common.loading');if(results)results.replaceChildren();
+  try{
+    const [info,caps,test]=await Promise.allSettled([MichiAPI.serverInfo(),MichiAPI.capabilities(),MichiAPI.linkSelfTest()]);if(!current())return;
+    const self=test.status==='fulfilled'?test.value:null;
+    const checks=Array.isArray(self?.checks)?self.checks:[];
+    const passed=info.status==='fulfilled'&&!!info.value&&!info.value.error&&caps.status==='fulfilled'&&!!caps.value&&!caps.value.error&&self?.status==='passed'&&checks.length>0&&checks.every(c=>c?.status==='passed');
+    qhLinkMessage(summary,passed?'qh.link.test.passed':'qh.link.test.incomplete');
+    const labels={server_identity:'qh.legacy.server_identity',pairing_registry:'qh.diag.pair_registry',receiver_manager:'qh.diag.receiver_manager',playback_engine:'qh.diag.playback_engine',token_store:'qh.diag.token_store',database:'qh.ui.database'};
+    const states={passed:'qh.diag.passed',warning:'qh.diag.warning',failed:'qh.diag.failed'};
+    qhLinkRows(results,checks.map(c=>[Object.hasOwn(labels,c?.name)?qhLocaleKey(labels[c.name]):String(c?.name||'—'),()=>t(qhEnumKey(c?.status,states))+(typeof c?.info==='string'&&c.info?' · '+c.info:'')]));
+    if(results)results.closest('details')?.toggleAttribute('open',!passed);
+  }catch(_){if(current())qhLinkMessage(summary,'common.error');}
+  finally{if(current()&&btn)btn.disabled=false;}
 }
-window.loadAirCatStatus = loadAirCatStatus;
-
-async function loadEcosystemDevices() {
-  if (AuthSession.state !== 'authenticated') return;
-  try {
-    var raw = await MichiAPI.linkDevices();
-    var devices = raw.devices || [];
-    var container = $('#ecosystem-devices');
-    if (!container) return;
-    if (devices.length === 0) {
-      container.innerHTML = '<p style="color:var(--text-dim);font-size:.78rem;padding:8px 0">' + t('empty.no_devices') + '.</p>';
-      return;
-    }
-    var typeIcons = { mobile: '📱', desktop: '💻', player: '🎵', receiver: '📡', server: '🖥️', default: '📱' };
-    container.innerHTML = devices.map(function (d) {
-      var icon = typeIcons[d.device_type] || typeIcons.default;
-      var devId = d.device_id || '';
-      var status = d.online
-        ? '<span class="badge stable" style="font-size:.6rem">ONLINE</span>'
-        : '<span class="badge disabled" style="font-size:.6rem">OFFLINE</span>';
-      return '<div class="chain-item" style="cursor:default;padding:10px 14px">' +
-        '<div style="font-size:1.1rem">' + icon + '</div>' +
-        '<div class="info"><div class="name">' + esc(d.alias || 'Unknown') + ' ' + status + '</div>' +
-        '<div class="meta">' + esc(d.device_type) + (d.device_model ? ' · ' + esc(d.device_model) : '') + '</div></div>' +
-        '<button class="btn btn-sm btn-ghost" onclick="revokeDevice(\'' + esc(devId) + '\')">Revoke</button>' +
-        '</div>';
-    }).join('');
-  } catch (e) { console.warn('ecosystem:', e.message); }
+// A chain verified by this server is not a verification of Android's live trust store.
+function qhAircatSummaryKey(st){
+  if(st.tls_configured===false)return st.tls_listener_ready===true?'qh.service.unknown':'qh.link.tls.missing';
+  if(st.tls_configured!==true)return 'qh.service.unknown';
+  if(st.tls_listener_ready===true)return 'qh.compat.tls_ready';
+  if(st.tls_listener_ready===false)return 'qh.compat.aircat.listener_not_ready';
+  return 'qh.link.tls.configured';
 }
-
-async function revokeDevice(deviceId) {
-  if (!canPerformProtectedAction()) return;
-  if (!deviceId || deviceId === 'undefined') {
-    showToast('Invalid device ID', true);
-    return;
+function qhAircatEvidenceKey(value,keys){return typeof value==='string'&&Object.hasOwn(keys,value)?keys[value]:'qh.service.unknown';}
+async function loadAirCatStatus(){
+  if(!canPerformProtectedAction())return;
+  const epoch=qhLibraryEpoch,generation=AuthSession.generation,read=++qhAircatRead,current=()=>qhLinkCurrent(epoch)&&generation===AuthSession.generation&&read===qhAircatRead&&canPerformProtectedAction();
+  const out=$('#aircat-status-panel'),summary=$('#qh-aircat-summary');qhLinkMessage(summary,'common.loading');qhLocaleValue(out,'');
+  try{
+    const st=await MichiAPI.aircatStatus();if(!current())return;
+    if(!st||typeof st!=='object'||Array.isArray(st)||st.error||typeof st.tls_configured!=='boolean')throw Error('Unconfirmed TLS configuration');
+    qhLinkMessage(summary,qhAircatSummaryKey(st));
+    const unknown=qhLocaleKey('qh.service.unknown'),configured=st.tls_configured===true;
+    const profiles={self_signed_verified:'qh.compat.aircat.cert_self_signed',self_issued_unverified:'qh.compat.aircat.cert_self_issued',ca_issued_chain_present:'qh.compat.aircat.cert_ca_chain',incomplete_chain:'qh.compat.aircat.cert_incomplete'};
+    const trusts={not_verified:'qh.trust.unknown',verified_with_explicit_trust_roots:'qh.compat.aircat.trust_explicit',verification_failed:'qh.compat.aircat.trust_failed'};
+    const text=v=>typeof v==='string'&&v.trim()?v:unknown;
+    const profile=configured?qhLocaleKey(qhAircatEvidenceKey(st.certificate_profile,profiles)):unknown;
+    const trust=configured?qhLocaleKey(qhAircatEvidenceKey(st.android_trust_verification_status,trusts)):unknown;
+    let endpoint=unknown;if(configured&&typeof st.pinned_base_url==='string'){try{const url=new URL(st.pinned_base_url);if(url.protocol==='https:'&&url.host&&!url.username&&!url.password)endpoint=qhDeviceEndpoint(st.pinned_base_url);}catch(_){}}
+    const chain=configured&&st.chain_cryptographically_verified===true?qhLocaleKey('qh.diag.passed'):unknown;
+    const stats=st.stats||{},count=k=>Number.isSafeInteger(stats[k])&&stats[k]>=0?String(stats[k]):unknown;
+    qhLinkRows(out,[[qhLocaleKey('qh.diag.protocol'),text(st.protocol)],[qhLocaleKey('qh.compat.certificate'),profile],[qhLocaleKey('qh.compat.aircat.chain'),chain],[qhLocaleKey('qh.compat.android_trust'),trust],[qhLocaleKey('qh.diag.pinned_url'),endpoint],['SPKI',configured?text(st.tls_spki_sha256):unknown],[qhLocaleKey('qh.diag.snapshots'),count('active_snapshots')],[qhLocaleKey('qh.diag.digests'),count('cached_digests')],[qhLocaleKey('qh.diag.cache_hits'),count('digest_cache_hits')],[qhLocaleKey('qh.diag.downloads'),count('downloads_started')],[qhLocaleKey('qh.diag.bytes'),count('bytes_served')],[qhLocaleKey('qh.diag.revocation_aborts'),count('midstream_revocations')]]);
+  }catch(_){if(current()){qhLocaleValue(out,'');qhLinkMessage(summary,'common.error');}}
+}
+window.loadAirCatStatus=loadAirCatStatus;
+// A view owns its confirmed rows. A new read temporarily disables actions;
+// a failed or invalid read clears the projection rather than claiming current state.
+const qhLinkDeviceViews=new WeakMap();
+function qhLinkDeviceFocus(container){
+  const refresh=$('#page-michilink button[data-qh-click="load-ecosystem-devices"]');
+  if(refresh?.isConnected)refresh.focus();else{container.tabIndex=-1;container.focus();}
+}
+function qhLinkDeviceActionCurrent(container,view,entry){
+  return qhLinkDeviceViews.get(container)===view&&view.ready&&view.read===qhLinkDevicesRead&&qhLinkCurrent(view.epoch)&&view.generation===AuthSession.generation&&container.isConnected&&entry.row.parentNode===container&&view.rows.get(entry.id)===entry&&entry.revoked===false&&entry.button?.isConnected&&!qhLinkRevocations.has(entry.id);
+}
+function qhLinkDeviceBusy(container,view,busy){
+  view.ready=!busy;container.setAttribute('aria-busy',String(busy));
+  if(busy){if(!view.loading){view.loading=qhLocaleNode('p','meta','common.loading');container.prepend(view.loading);}}
+  else if(view.loading){view.loading.remove();view.loading=null;}
+  for(const entry of view.rows.values())if(entry.button){if(busy)entry.button.setAttribute('aria-disabled','true');else entry.button.removeAttribute('aria-disabled');}
+}
+function qhLinkDeviceRow(id){
+  const row=document.createElement('div');row.className='chain-item qh-link-device';
+  const info=document.createElement('div');info.className='info';
+  const title=document.createElement('strong'),state=document.createElement('div');state.className='meta';info.append(title,state);row.append(info);
+  return {id,row,title,state,button:null,name:'',revoked:null,key:null,revision:0};
+}
+function qhLinkDeviceUpdate(container,view,entry,d){
+  const name=typeof d.alias==='string'?d.alias:'',revoked=d.revoked===true?true:d.revoked===false?false:null;
+  if(entry.name!==name||entry.revoked!==revoked)++entry.revision;
+  entry.name=name;entry.revoked=revoked;
+  const label=entry.name||'—';if(entry.title.textContent!==label)entry.title.textContent=label;
+  const key=d.revoked===true?'qh.link.device.revoked':d.revoked!==false?'qh.link.device.unknown':d.online===true?'qh.link.device.recent':'qh.link.device.not_recent';
+  if(entry.key!==key||entry.state.textContent!==t(key)){entry.key=key;qhLocaleText(entry.state,key);}
+  if(d.revoked===false){
+    if(!entry.button){const btn=document.createElement('button');btn.type='button';btn.className='btn btn-ghost';btn.dataset.qhAction='michilink.device_revoke';btn.dataset.i18n='qh.link.revoke';btn.textContent=t('qh.link.revoke');entry.button=btn;btn.addEventListener('click',()=>{if(entry.button===btn&&qhLinkDeviceActionCurrent(container,view,entry))revokeDevice(entry.id,entry.name);});entry.row.append(btn);}
+    else if(entry.button.textContent!==t('qh.link.revoke'))entry.button.textContent=t('qh.link.revoke');
+  }else if(entry.button){entry.button.remove();entry.button=null;}
+}
+async function loadEcosystemDevices(){
+  if(AuthSession.state!=='authenticated')return;
+  const epoch=qhLibraryEpoch,generation=AuthSession.generation,read=++qhLinkDevicesRead;
+  const container=$('#ecosystem-devices');if(!container)return;
+  let view=qhLinkDeviceViews.get(container);
+  if(!view||view.epoch!==epoch||view.generation!==generation||[...view.rows.values()].some(e=>e.row.parentNode!==container)){
+    view={epoch,generation,read,ready:false,rows:new Map(),loading:null};qhLinkDeviceViews.set(container,view);qhLocaleValue(container,'');
   }
-  showModal('Revoke Device', 'Revoke access for this device? It will need to be re-paired.', 'Revoke', async function () {
-    try {
-      await MichiAPI.revokeLinkDevice(deviceId);
-      showToast('Device revoked');
-      loadEcosystemDevices();
-    } catch (e) {
-      showToast('Failed to revoke device: ' + e.message, true);
-    }
+  view.read=read;const current=()=>qhLinkCurrent(epoch)&&generation===AuthSession.generation&&read===qhLinkDevicesRead&&qhLinkDeviceViews.get(container)===view&&container.isConnected;
+  if(!view.rows.size){container.replaceChildren();view.loading=null;}
+  qhLinkDeviceBusy(container,view,true);
+  try{
+    const raw=await MichiAPI.linkDevices();if(!current())return;
+    if(!Array.isArray(raw?.devices)||raw.devices.some(d=>!qhValidTrackId(d?.device_id))||new Set(raw.devices.map(d=>d.device_id.toLowerCase())).size!==raw.devices.length)throw Error('Unconfirmed devices');
+    const focus=document.activeElement,hadFocus=container.contains(focus);
+    if(!raw.devices.length){view.rows.clear();qhLinkDeviceBusy(container,view,false);renderEmpty(container,fluentIcon('devices'),t('empty.no_devices'),'','empty.no_devices');if(hadFocus)qhLinkDeviceFocus(container);return;}
+    const ids=new Set(raw.devices.map(d=>d.device_id));
+    for(const [id,entry] of view.rows)if(!ids.has(id)){entry.row.remove();view.rows.delete(id);}
+    qhLinkDeviceBusy(container,view,false);
+    let cursor=container.firstChild;
+    for(const d of raw.devices){let entry=view.rows.get(d.device_id);if(!entry){entry=qhLinkDeviceRow(d.device_id);view.rows.set(d.device_id,entry);}qhLinkDeviceUpdate(container,view,entry,d);if(entry.row!==cursor)container.insertBefore(entry.row,cursor);cursor=entry.row.nextSibling;}
+    if(hadFocus&&document.activeElement!==focus){if(focus.isConnected)focus.focus();else qhLinkDeviceFocus(container);}
+  }catch(_){if(current()){
+    const hadFocus=container.contains(document.activeElement);view.ready=false;view.rows.clear();view.loading=null;container.setAttribute('aria-busy','false');container.replaceChildren(qhLocaleNode('p','','common.error'));const btn=document.createElement('button');btn.type='button';btn.className='btn btn-ghost';btn.dataset.i18n='common.retry';btn.textContent=t('common.retry');btn.addEventListener('click',()=>{if(current()&&btn.parentNode===container)loadEcosystemDevices();});container.append(btn);if(hadFocus)btn.focus();
+  }}
+}
+async function revokeDevice(deviceId,name){
+  if(!canPerformProtectedAction()||!qhValidTrackId(deviceId)||qhLinkRevocations.has(deviceId))return;
+  const container=$('#ecosystem-devices'),view=container&&qhLinkDeviceViews.get(container),entry=view?.rows.get(deviceId);
+  if(!entry||!qhLinkDeviceActionCurrent(container,view,entry))return;
+  const epoch=qhLibraryEpoch,generation=AuthSession.generation,revision=entry.revision,session=()=>qhLinkCurrent(epoch)&&AuthSession.generation===generation;
+  showModal(()=>t('qh.link.revoke'),()=>t('qh.link.revoke.help')+' '+(name||''),()=>t('qh.link.revoke'),async()=>{
+    if(!session())return;
+    if(entry.revision!==revision||!qhLinkDeviceActionCurrent(container,view,entry)){showToast(t('qh.room.unconfirmed'),true,'qh.room.unconfirmed');return;}
+    qhLinkRevocations.add(deviceId);
+    try{const reply=await MichiAPI.revokeLinkDevice(deviceId);if(!session())return;if(reply?.status!=='revoked')throw Error('Unconfirmed revocation');showToast(t('toast.saved'),false,'toast.saved');await loadEcosystemDevices();}
+    catch(_){if(session())showToast(t('common.error'),true,'common.error');}finally{if(session())qhLinkRevocations.delete(deviceId);}
   });
 }
 
@@ -3284,97 +4015,61 @@ var _qrCode = null;
 var _qrExpiresAt = null;
 var _qrTimer = null;
 var _qrState = 'IDLE';
-
-async function generateQR() {
-  if (!canPerformProtectedAction()) return;
-  _qrState = 'GENERATING';
-  try {
-    var originUrl = window.location.origin;
-    var resp = await MichiAPI.qrPair(originUrl);
-    _qrCode = resp.qr_code;
-    _qrExpiresAt = new Date(resp.expires_at);
-    _qrState = 'WAITING_FOR_SCAN';
-    renderQR(resp);
-    pollQRStatus();
-  } catch (e) {
-    _qrState = 'ERROR';
-    showToast(e.message, true);
+let qhQrGeneration=0,qhQrPolling=false;
+function qhQrCurrent(g){return g===qhQrGeneration&&AuthSession.state==='authenticated';}
+function qhQrState(state){
+  _qrState=state;
+  const msg=$('#qr-countdown'),button=$('#qh-qr-generate'),container=$('#qr-code-container'),image=$('#qr-svg'),connected=$('#qr-connected');
+  if(msg){msg.textContent=t('qh.link.qr.'+state.toLowerCase());msg.dataset.state=state;}
+  if(button){button.disabled=state==='GENERATING'||state==='WAITING_FOR_SCAN'||AuthSession.state!=='authenticated';}
+  if(container)container.classList.remove('hidden');
+  if(connected)connected.classList.toggle('hidden',state!=='CLAIMED');
+  if(state!=='WAITING_FOR_SCAN'){
+    if(image)image.replaceChildren();if(_qrTimer!==null)clearInterval(_qrTimer);_qrTimer=null;
+    _qrCode=null;_qrExpiresAt=null;
   }
 }
-
-function renderQR(resp) {
-  var container = $('#qr-code-container');
-  var empty = $('#qr-empty');
-  var svgEl = $('#qr-svg');
-  var connected = $('#qr-connected');
-  if (container) container.classList.remove('hidden');
-  if (empty) empty.classList.add('hidden');
-  if (connected) connected.classList.add('hidden');
-
-  if (svgEl) {
-    svgEl.innerHTML = '<img src="' + resp.svg_url + '" alt="QR Code" style="width:100%;height:100%">';
-  }
-  updateQRCountdown();
+async function generateQR(){
+  if(!canPerformProtectedAction()||['GENERATING','WAITING_FOR_SCAN'].includes(_qrState))return;
+  const g=++qhQrGeneration;qhQrPolling=false;qhQrState('GENERATING');
+  try{
+    const resp=await MichiAPI.qrPair(window.location.origin);if(!qhQrCurrent(g))return;
+    const expires=Date.parse(resp?.expires_at);
+    if(!qhValidTrackId(resp?.qr_code)||!Number.isFinite(expires)||resp.svg_url!=='/api/v1/pair/qr/'+resp.qr_code+'/svg')throw Error('Invalid QR response');
+    if(expires<=Date.now()){qhQrState('EXPIRED');return;}
+    _qrCode=resp.qr_code;_qrExpiresAt=new Date(expires);qhQrState('WAITING_FOR_SCAN');renderQR(resp);pollQRStatus();
+  }catch(_){if(qhQrCurrent(g))qhQrState('ERROR');}
 }
-
-function updateQRCountdown() {
-  var el = $('#qr-countdown');
-  if (!el || !_qrExpiresAt) return;
-  var now = new Date();
-  var diff = Math.max(0, Math.floor((_qrExpiresAt - now) / 1000));
-  if (diff <= 0) {
-    el.textContent = 'Expired';
-    return;
-  }
-  var m = Math.floor(diff / 60);
-  var s = diff % 60;
-  el.textContent = 'Expires in ' + m + 'm ' + s + 's';
+function renderQR(resp){
+  const el=$('#qr-svg');if(!el)return;
+  const g=qhQrGeneration,img=document.createElement('img');qhLocaleBind(img,'alt',()=>t('qh.link.qr.image'));img.src=resp.svg_url;img.referrerPolicy='no-referrer';
+  img.addEventListener('error',()=>{if(qhQrCurrent(g)&&_qrState==='WAITING_FOR_SCAN')qhQrState('ERROR');});
+  el.replaceChildren(img);updateQRCountdown();
 }
-
-function pollQRStatus() {
-  if (_qrTimer) clearInterval(_qrTimer);
-  _qrTimer = setInterval(async function () {
-    if (!_qrCode || _qrState !== 'WAITING_FOR_SCAN') { clearInterval(_qrTimer); return; }
-    updateQRCountdown();
-    if (_qrExpiresAt && new Date() > _qrExpiresAt) {
-      clearInterval(_qrTimer);
-      _qrState = 'EXPIRED';
-      var el = $('#qr-countdown');
-      if (el) el.textContent = 'Expired';
-      showToast(t('error.qr_expired'), true);
-      return;
-    }
-
-    try {
-      var st = await MichiAPI.qrStatus(_qrCode);
-      if (st.status === 'claimed' || st.claimed === true) {
-        clearInterval(_qrTimer);
-        _qrState = 'CLAIMED';
-        var connected = $('#qr-connected');
-        var svgEl = $('#qr-svg');
-        var countdown = $('#qr-countdown');
-        if (svgEl) svgEl.innerHTML = '';
-        if (countdown) countdown.textContent = 'Paired successfully';
-        if (connected) connected.classList.remove('hidden');
-        showToast('Device paired successfully');
-        loadEcosystemDevices();
-      }
-    } catch (e) {}
-  }, 1500);
+function updateQRCountdown(){
+  if(_qrState!=='WAITING_FOR_SCAN'||!_qrExpiresAt)return;
+  const diff=Math.ceil((_qrExpiresAt-Date.now())/1000);if(diff<=0){qhQrState('EXPIRED');return;}
+  const el=$('#qr-countdown');if(el){el.textContent=t('qh.link.qr.remaining',{seconds:diff});el.dataset.state='WAITING_FOR_SCAN';}
 }
-
-function resetQR() {
-  _qrCode = null;
-  _qrExpiresAt = null;
-  _qrState = 'IDLE';
-  if (_qrTimer) { clearInterval(_qrTimer); _qrTimer = null; }
-  var container = $('#qr-code-container');
-  var empty = $('#qr-empty');
-  var connected = $('#qr-connected');
-  if (container) container.classList.add('hidden');
-  if (empty) empty.classList.remove('hidden');
-  if (connected) connected.classList.add('hidden');
+function pollQRStatus(){
+  if(_qrTimer!==null)clearInterval(_qrTimer);
+  const g=qhQrGeneration;
+  _qrTimer=setInterval(async()=>{
+    if(!qhQrCurrent(g)||_qrState!=='WAITING_FOR_SCAN')return;
+    updateQRCountdown();if(_qrState!=='WAITING_FOR_SCAN'||qhQrPolling)return;
+    const code=_qrCode;qhQrPolling=true;
+    try{
+      const st=await MichiAPI.qrStatus(code);
+      if(!qhQrCurrent(g)||_qrState!=='WAITING_FOR_SCAN'||code!==_qrCode)return;
+      if(st?.qr_code!==code)throw Error('QR mismatch');
+      if(st.status==='expired'&&st.claimed===false){qhQrState('EXPIRED');return;}
+      if(st.status==='claimed'&&st.claimed===true){qhQrState('CLAIMED');loadEcosystemDevices();return;}
+      if(st.status!=='waiting_for_scan'||st.claimed!==false)throw Error('Unknown QR state');
+    }catch(_){if(qhQrCurrent(g)&&_qrState==='WAITING_FOR_SCAN')qhQrState('ERROR');}
+    finally{if(qhQrCurrent(g))qhQrPolling=false;}
+  },1500);
 }
+function resetQR(){++qhQrGeneration;qhQrPolling=false;qhQrState('IDLE');}
 
 function updateServerUrlDisplay() {
   const inp = $('#server-url-input');
@@ -3382,70 +4077,82 @@ function updateServerUrlDisplay() {
   inp.value = window.location.origin;
 }
 
-function copyServerUrl() {
-  const inp = $('#server-url-input');
-  if (!inp) return;
-  if (!inp.value) updateServerUrlDisplay();
-  navigator.clipboard.writeText(inp.value).then(() => {
-    showToast(t('toast.copied'));
-  }).catch(() => {
-    inp.select();
-    document.execCommand('copy');
-    showToast(t('toast.copied'));
-  });
+async function copyServerUrl() {
+  const inp=$('#server-url-input');if(!inp)return false;
+  if(!inp.value)updateServerUrlDisplay();
+  const generation=AuthSession.generation,value=inp.value;
+  const current=()=>generation===AuthSession.generation&&inp.isConnected&&inp.value===value;
+  let copied=false;
+  try{if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');await navigator.clipboard.writeText(value);copied=true;}
+  catch(_){
+    if(!current())return false;
+    try{const focus=document.activeElement;inp.select();copied=document.execCommand('copy')===true;if(focus?.isConnected)focus.focus();}catch(_){copied=false;}
+  }
+  if(!current())return false;
+  const key=copied?'toast.copied':'common.error';showToast(t(key),!copied,key);return copied;
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhInvalidateLinkReads(){
+  _pairingSessionsReqSeq += 1;
+  _homeEnrollmentsReqSeq += 1;
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetLinkReads(){
+  ++qhLinkTestRead;++qhAircatRead;++qhLinkDevicesRead;qhLinkRevocations.clear();
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetLinkPresentation(){
+  for(const id of ['#ecosystem-devices','#michilink-self-test-results','#qh-link-test-summary','#aircat-status-panel','#qh-aircat-summary']){const el=$(id);if(el)qhLocaleValue(el,'');}
+  const devices=$('#ecosystem-devices');if(devices){qhLinkDeviceViews.delete(devices);devices.removeAttribute('aria-busy');}
+  const linkTest=$('#page-michilink button[data-qh-click="test-michi-link"]');if(linkTest)linkTest.disabled=false;
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetHomePresentation(){
+  if (typeof closeHomeEnrollmentQr === 'function') {
+    closeHomeEnrollmentQr();qhHomeMutations.clear();setHomePairingDiagnostic(null,'');setHomeEnrollmentFeedback(null,'');
+  }
+  for(const id of ['#michilink-home-roster-list','#discovery-status-panel']){const el=$(id);if(el)qhLocaleValue(el,'');}
+  var pinListEl = $('#pin-sessions-list');
+  if (pinListEl) {
+    qhLocaleText(pinListEl,'qh.compat.admin_help');
+  }
+  var pendingListEl = $('#home-pending-enrollments-list');
+  if (pendingListEl) {
+    qhLocaleText(pendingListEl,'qh.compat.admin_help');
+  }
 }
 
 // ── Playlists ────────────────────────────────────────────────────
-async function loadPlaylists() {
-  if (AuthSession.state !== 'authenticated') return;
-  try {
-    const raw = await MichiAPI.playlists();
-    const playlists = raw.playlists || [];
-    renderPlaylists(playlists);
-    const el = $('#playlist-count');
-    if (el) el.textContent = playlists.length + ' playlist(s)';
-
-    const smartList = $('#smart-playlists-list');
-    if (smartList) {
-      const smartOnes = playlists.filter(function (p) { return p.description && p.description.indexOf('Smart playlist') === 0; });
-      renderSmartList(smartOnes);
-    }
-  } catch (e) { console.warn('playlists failed:', e.message); }
+let qhPlaylistsRead=0;
+async function loadPlaylists(){
+  if(AuthSession.state!=='authenticated')return;
+  const epoch=qhLibraryEpoch,read=++qhPlaylistsRead,current=()=>epoch===qhLibraryEpoch&&read===qhPlaylistsRead&&AuthSession.state==='authenticated';
+  for(const id of ['#playlists-list','#smart-playlists-list'])renderEmpty($(id),fluentIcon('clock'),t('common.loading'),'','common.loading');
+  const count=$('#playlist-count');if(count)count.textContent='—';
+  try{const raw=await MichiAPI.playlists();if(!current())return;if(!Array.isArray(raw?.playlists)||raw.playlists.some(p=>!qhValidTrackId(p?.id)))throw Error('Unconfirmed playlists');
+    renderPlaylists(raw.playlists);if(count)count.textContent=String(raw.playlists.length);renderSmartList(raw.playlists.filter(p=>typeof p.description==='string'&&p.description.startsWith('Smart playlist')));
+  }catch(_){if(current())for(const id of ['#playlists-list','#smart-playlists-list']){const el=$(id);if(!el)continue;renderEmpty(el,fluentIcon('warning'),t('common.error'),'','common.error');const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadPlaylists);el.append(retry);}}
 }
-
-function renderPlaylists(playlists) {
-  const container = $('#playlists-list');
-  if (!container) return;
-  if (!playlists || playlists.length === 0) {
-    renderEmpty(container, '📋', t('empty.no_playlists'), '');
-    return;
-  }
-  container.innerHTML = playlists.map(function (p) {
-    return '<div class="playlist-item" onclick="openPlaylistTracks(\'' + p.id + '\',\'' + esc(p.name) + '\')">' +
-      '<div class="info"><div class="name">' + esc(p.name) + '</div>' +
-      (p.description ? '<div class="desc">' + esc(p.description) + '</div>' : '') +
-      '</div>' +
-      '<div class="meta" style="display:flex;gap:6px;align-items:center">' +
-      '<span>' + (p.track_count || 0) + ' tracks</span>' +
-      '<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();exportPlaylistM3U(\'' + p.id + '\')">M3U</button>' +
-      '<button class="btn btn-sm btn-ghost" onclick="event.stopPropagation();confirmDeletePlaylist(\'' + p.id + '\',\'' + esc(p.name) + '\')">✕</button>' +
-      '</div>' +
-      '</div>';
-  }).join('');
-}
-
-async function openPlaylistTracks(id, name) {
-  try {
-    const raw = await MichiAPI.playlistTracks(id);
-    const tracks = raw.tracks || [];
-    State.tracks = tracks;
-    renderTracks(tracks, 'library-table');
-    showSection('library');
-    showToast('Viewing playlist: ' + name + ' (' + tracks.length + ' tracks)');
-  } catch (e) {
-    showToast('Failed to load playlist: ' + e.message, true);
+function qhRenderPlaylistCards(playlists,container){
+  if(!container)return;if(!playlists?.length){renderEmpty(container,fluentIcon('list'),t('empty.no_playlists'),'','empty.no_playlists');return;}
+  container.replaceChildren();const epoch=qhLibraryEpoch;
+  for(const p of playlists){if(!qhValidTrackId(p.id))continue;
+    const card=document.createElement('div');card.className='playlist-item qh-playlist-card';
+    const open=document.createElement('button');open.type='button';open.className='qh-playlist-open';open.innerHTML=fluentIcon('list')+'<span><strong>'+esc(p.name||'—')+'</strong><span>'+esc(p.description||'')+'</span></span>';
+    const current=()=>epoch===qhLibraryEpoch&&AuthSession.state==='authenticated'&&card.isConnected;
+    open.addEventListener('click',()=>{if(current())openPlaylistTracks(p.id,p.name);});card.append(open);
+    const meta=document.createElement('span');meta.className='qh-playlist-count';meta.textContent=Number.isSafeInteger(p.track_count)&&p.track_count>=0?String(p.track_count):'—';card.append(meta);
+    const exportBtn=document.createElement('button');exportBtn.type='button';exportBtn.dataset.qhAction='playlists.export';exportBtn.className='btn btn-ghost';exportBtn.textContent='M3U';exportBtn.addEventListener('click',()=>{if(current())exportPlaylistM3U(p.id);});card.append(exportBtn);
+    const edit=document.createElement('button');edit.type='button';edit.className='btn btn-ghost';edit.dataset.qhPlaylistEdit=p.id;qhLocaleLabel(edit,'qh.playlist.edit',' '+(p.name||''));qhLocaleText(edit,'qh.playlist.edit');edit.addEventListener('click',()=>{if(current())qhOpenPlaylistEditor(p,edit);});card.append(edit);
+    const del=document.createElement('button');del.type='button';del.dataset.qhAction='playlists.delete';del.className='btn btn-ghost';del.innerHTML=fluentIcon('delete');qhLocaleLabel(del,'common.delete',' '+(p.name||''));del.addEventListener('click',()=>{if(current())confirmDeletePlaylist(p.id,p.name);});card.append(del);container.append(card);
   }
 }
+function renderPlaylists(playlists){qhRenderPlaylistCards(playlists,$('#playlists-list'));}
+async function openPlaylistTracks(id,name){if(!qhValidTrackId(id))return;return qhOpenLibraryView('playlist',{id,name},()=>MichiAPI.playlistTracks(id));}
 
 function exportPlaylistM3U(id) {
   if (!canPerformProtectedAction()) return;
@@ -3454,432 +4161,401 @@ function exportPlaylistM3U(id) {
 
 function confirmDeletePlaylist(id, name) {
   if (!canPerformProtectedAction()) return;
-  showModal('Delete Playlist', 'Are you sure you want to delete playlist "' + name + '"?', 'Delete', async function () {
+  if(!qhValidTrackId(id))return;const epoch=qhLibraryEpoch;
+  showModal(()=>t('common.delete'),()=>t('qh.legacy.delete_playlist',{name}),()=>t('common.delete'), async function () {
+    if(epoch!==qhLibraryEpoch||AuthSession.state!=='authenticated')return;
     try {
-      await MichiAPI.deletePlaylist(id);
-      showToast('Playlist deleted');
+      const raw=await MichiAPI.deletePlaylist(id);
+      if(epoch!==qhLibraryEpoch||AuthSession.state!=='authenticated')return;
+      if(raw?.status!=='deleted')throw Error('Unconfirmed deletion');
+      showToast(t('toast.deleted'),false,'toast.deleted');
+      qhRemoveLibraryPlaylist(id);
       loadPlaylists();
-    } catch (e) {
-      showToast('Failed to delete playlist: ' + e.message, true);
+    } catch (_) {
+      if(epoch===qhLibraryEpoch&&AuthSession.state==='authenticated')showToast(t('common.error'),true,'common.error');
     }
   });
 }
 
-function renderSmartList(playlists) {
-  const container = $('#smart-playlists-list');
-  if (!container) return;
-  if (!playlists || playlists.length === 0) {
-    container.innerHTML = '<p style="color:var(--text-dim);font-size:.82rem;padding:12px 0">' + t('empty.no_playlists') + '</p>';
-    return;
-  }
-  container.innerHTML = playlists.map(function (p) {
-    return '<div class="playlist-item" onclick="openPlaylistTracks(\'' + p.id + '\',\'' + esc(p.name) + '\')">' +
-      '<div class="info"><div class="name">' + esc(p.name) + '</div>' +
-      '<div class="desc">' + esc(p.description || '') + '</div></div>' +
-      '<div class="meta">' + (p.track_count || 0) + ' tracks</div>' +
-      '</div>';
-  }).join('');
-}
+function renderSmartList(playlists){qhRenderPlaylistCards(playlists,$('#smart-playlists-list'));}
 
+const QH_PLAYLIST_TABS=['browse','smart','backup'];
 function switchPlaylistTab(tab) {
-  $$('.tab[data-tab]').forEach(function (b) { b.classList.remove('active'); });
-  var btn = $('.tab[data-tab="' + tab + '"]');
-  if (btn) btn.classList.add('active');
-  $$('[id^="playlist-tab-"]').forEach(function (t) { t.classList.add('hidden'); });
-  var pane = $('#playlist-tab-' + tab);
-  if (pane) pane.classList.remove('hidden');
-
-  if (tab === 'browse') loadPlaylists();
+  if(!QH_PLAYLIST_TABS.includes(tab))return;
+  if(tab!=='browse')qhResetPlaylistEditor();
+  $$('#qh-playlist-tabs [role="tab"]').forEach(b=>{
+    const selected=b.dataset.tab===tab;b.classList.toggle('active',selected);
+    b.setAttribute('aria-selected',String(selected));b.tabIndex=selected?0:-1;
+  });
+  for(const key of QH_PLAYLIST_TABS){const pane=$('#playlist-tab-'+key);if(pane)pane.classList.toggle('hidden',key!==tab);}
+  if(tab==='browse')loadPlaylists();
 }
+function qhPlaylistTabKey(e){
+  const button=e.target.closest('#qh-playlist-tabs [role="tab"]');if(!button)return;
+  const index=QH_PLAYLIST_TABS.indexOf(button.dataset.tab);if(index<0)return;
+  let next;if(e.key==='ArrowRight')next=(index+1)%3;else if(e.key==='ArrowLeft')next=(index+2)%3;else if(e.key==='Home')next=0;else if(e.key==='End')next=2;else return;
+  e.preventDefault();switchPlaylistTab(QH_PLAYLIST_TABS[next]);$('#qh-playlist-tab-'+QH_PLAYLIST_TABS[next])?.focus();
+}
+document.addEventListener('keydown',qhPlaylistTabKey);
 
-document.addEventListener('DOMContentLoaded', function () {
-  var ruleSelect = $('#smart-rule');
-  if (ruleSelect) {
-    ruleSelect.addEventListener('change', function () {
-      var row = $('#smart-param-row');
-      var label = $('#smart-param-label');
-      var input = $('#smart-param');
-      if (!row || !label || !input) return;
-      var val = ruleSelect.value;
-      if (val === 'by_genre') {
-        row.style.display = 'flex';
-        label.textContent = 'Genre';
-        input.placeholder = 'e.g. Jazz';
-      } else if (val === 'by_year') {
-        row.style.display = 'flex';
-        label.textContent = 'Year';
-        input.placeholder = 'e.g. 2024';
-      } else {
-        row.style.display = 'none';
-      }
-    });
-  }
-});
+function qhRenderSmartRule(){
+  const rule=$('#smart-rule'),row=$('#smart-param-row'),label=$('#smart-param-label'),input=$('#smart-param');
+  if(!rule||!row||!label||!input)return;
+  const key=rule.value==='by_genre'?'qh.ui.genre':rule.value==='by_year'?'qh.ui.year':null;
+  row.style.display=key?'flex':'none';
+  if(key){label.dataset.i18n=key;label.textContent=t(key);qhLocaleBind(input,'placeholder',()=>t(key)+' · '+(key==='qh.ui.genre'?'Jazz':'2024'));}
+  else {qhLocaleBindings.get(input)?.delete('placeholder');input.placeholder='';}
+}
+document.addEventListener('DOMContentLoaded',()=>{$('#smart-rule')?.addEventListener('change',qhRenderSmartRule);qhRenderSmartRule();});
 
+// The WebUI editor never treats an accepted write as proof of persisted metadata.
+let qhPlaylistEditor=null,qhPlaylistWrite=null;
+function qhPlaylistMetadata(p){return qhValidTrackId(p?.id)&&typeof p.name==='string'&&(p.description==null||typeof p.description==='string');}
+function qhPlaylistFieldsEqual(p,name,description){return qhPlaylistMetadata(p)&&p.name===name&&(p.description??'')===description;}
+function qhResetPlaylistEditor(restore=false){
+  const old=qhPlaylistEditor;qhPlaylistEditor=null;const form=$('#qh-playlist-editor');if(form){form.hidden=true;form.reset();}
+  for(const id of ['#qh-playlist-name','#qh-playlist-description','#qh-playlist-create-submit','#qh-playlist-update-submit','#qh-playlist-cancel']){const el=$(id);if(el)el.disabled=false;}
+  const message=$('#qh-playlist-editor-result');if(message)qhLocaleValue(message,'');
+  if(restore){const target=old?.trigger?.isConnected?old.trigger:$('#qh-playlist-new');target?.focus();}
+}
+function qhOpenPlaylistEditor(p,trigger){
+  if(!canPerformProtectedAction()||qhPlaylistWrite||!$('#qh-playlist-editor')||(p&&!qhPlaylistMetadata(p)))return;
+  if(qhPlaylistEditor){$('#qh-playlist-name')?.focus();return;}
+  if(p&&$('#playlist-tab-browse')?.classList.contains('hidden')) switchPlaylistTab('browse');
+  qhResetPlaylistEditor();
+  qhPlaylistEditor={epoch:qhLibraryEpoch,original:p?{id:p.id,name:p.name,description:p.description??''}:null,trigger};
+  const name=$('#qh-playlist-name'),desc=$('#qh-playlist-description');name.value=p?.name??'';desc.value=p?.description??'';
+  // Preserve the server's Smart playlist provenance marker; metadata editing cannot erase it.
+  desc.readOnly=!!p&&typeof p.description==='string'&&p.description.startsWith('Smart playlist');
+  $('#qh-playlist-create-submit').hidden=!!p;$('#qh-playlist-update-submit').hidden=!p;
+  const title=$('#qh-playlist-editor-title');title.dataset.i18n=p?'qh.playlist.edit':'qh.playlist.new_empty';qhLocaleText(title,title.dataset.i18n);$('#qh-playlist-editor').hidden=false;name.focus();
+}
 async function createPlaylist(name, description) {
-  if (!canPerformProtectedAction()) return;
-  try {
-    var res = await MichiAPI.createPlaylist(name, description);
-    showToast('Playlist created');
-    loadPlaylists();
-    return res;
-  } catch (e) {
-    showToast('Failed to create playlist: ' + e.message, true);
-  }
+  if(!canPerformProtectedAction()||qhPlaylistWrite)return;
+  name=typeof name==='string'?name.trim():'';description=typeof description==='string'?description:'';
+  if(!name)return;
+  const epoch=qhLibraryEpoch,token={};qhPlaylistWrite=token;const current=()=>qhLinkCurrent(epoch)&&qhPlaylistWrite===token;
+  try{
+    const response=await MichiAPI.createPlaylist(name,description);if(!current())return;
+    const p=response?.playlist;if(!qhPlaylistFieldsEqual(p,name,description))throw Error('Unconfirmed playlist creation');
+    const read=await MichiAPI.playlist(p.id);if(!current())return;
+    if(read?.playlist?.id!==p.id||!qhPlaylistFieldsEqual(read.playlist,name,description))throw Error('Unconfirmed playlist readback');
+    showToast(t('toast.created'),false,'toast.created');await loadPlaylists();return current()?read.playlist:undefined;
+  }catch(_){if(current()){showToast(t('qh.music.playlist_uncertain'),true,'qh.music.playlist_uncertain');await loadPlaylists();}}
+  finally{if(qhPlaylistWrite===token)qhPlaylistWrite=null;}
 }
 window.createPlaylist = createPlaylist;
 
-async function updatePlaylist(id, body) {
-  if (!canPerformProtectedAction()) return;
-  try {
-    var res = await MichiAPI.updatePlaylist(id, body);
-    showToast('Playlist updated');
-    loadPlaylists();
-    return res;
-  } catch (e) {
-    showToast('Failed to update playlist: ' + e.message, true);
-  }
+async function updatePlaylist(id, body, expected) {
+  if(!canPerformProtectedAction()||qhPlaylistWrite||!qhValidTrackId(id))return;
+  if(!body||typeof body!=='object'||(body.name!==undefined&&typeof body.name!=='string')||(body.description!==undefined&&typeof body.description!=='string'))return;
+  if(body.name!==undefined&&!body.name.trim())return;
+  const epoch=qhLibraryEpoch,token={};qhPlaylistWrite=token;const current=()=>qhLinkCurrent(epoch)&&qhPlaylistWrite===token;
+  try{
+    const before=await MichiAPI.playlist(id);if(!current())return;
+    const original=before?.playlist;if(original?.id!==id||!qhPlaylistMetadata(original))throw Error('Unconfirmed playlist');
+    if(expected&&(!qhPlaylistFieldsEqual(original,expected.name,expected.description)||expected.id!==id))throw Error('Playlist changed');
+    const name=body.name===undefined?original.name:body.name.trim(),description=body.description===undefined?(original.description??''):body.description;
+    if(original.description?.startsWith('Smart playlist')&&description!==original.description)throw Error('Smart provenance');
+    const response=await MichiAPI.updatePlaylist(id,body.name===undefined?undefined:name,body.description===undefined?undefined:description);if(!current())return;
+    if(response?.status!=='ok'||response.playlist?.id!==id||!qhPlaylistFieldsEqual(response.playlist,name,description))throw Error('Unconfirmed update');
+    const read=await MichiAPI.playlist(id);if(!current())return;
+    if(read?.playlist?.id!==id||!qhPlaylistFieldsEqual(read.playlist,name,description))throw Error('Unconfirmed readback');
+    qhRenameLibraryPlaylist(id,name);
+    showToast(t('toast.updated'),false,'toast.updated');await loadPlaylists();return current()?read.playlist:undefined;
+  }catch(_){if(current()){showToast(t('common.error'),true,'common.error');await loadPlaylists();}}
+  finally{if(qhPlaylistWrite===token)qhPlaylistWrite=null;}
 }
 window.updatePlaylist = updatePlaylist;
 
+async function qhSubmitPlaylistEditor(event){
+  event.preventDefault();const editor=qhPlaylistEditor;
+  if(!editor||editor.epoch!==qhLibraryEpoch||qhPlaylistWrite||editor.submitted||!canPerformProtectedAction())return;
+  const name=$('#qh-playlist-name').value.trim(),description=$('#qh-playlist-description').value;
+  if(!name){showToast(t('error.please_enter_name'),true,'error.please_enter_name');return;}
+  editor.submitted=true;const form=$('#qh-playlist-editor');for(const el of form.querySelectorAll('input,textarea,button'))el.disabled=true;
+  qhLocaleText($('#qh-playlist-editor-result'),'common.loading');
+  const result=editor.original?await updatePlaylist(editor.original.id,{name,description},editor.original):await createPlaylist(name,description);
+  if(qhPlaylistEditor!==editor||!qhLinkCurrent(editor.epoch))return;
+  if(result){qhResetPlaylistEditor(true);return;}
+  // A network error may have committed. Do not retry an ambiguous mutation from the same form.
+  qhLocaleText($('#qh-playlist-editor-result'),editor.original?'qh.playlist.update_uncertain':'qh.music.playlist_uncertain');$('#qh-playlist-cancel').disabled=false;
+}
+const qhPlaylistBound=new WeakSet();
+function qhBindPlaylistEditor(){
+  const form=$('#qh-playlist-editor');if(!form||qhPlaylistBound.has(form))return;qhPlaylistBound.add(form);
+  $('#qh-playlist-new')?.addEventListener('click',event=>qhOpenPlaylistEditor(null,event.currentTarget));
+  form.addEventListener('submit',qhSubmitPlaylistEditor);
+  $('#qh-playlist-cancel')?.addEventListener('click',()=>{if(!qhPlaylistWrite)qhResetPlaylistEditor(true);});
+  form.addEventListener('keydown',event=>{if(event.key==='Escape'&&!qhPlaylistWrite){event.preventDefault();event.stopPropagation();qhResetPlaylistEditor(true);}});
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',qhBindPlaylistEditor,{once:true});else qhBindPlaylistEditor();
+
+let qhSmartBusy=false;
 async function createSmartPlaylist() {
-  if (!canPerformProtectedAction()) return;
+  if (!canPerformProtectedAction()||qhSmartBusy) return;
   var name = $('#smart-name')?.value.trim();
   var rule = $('#smart-rule')?.value;
-  var limit = parseInt($('#smart-limit')?.value || '50');
-  if (!name) { showToast(t('error.please_enter_name'), true); return; }
+  var limitText = $('#smart-limit')?.value.trim() || '';
+  var limit = /^\d+$/.test(limitText) ? Number(limitText) : NaN;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+    showToast(t('qh.legacy.valid_limit'),true,'qh.legacy.valid_limit');
+    return;
+  }
+  if (!name) { showToast(t('error.please_enter_name'),true,'error.please_enter_name'); return; }
 
   var params = {};
   if (rule === 'by_genre' || rule === 'by_year') {
     var pval = $('#smart-param')?.value.trim();
-    if (!pval) { showToast(t('error.please_enter_value'), true); return; }
-    params[rule === 'by_genre' ? 'genre' : 'year'] = rule === 'by_year' ? parseInt(pval) || 2024 : pval;
+    if (!pval) { showToast(t('error.please_enter_value'),true,'error.please_enter_value'); return; }
+    if (rule === 'by_year') {
+      const year = /^\d+$/.test(pval) ? Number(pval) : NaN;
+      if (!Number.isSafeInteger(year) || year < 1 || year > 9999) {
+        showToast(t('qh.legacy.valid_year'),true,'qh.legacy.valid_year');
+        return;
+      }
+      params.year = year;
+    } else params.genre = pval;
   }
   params.limit = limit;
-
+  const epoch=qhLibraryEpoch,current=()=>epoch===qhLibraryEpoch&&AuthSession.state==='authenticated',button=$('#qh-smart-create'),result=$('#qh-smart-result');
+  qhSmartBusy=true;if(button)button.disabled=true;if(result)qhLocaleText(result,'common.loading');
   try {
-    await MichiAPI.smartPlaylist(name, rule, params);
-    showToast(t('toast.created'));
-    $('#smart-name').value = '';
-    loadPlaylists();
-    switchPlaylistTab('browse');
-  } catch (e) { showToast(e.message, true); }
+    const raw=await MichiAPI.smartPlaylist(name,rule,params);if(!current())return;
+    const id=raw?.playlist?.id;if(!qhValidTrackId(id))throw Error('Unconfirmed creation');
+    if($('#smart-name')?.value.trim()===name)$('#smart-name').value='';
+    // The backend counts attempted additions, not necessarily successful writes. Read the actual playlist.
+    let messageKey='qh.music.playlist_partial',messageVars;
+    try{const observed=await MichiAPI.playlistTracks(id);if(!current())return;if(observed?.playlist?.id===id&&qhTracksValid(observed)&&observed.tracks.length===raw.tracks_added){messageKey='qh.music.playlist_count';messageVars={n:observed.tracks.length};}}catch(_){}
+    if(!current())return;if(result)qhLocaleText(result,messageKey,messageVars);loadPlaylists();
+  }catch(_){if(current()&&result)qhLocaleText(result,'qh.music.playlist_uncertain');}
+  finally{if(current()){qhSmartBusy=false;if(button)button.disabled=false;}}
 }
 
 // ── History ──────────────────────────────────────────────────────
-let _historyOffset = 0;
+let _historyOffset = 0, qhHistoryRead=0, qhHistoryClearBusy=false;
 const _historyLimit = 50;
 
-async function loadHistory() {
-  if (AuthSession.state !== 'authenticated') return;
-  try {
-    const [list, stats] = await Promise.all([
-      MichiAPI.history({ limit: _historyLimit, offset: _historyOffset }),
-      MichiAPI.historyStats(),
-    ]);
-    renderHistory(list);
-    renderHistoryStats(stats);
-  } catch (e) { console.warn('history failed:', e.message); }
+function qhReadNotice(el,kind,retry){
+  if(!el)return;renderEmpty(el,fluentIcon(kind==='error'?'warning':'clock'),t(kind==='error'?'common.error':'common.loading'),'',kind==='error'?'common.error':'common.loading');
+  if(kind==='error'&&retry){const button=document.createElement('button');button.type='button';button.className='btn btn-ghost';qhLocaleText(button,'common.retry');button.addEventListener('click',()=>{if(button.isConnected&&AuthSession.state==='authenticated')retry();});el.append(button);}
 }
-
-function renderHistoryStats(stats) {
-  const el = $('#history-stats');
-  if (!el) return;
-  el.innerHTML =
-    '<div class="history-stat"><div class="stat-value">' + (stats?.total || 0) + '</div><div class="stat-label">Total Plays</div></div>' +
-    '<div class="history-stat"><div class="stat-value">' + (stats?.unique_tracks || 0) + '</div><div class="stat-label">Unique Tracks</div></div>' +
-    '<div class="history-stat"><div class="stat-value">' + (stats?.today || 0) + '</div><div class="stat-label">Today</div></div>' +
-    '<div class="history-stat"><div class="stat-value">' + (stats?.this_week || 0) + '</div><div class="stat-label">This Week</div></div>' +
-    '<div class="history-stat"><div class="stat-value">' + (stats?.this_month || 0) + '</div><div class="stat-label">This Month</div></div>';
+async function loadHistory(){
+  if(AuthSession.state!=='authenticated')return;
+  const epoch=qhLibraryEpoch,read=++qhHistoryRead,offset=_historyOffset,current=()=>epoch===qhLibraryEpoch&&read===qhHistoryRead&&AuthSession.state==='authenticated';
+  const listEl=$('#history-table'),statsEl=$('#history-stats'),pagination=$('#history-pagination');if(pagination)pagination.replaceChildren();
+  qhReadNotice(listEl,'loading');if(statsEl)qhLocaleText(statsEl,'common.loading');
+  const [list,stats]=await Promise.allSettled([MichiAPI.history({limit:_historyLimit,offset}),MichiAPI.historyStats()]);if(!current())return;
+  if(list.status==='fulfilled'&&Array.isArray(list.value?.history)&&Number.isSafeInteger(list.value.total)&&list.value.total>=0)renderHistory(list.value);
+  else qhReadNotice(listEl,'error',loadHistory);
+  if(stats.status==='fulfilled'&&stats.value&&typeof stats.value==='object')renderHistoryStats(stats.value);else if(statsEl)qhLocaleText(statsEl,'common.error');
 }
-
-function renderHistory(list) {
-  const container = $('#history-table');
-  if (!container) return;
-  const entries = list?.history || [];
-  if (entries.length === 0) {
-    renderEmpty(container, '🕐', t('empty.no_history'), '');
-    return;
+function renderHistoryStats(stats){
+  const el=$('#history-stats');if(!el)return;el.replaceChildren();
+  for(const [key,label] of [['total','total'],['unique_tracks','unique'],['today','today'],['this_week','week'],['this_month','month']]){const card=document.createElement('div');card.className='history-stat';const v=Number.isSafeInteger(stats?.[key])&&stats[key]>=0?stats[key]:'—';card.innerHTML='<div class="stat-value">'+v+'</div><div class="stat-label" data-i18n="qh.history.'+label+'">'+esc(t('qh.history.'+label))+'</div>';el.append(card);}
+}
+function renderHistory(list){
+  const container=$('#history-table'),pag=$('#history-pagination');if(!container)return;
+  if(pag)pag.replaceChildren();
+  const entries=list.history;if(!entries.length)renderEmpty(container,fluentIcon('history'),t('empty.no_history'),'','empty.no_history');
+  else{const table=document.createElement('table');table.className='qh-history-table';table.innerHTML='<thead><tr><th scope="col" data-i18n="qh.music.song">'+esc(t('qh.music.song'))+'</th><th scope="col" data-i18n="qh.history.played">'+esc(t('qh.history.played'))+'</th></tr></thead>';
+    const body=document.createElement('tbody');for(const e of entries){const row=document.createElement('tr'),song=document.createElement('td'),date=document.createElement('td');song.innerHTML='<div class="qh-song-copy"><strong>'+esc(e?.title||'—')+'</strong><span>'+esc([e?.artist,e?.album].filter(Boolean).join(' · ')||'—')+'</span></div>';qhLocaleBind(date,'textContent',()=>e?.played_at&&!Number.isNaN(new Date(e.played_at).getTime())?fmtDate(e.played_at):'—');row.append(song,date);body.append(row);}table.append(body);container.replaceChildren(table);
   }
-  let html = '<table><thead><tr><th>#</th><th>Title</th><th>Artist</th><th>Album</th><th>Played At</th></tr></thead><tbody>';
-  entries.forEach(function (e, i) {
-    html += '<tr>' +
-      '<td style="color:var(--text-dim)">' + (_historyOffset + i + 1) + '</td>' +
-      '<td class="track-title">' + esc(e.title) + '</td>' +
-      '<td class="track-artist">' + esc(e.artist || '—') + '</td>' +
-      '<td class="track-artist">' + esc(e.album || '—') + '</td>' +
-      '<td style="color:var(--text-dim);font-size:.75rem">' + fmtDate(e.played_at) + '</td>' +
-      '</tr>';
-  });
-  html += '</tbody></table>';
-  container.innerHTML = html;
-
-  const total = list?.total || 0;
-  const pages = Math.ceil(total / _historyLimit);
-  const pag = $('#history-pagination');
-  if (pag) {
-    let ph = '';
-    if (_historyOffset > 0) {
-      ph += '<button class="btn btn-sm btn-ghost" onclick="historyPage(' + Math.max(0, _historyOffset - _historyLimit) + ')">Prev</button>';
-    }
-    ph += '<span style="color:var(--text-dim);font-size:.75rem;padding:0 8px">Page ' + (Math.floor(_historyOffset / _historyLimit) + 1) + ' of ' + (pages || 1) + '</span>';
-    if (_historyOffset + _historyLimit < total) {
-      ph += '<button class="btn btn-sm btn-ghost" onclick="historyPage(' + (_historyOffset + _historyLimit) + ')">Next</button>';
-    }
-    pag.innerHTML = ph;
-  }
+  if(!pag)return;const button=(key,offset)=>{const b=document.createElement('button');b.type='button';b.className='btn btn-ghost';qhLocaleText(b,key);b.addEventListener('click',()=>{if(b.isConnected)historyPage(offset);});pag.append(b);};
+  if(_historyOffset>0)button('qh.history.prev',Math.max(0,_historyOffset-_historyLimit));
+  const text=document.createElement('span');qhLocaleText(text,'qh.history.page',{n:Math.floor(_historyOffset/_historyLimit)+1,total:Math.max(1,Math.ceil(list.total/_historyLimit))});pag.append(text);
+  if(_historyOffset+_historyLimit<list.total)button('qh.history.next',_historyOffset+_historyLimit);
 }
-
-function historyPage(offset) {
-  _historyOffset = offset;
-  loadHistory();
-}
+function historyPage(offset){if(!Number.isSafeInteger(offset)||offset<0||!canPerformProtectedAction())return;_historyOffset=offset;return loadHistory();}
 
 async function exportHistory() {
   if (!canPerformProtectedAction()) return;
+  const epoch=qhLibraryEpoch;
   try {
-    const data = await MichiAPI.exportHistory();
+    const data=await MichiAPI.exportHistory();if(!qhLinkCurrent(epoch))return;
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url;
     a.download = 'michi-history-' + new Date().toISOString().slice(0, 10) + '.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    showToast(t('toast.saved'));
-  } catch (e) { showToast(e.message, true); }
+    const url = URL.createObjectURL(blob);
+    try {
+      a.href = url;
+      document.body.appendChild(a);
+      a.click();
+    } finally {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+    showToast(t('toast.saved'),false,'toast.saved');
+  } catch (e) { if(qhLinkCurrent(epoch))showToast(t('common.error'),true,'common.error'); }
 }
 
-async function clearHistory() {
-  if (!canPerformProtectedAction()) return;
-  showModal('Clear History', 'Clear all play history? This cannot be undone.', 'Clear', async function () {
-    try {
-      await MichiAPI.clearHistory();
-      _historyOffset = 0;
-      loadHistory();
-      showToast(t('toast.deleted'));
-    } catch (e) { showToast(e.message, true); }
+async function clearHistory(){
+  if(!canPerformProtectedAction()||qhHistoryClearBusy)return;const epoch=qhLibraryEpoch;
+  showModal(()=>t('qh.history.clear'),()=>t('qh.history.clear_help'),()=>t('common.delete'),async()=>{
+    if(epoch!==qhLibraryEpoch||AuthSession.state!=='authenticated'||qhHistoryClearBusy)return;qhHistoryClearBusy=true;
+    try{const raw=await MichiAPI.clearHistory();if(epoch!==qhLibraryEpoch||AuthSession.state!=='authenticated')return;if(raw?.status!=='cleared')throw Error('Unconfirmed history clear');_historyOffset=0;await loadHistory();if(epoch===qhLibraryEpoch)showToast(t('toast.deleted'),false,'toast.deleted');}
+    catch(_){if(epoch===qhLibraryEpoch&&AuthSession.state==='authenticated')showToast(t('common.error'),true,'common.error');}finally{if(epoch===qhLibraryEpoch)qhHistoryClearBusy=false;}
   });
 }
 
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetHistoryReads(){++qhHistoryRead;qhHistoryClearBusy=false;}
+function qhResetSmartPresentation(){qhSmartBusy=false;const smartButton=$("#qh-smart-create");if(smartButton)smartButton.disabled=false;for(const id of ["#smart-name","#smart-param"]){const el=$(id);if(el)el.value="";}const smartResult=$("#qh-smart-result");if(smartResult)qhLocaleValue(smartResult,'');}
+function qhResetHistoryPresentation(){for(const id of ['#history-table','#history-stats','#history-pagination']){const el=$(id);if(el)qhLocaleValue(el,'');}}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetHistoryOffset(){
+  _historyOffset=0;
+}
+
+function qhResetPlaylistSession(){++qhPlaylistsRead;qhPlaylistWrite=null;qhResetPlaylistEditor();}
+
 // ── Room Groups ──────────────────────────────────────────────────
-async function loadRoomGroups() {
-  if (AuthSession.state !== 'authenticated') return;
-  try {
-    var raw = await MichiAPI.roomGroups();
-    var groups = raw.groups || [];
-    var container = $('#room-groups-list');
-    if (!container) return;
-    if (groups.length === 0) {
-      container.innerHTML = '<div class="empty-state"><p><strong>' + t('empty.no_groups') + '</strong></p></div>';
-      return;
-    }
-    container.innerHTML = groups.map(function (g) {
-      var modeIcons = { party: '🔥', relax: '🌙', custom: '⚙' };
-      var icon = modeIcons[g.mode] || '📡';
-      var status = g.active
-        ? '<span class="badge stable">Active</span>'
-        : '<span class="badge disabled">Inactive</span>';
-      return '<div class="chain-item" style="cursor:default">' +
-        '<div style="font-size:1.2rem">' + icon + '</div>' +
-        '<div class="info"><div class="name">' + esc(g.name) + ' ' + status + '</div>' +
-        '<div class="meta">' + g.receiver_ids.length + ' receivers · Mode: ' + g.mode + '</div></div>' +
-        '<div style="display:flex;gap:4px">' +
-        (g.active
-          ? '<button class="btn btn-sm btn-ghost" onclick="deactivateRoomGroup(\'' + g.id + '\')">Stop</button>'
-          : '<button class="btn btn-sm btn-primary" onclick="activateRoomGroup(\'' + g.id + '\')">Play</button>') +
-        '<button class="btn btn-sm btn-ghost" onclick="deleteRoomGroup(\'' + g.id + '\')">✕</button>' +
-        '</div></div>';
-    }).join('');
-  } catch (e) { console.warn('room groups:', e.message); }
+let qhRoomRead=0,qhRoomPickerRead=0,qhRoomBusy=false;
+const qhRoomMutations=new Set();
+function qhRoomEligible(d){return typeof d?.receiver_id==='string'&&!!d.receiver_id.trim()&&!d.receiver_id.includes(',')&&d.paired===true&&d.revoked===false&&d.authenticated===true;}
+async function qhRoomChoices(){const raw=await MichiAPI.receivers();if(!Array.isArray(raw?.receivers))throw Error('Unconfirmed receivers');const counts=new Map();for(const d of raw.receivers)if(typeof d?.receiver_id==='string')counts.set(d.receiver_id,(counts.get(d.receiver_id)||0)+1);return raw.receivers.filter(d=>qhRoomEligible(d)&&counts.get(d.receiver_id)===1);}
+async function qhLoadRoomPicker(){
+  if(!canPerformProtectedAction()||qhRoomBusy)return;const box=$('#qh-room-picker'),input=$('#rg-receivers');if(!box||!input)return;
+  const epoch=qhLibraryEpoch,read=++qhRoomPickerRead,current=()=>qhLinkCurrent(epoch)&&read===qhRoomPickerRead;qhLinkMessage(box,'common.loading');
+  try{const list=await qhRoomChoices();if(!current())return;box.replaceChildren();const selected=new Set(input.value.split(',').map(x=>x.trim()).filter(Boolean));
+    if(!list.length){qhLinkMessage(box,'qh.room.none');return;}
+    for(const d of list){const label=document.createElement('label');label.className='qh-room-option';const check=document.createElement('input');check.type='checkbox';check.checked=selected.has(d.receiver_id);const copy=document.createElement('span');qhLocaleBind(copy,'textContent',()=> (d.name||d.receiver_id)+' · '+t(d.presence==='verified_online'?'qh.room.present':'qh.room.unverified'));label.append(check,copy);check.addEventListener('change',()=>{if(!current()||!label.isConnected)return;const ids=new Set(input.value.split(',').map(x=>x.trim()).filter(Boolean));if(check.checked)ids.add(d.receiver_id);else ids.delete(d.receiver_id);input.value=[...ids].join(', ');});box.append(label);}
+    const missing=[...selected].filter(id=>!list.some(d=>d.receiver_id===id));if(missing.length){const warning=document.createElement('p');qhLocaleText(warning,'qh.room.selection_changed');box.append(warning);}
+  }catch(_){if(current())qhLinkMessage(box,'common.error');}
 }
-
-async function createRoomGroup() {
-  if (!canPerformProtectedAction()) return;
-  var name = $('#rg-name')?.value.trim();
-  var mode = $('#rg-mode')?.value;
-  var recvs = $('#rg-receivers')?.value.trim();
-  if (!name) { showToast(t('error.please_enter_name'), true); return; }
-  var ids = recvs ? recvs.split(',').map(function (s) { return s.trim(); }).filter(Boolean) : [];
-  try {
-    await MichiAPI.createRoomGroup({ name, mode, receiver_ids: ids });
-    $('#rg-name').value = '';
-    $('#rg-receivers').value = '';
-    loadRoomGroups();
-    showToast(t('toast.created'));
-  } catch (e) { showToast(e.message, true); }
+async function loadRoomGroups(){
+  if(AuthSession.state!=='authenticated')return;const epoch=qhLibraryEpoch,read=++qhRoomRead,current=()=>qhLinkCurrent(epoch)&&read===qhRoomRead;const box=$('#room-groups-list');if(!box)return;qhLinkMessage(box,'common.loading');
+  try{const raw=await MichiAPI.roomGroups();if(!current())return;if(!Array.isArray(raw?.groups)||raw.groups.some(g=>!qhValidTrackId(g?.id)||!Array.isArray(g.receiver_ids)))throw Error('Unconfirmed groups');box.replaceChildren();
+    if(!raw.groups.length){renderEmpty(box,fluentIcon('devices'),t('empty.no_groups'),'','empty.no_groups');return;}
+    for(const g of raw.groups){const row=document.createElement('div');row.className='chain-item qh-link-device';const info=document.createElement('div');info.className='info';const name=document.createElement('strong');name.textContent=g.name||'—';const state=document.createElement('p');state.className='meta';qhLocaleBind(state,'textContent',()=>t(g.active===true?'qh.room.some_active':g.active===false?'qh.room.inactive':'qh.link.device.unknown')+' · '+g.receiver_ids.length);info.append(name,state);row.append(info);
+      for(const [icon,label,fn] of [[g.active===true?'stop':'play',g.active===true?'qh.room.stop':'qh.room.start',()=>g.active===true?deactivateRoomGroup(g.id):activateRoomGroup(g.id)],[ 'delete','common.delete',()=>deleteRoomGroup(g.id,g.name)]]){const btn=document.createElement('button');btn.type='button';btn.className='btn btn-ghost';btn.innerHTML=fluentIcon(icon);qhLocaleLabel(btn,label);btn.disabled=g.active!==true&&g.active!==false&&icon!=='delete';if(icon==='delete')btn.dataset.qhAction='rooms.delete';else if(g.active===true)btn.dataset.qhAction='rooms.deactivate';else if(g.active===false)btn.dataset.qhAction='rooms.activate';btn.addEventListener('click',()=>{if(current()&&row.isConnected)fn();});row.append(btn);}box.append(row);}
+  }catch(_){if(current()){box.replaceChildren(qhLocaleNode('p','','common.error'));const btn=document.createElement('button');btn.type='button';btn.className='btn btn-ghost';btn.dataset.i18n='common.retry';btn.textContent=t('common.retry');btn.addEventListener('click',loadRoomGroups);box.append(btn);}}
 }
-
-async function activateRoomGroup(id) {
-  if (!canPerformProtectedAction()) return;
-  try {
-    var resp = await MichiAPI.activateRoomGroup(id);
-    loadRoomGroups();
-    if (resp.status === 'already_active') {
-      showToast('Room group is already active');
-    } else if (resp.status === 'active') {
-      showToast('Room group active (' + resp.successful_receivers + '/' + resp.total_receivers + ' receivers)');
-    } else if (resp.status === 'partial') {
-      showToast('Room group partially active (' + resp.successful_receivers + '/' + resp.total_receivers + ' receivers)', true);
-    } else {
-      showToast('Failed to activate receivers in room group', true);
-    }
-  } catch (e) {
-    showToast('Failed to activate room group: ' + e.message, true);
-    loadRoomGroups();
-  }
+async function createRoomGroup(){
+  if(!canPerformProtectedAction()||qhRoomBusy)return;const name=$('#rg-name')?.value.trim(),mode=$('#rg-mode')?.value,input=$('#rg-receivers');const ids=(input?.value||'').split(',').map(x=>x.trim()).filter(Boolean);const result=$('#qh-room-result'),button=$('#qh-room-create');
+  if(!name||!['relax','party','custom'].includes(mode)||!ids.length||new Set(ids).size!==ids.length){qhLinkMessage(result,'qh.room.invalid');return;}
+  const epoch=qhLibraryEpoch;qhRoomBusy=true;if(button)button.disabled=true;qhLinkMessage(result,'common.loading');
+  try{const list=await qhRoomChoices();if(!qhLinkCurrent(epoch))return;if(ids.some(id=>!list.some(d=>d.receiver_id===id))||$('#rg-name')?.value.trim()!==name||$('#rg-mode')?.value!==mode||(input?.value||'').split(',').map(x=>x.trim()).filter(Boolean).join(',')!==ids.join(',')){qhLinkMessage(result,'qh.room.selection_changed');return;}
+    const resp=await MichiAPI.createRoomGroup({name,mode,receiver_ids:ids});if(!qhLinkCurrent(epoch))return;const group=resp?.group;
+    if(!qhValidTrackId(group?.id)||group.name!==name||!Array.isArray(group.receiver_ids)||group.receiver_ids.length!==ids.length||!ids.every(id=>group.receiver_ids.includes(id)))throw Error('Unconfirmed group');
+    qhLinkMessage(result,'qh.room.created');if($('#rg-name')?.value.trim()===name)$('#rg-name').value='';if(input?.value.split(',').map(x=>x.trim()).filter(Boolean).join(',')===ids.join(','))input.value='';await loadRoomGroups();
+  }catch(_){if(qhLinkCurrent(epoch))qhLinkMessage(result,'qh.room.unconfirmed');}
+  finally{if(qhLinkCurrent(epoch)){qhRoomBusy=false;if(button)button.disabled=false;qhLoadRoomPicker();}}
 }
-
-async function deactivateRoomGroup(id) {
-  if (!canPerformProtectedAction()) return;
-  try {
-    await MichiAPI.deactivateRoomGroup(id);
-    loadRoomGroups();
-    showToast(t('toast.deactivated'));
-  } catch (e) { showToast(e.message, true); }
+async function qhRoomAction(id,action){
+  if(!canPerformProtectedAction()||!qhValidTrackId(id)||qhRoomMutations.has(id))return;const epoch=qhLibraryEpoch;qhRoomMutations.add(id);
+  const result=$('#qh-room-result');qhLinkMessage(result,'common.loading');
+  try{const reply=await MichiAPI[action](id);if(!qhLinkCurrent(epoch))return;
+    if(action==='deleteRoomGroup')qhLinkMessage(result,reply?.status==='deleted'?'toast.deleted':'qh.room.unconfirmed');
+    else if(action==='activateRoomGroup')qhLinkMessage(result,reply?.status==='active'||reply?.status==='already_active'?'qh.room.some_active':reply?.status==='partial'?'qh.room.partial':'qh.room.unconfirmed');
+    else qhLinkMessage(result,reply?.status==='deactivated'?'qh.room.stop_reported':reply?.status==='partial'?'qh.room.partial':'qh.room.unconfirmed');
+    await loadRoomGroups();
+  }catch(_){if(qhLinkCurrent(epoch))qhLinkMessage(result,'qh.room.unconfirmed');}
+  finally{if(qhLinkCurrent(epoch))qhRoomMutations.delete(id);}
 }
-
-async function deleteRoomGroup(id) {
-  if (!canPerformProtectedAction()) return;
-  try {
-    await MichiAPI.deleteRoomGroup(id);
-    loadRoomGroups();
-    showToast(t('toast.deleted'));
-  } catch (e) { showToast(e.message, true); }
-}
+async function activateRoomGroup(id){if(!canPerformProtectedAction())return;return qhRoomAction(id,'activateRoomGroup');}
+async function deactivateRoomGroup(id){if(!canPerformProtectedAction())return;return qhRoomAction(id,'deactivateRoomGroup');}
+async function deleteRoomGroup(id,name){if(!canPerformProtectedAction()||!qhValidTrackId(id))return;const epoch=qhLibraryEpoch;showModal(()=>t('common.delete'),()=>t('qh.room.delete.help')+' '+(name||''),()=>t('common.delete'),()=>{if(qhLinkCurrent(epoch))qhRoomAction(id,'deleteRoomGroup');});}
 
 // ── Broadcast & Sources ──────────────────────────────────────────
-async function loadSources() {
-  if (AuthSession.state !== 'authenticated') return;
-  try {
-    var raw = await MichiAPI.sources();
-    var sources = raw.sources || [];
-    var container = $('#sources-list');
-    var count = $('#sources-count');
-    if (count) count.textContent = sources.length + ' source(s)';
-    if (!container) return;
-    if (sources.length === 0) {
-      container.innerHTML = '<div class="empty-state"><p><strong>' + t('empty.no_sources') + '</strong></p></div>';
-      return;
+let qhSourceRead=0,qhEpisodeRead=0,qhSourceAddBusy=false;const qhSourceDeletes=new Set();
+async function loadSources(){
+  if(AuthSession.state!=='authenticated')return;const epoch=qhLibraryEpoch,read=++qhSourceRead,current=()=>epoch===qhLibraryEpoch&&read===qhSourceRead&&AuthSession.state==='authenticated';
+  const container=$('#sources-list'),count=$('#sources-count');if(count)count.textContent='—';qhReadNotice(container,'loading');
+  try{const raw=await MichiAPI.sources();if(!current())return;if(!Array.isArray(raw?.sources)||raw.sources.some(x=>!qhValidTrackId(x?.id)))throw Error('Unconfirmed sources');
+    const sources=raw.sources;if(count)count.textContent=String(sources.length);if(!container)return;
+    if(!sources.length){renderEmpty(container,fluentIcon('cast'),t('empty.no_sources'),'','empty.no_sources');const add=document.createElement('button');add.type='button';add.className='btn btn-ghost';add.dataset.i18n='common.add';add.textContent=t('common.add');add.addEventListener('click',()=>$('#source-url-input')?.focus());container.append(add);return;}
+    container.replaceChildren();for(const source of sources){
+      const card=document.createElement('div');card.className='chain-item qh-source-card';const kind={radio:'cast',podcast:'mic',directfile:'streaming'}[source.stream_type]||'question';
+      const title=document.createElement('div');title.className='qh-source-title';title.innerHTML=fluentIcon(kind)+'<span class="qh-song-copy"><strong>'+esc(source.name||source.url||'—')+'</strong><span></span></span>';const typeLine=title.querySelector('.qh-song-copy > span');qhLocaleBind(typeLine,'textContent',()=>[source.stream_type==='radio'?t('qh.source.radio_artist'):source.stream_type==='podcast'?t('qh.source.podcast_artist'):source.stream_type==='directfile'?t('qh.music.song'):'—',source.codec,source.genre].filter(Boolean).join(' · '));card.append(title);
+      const action=document.createElement('button');action.type='button';action.className='btn btn-ghost';qhLocaleText(action,source.stream_type==='podcast'?'qh.source.episodes':'qh.source.browser');action.disabled=source.enabled!==true;if(source.stream_type!=='podcast')action.dataset.qhAction='broadcast.play_source';action.addEventListener('click',()=>{if(current()&&card.isConnected){if(source.stream_type==='podcast')showEpisodes(source.id,source.name||source.url);else playSource(source.id);}});card.append(action);
+      const del=document.createElement('button');del.type='button';del.dataset.qhAction='broadcast.source_delete';del.className='btn btn-ghost';del.innerHTML=fluentIcon('delete');qhLocaleLabel(del,'common.delete',' '+(source.name||''));del.addEventListener('click',()=>{if(current()&&card.isConnected)deleteSource(source.id,source.name||source.url);});card.append(del);container.append(card);
     }
-    container.innerHTML = sources.map(function (s) {
-      var typeIcons = { radio: '📻', podcast: '🎙️', directfile: '🎵', unknown: '❓' };
-      var icon = typeIcons[s.stream_type] || '📡';
-      var statusDot = s.enabled ? '<span class="feature-dot on"></span>' : '<span class="feature-dot off"></span>';
-      var playUrl = (s.stream_type === 'podcast')
-        ? '<button class="btn btn-sm btn-ghost" onclick="showEpisodes(\'' + s.id + '\',\'' + esc(s.name || s.url) + '\')">Episodes</button>'
-        : '<button class="btn btn-sm btn-ghost" onclick="playSource(\'' + s.id + '\')">▶ Play</button>';
-      return '<div class="chain-item" style="cursor:default">' +
-        '<div style="font-size:1.3rem">' + icon + '</div>' +
-        '<div class="info"><div class="name">' + statusDot + ' ' + esc(s.name || s.url) + '</div>' +
-        '<div class="meta">' + s.stream_type + (s.codec ? ' · ' + s.codec : '') + (s.genre ? ' · ' + s.genre : '') + '</div></div>' +
-        '<div style="display:flex;gap:4px">' +
-        playUrl +
-        '<button class="btn btn-sm btn-ghost" onclick="deleteSource(\'' + s.id + '\')">✕</button>' +
-        '</div></div>';
-    }).join('');
-  } catch (e) { console.warn('sources:', e.message); }
+  }catch(_){if(current())qhReadNotice(container,'error',loadSources);}
 }
-
-async function addSource() {
-  if (!canPerformProtectedAction()) return;
-  var url = $('#source-url-input')?.value.trim();
-  if (!url) { showToast(t('error.please_enter_url'), true); return; }
-  try {
-    var resp = await MichiAPI.addSource(url);
-    $('#source-url-input').value = '';
-    var el = $('#source-add-result');
-    var msg = '✓ Added: ' + esc(resp.source?.name || resp.source?.stream_type || 'source');
-    if (resp.feed_status === 'fetch_failed') {
-      msg += ' (Feed fetch failed or unreachable)';
-    } else if (resp.episodes_imported !== undefined) {
-      msg += ' (' + resp.episodes_imported + ' episodes imported' + (resp.episodes_failed > 0 ? ', ' + resp.episodes_failed + ' failed' : '') + ')';
-    }
-    if (el) el.innerHTML = '<span style="color:var(--green)">' + msg + '</span>';
-    loadSources();
-    showToast(t('toast.created'));
-  } catch (e) { showToast(e.message, true); }
+async function addSource(){
+  if(!canPerformProtectedAction()||qhSourceAddBusy)return;const input=$('#source-url-input'),url=input?.value.trim();if(!url){showToast(t('error.please_enter_url'),true,'error.please_enter_url');return;}
+  const epoch=qhLibraryEpoch,current=()=>epoch===qhLibraryEpoch&&AuthSession.state==='authenticated',el=$('#source-add-result'),button=$('#qh-add-source');qhSourceAddBusy=true;if(button)button.disabled=true;if(el){el.dataset.state='loading';qhLocaleText(el,'common.loading');}
+  try{const raw=await MichiAPI.addSource(url);if(!current())return;if(!qhValidTrackId(raw?.source?.id))throw Error('Unconfirmed source');
+    if(input.value.trim()===url)input.value='';const partial=raw.feed_status==='fetch_failed'||(Number.isFinite(raw.episodes_failed)&&raw.episodes_failed>0);
+    if(el){el.dataset.state=partial?'warning':'ready';qhLocaleText(el,partial?'qh.source.partial':'toast.created');}
+    await loadSources();
+  }catch(_){if(current()&&el){el.dataset.state='error';qhLocaleText(el,'common.error');}}
+  finally{if(current()){qhSourceAddBusy=false;if(button)button.disabled=false;}}
 }
-
-async function deleteSource(id) {
-  if (!canPerformProtectedAction()) return;
-  try {
-    await MichiAPI.deleteSource(id);
-    loadSources();
-    showToast(t('toast.deleted'));
-  } catch (e) { showToast(e.message, true); }
+async function deleteSource(id,name){
+  if(!canPerformProtectedAction()||!qhValidTrackId(id)||qhSourceDeletes.has(id))return;const epoch=qhLibraryEpoch;
+  showModal(()=>t('common.delete'),()=>t('qh.source.delete_help',{name:name||id}),()=>t('common.delete'),async()=>{
+    if(epoch!==qhLibraryEpoch||AuthSession.state!=='authenticated'||qhSourceDeletes.has(id))return;qhSourceDeletes.add(id);
+    try{const raw=await MichiAPI.deleteSource(id);if(epoch!==qhLibraryEpoch||AuthSession.state!=='authenticated')return;if(raw?.status!=='deleted')throw Error('Unconfirmed deletion');qhCloseEpisodes();loadSources();showToast(t('toast.deleted'),false,'toast.deleted');}
+    catch(_){if(epoch===qhLibraryEpoch&&AuthSession.state==='authenticated')showToast(t('common.error'),true,'common.error');}finally{if(epoch===qhLibraryEpoch)qhSourceDeletes.delete(id);}
+  });
 }
+function qhCloseEpisodes(){++qhEpisodeRead;$('#episode-view')?.classList.add('hidden');const list=$('#episodes-list'),name=$('#episode-source-name');if(list)list.replaceChildren();if(name)name.textContent='';}
 
 async function updateEpisode(id, position_ms, played) {
   if (!canPerformProtectedAction()) return;
+  const epoch=qhLibraryEpoch;
   try {
-    return await MichiAPI.updateEpisode(id, position_ms, played);
+    const result=await MichiAPI.updateEpisode(id, position_ms, played);
+    if(qhLinkCurrent(epoch))return result;
   } catch (e) {
-    showToast('Failed to update episode: ' + e.message, true);
+    if(qhLinkCurrent(epoch))showToast(t('common.error'),true,'common.error');
   }
 }
 window.updateEpisode = updateEpisode;
-function playSource(id) {
-  var audio = getAudio();
-  audio.src = '/api/v1/stream/proxy/' + id;
-  audio.play().then(function() {
-    State.currentPodcastEpisode = null;
-    State.currentTrack = { title: 'Radio Stream (This Browser)', artist: 'Broadcast', id: id, duration_ms: 0 };
-    updateNowPlaying(State.currentTrack);
-    updateMiniPlayer(State.currentTrack);
-    updatePlayButtons();
-  }).catch(function (err) {
-    showToast(t('error.could_not_play', {msg: err.message}), true);
-  });
+let qhBroadcastPlayRead=0;
+function qhInvalidateBroadcastPlayback(){++qhBroadcastPlayRead;}
+function playSource(id){
+  if(!canPerformProtectedAction()||!qhValidTrackId(id))return;qhStartBrowserSource();const epoch=qhLibraryEpoch,read=++qhBroadcastPlayRead,audio=getAudio();audio.src='/api/v1/stream/proxy/'+id;const src=audio.src;
+  return audio.play().then(()=>{if(epoch!==qhLibraryEpoch||read!==qhBroadcastPlayRead||AuthSession.state!=='authenticated'||audio.src!==src)return;
+    qhSetBroadcastTrack('radio',id);updateNowPlaying(State.currentTrack);updateMiniPlayer(State.currentTrack);updatePlaybackControlsUI();updatePlayButtons();
+  }).catch(err=>{if(epoch===qhLibraryEpoch&&read===qhBroadcastPlayRead&&AuthSession.state==='authenticated')showToast(t('common.error'),true,'common.error');});
 }
-
-async function showEpisodes(sourceId, sourceName) {
-  var view = $('#episode-view');
-  var nameEl = $('#episode-source-name');
-  if (view) view.classList.remove('hidden');
-  if (nameEl) nameEl.textContent = 'Episodes: ' + sourceName;
-  try {
-    var raw = await MichiAPI.sourceEpisodes(sourceId);
-    var eps = raw.episodes || [];
-    var container = $('#episodes-list');
-    if (!container) return;
-    if (eps.length === 0) {
-      container.innerHTML = '<p style="color:var(--text-dim);font-size:.82rem;padding:12px 0">' + t('empty.no_episodes') + '</p>';
-      return;
-    }
-    container.innerHTML = eps.map(function (ep) {
-      var dur = ep.duration_secs ? Math.floor(ep.duration_secs / 60) + 'm' : '--';
-      var pos = ep.position_ms > 0 ? ' · ' + Math.floor(ep.position_ms / 1000) + 's' : '';
-      return '<div class="chain-item" style="cursor:default">' +
-        '<div style="font-size:1rem">🎙️</div>' +
-        '<div class="info"><div class="name">' + esc(ep.title) + '</div>' +
-        '<div class="meta">' + dur + pos + (ep.played ? ' · Played' : '') + '</div></div>' +
-        '<button class="btn btn-sm btn-ghost" title="Play in Browser" onclick="playEpisode(\'' + ep.id + '\', ' + (ep.position_ms || 0) + ')">▶ Browser</button>' +
-        '</div>';
-    }).join('');
-  } catch (e) { showToast(e.message, true); }
+async function showEpisodes(sourceId,sourceName){
+  if(!canPerformProtectedAction()||!qhValidTrackId(sourceId))return;const epoch=qhLibraryEpoch,read=++qhEpisodeRead,current=()=>epoch===qhLibraryEpoch&&read===qhEpisodeRead&&AuthSession.state==='authenticated';
+  const view=$('#episode-view'),name=$('#episode-source-name'),container=$('#episodes-list');view?.classList.remove('hidden');if(name)qhLocaleValue(name,sourceName||qhLocaleKey('qh.source.episodes'));qhReadNotice(container,'loading');
+  try{const raw=await MichiAPI.sourceEpisodes(sourceId);if(!current())return;if(!Array.isArray(raw?.episodes)||raw.episodes.some(x=>!qhValidTrackId(x?.id)))throw Error('Unconfirmed episodes');if(!container)return;
+    if(!raw.episodes.length){renderEmpty(container,fluentIcon('mic'),t('empty.no_episodes'),'','empty.no_episodes');return;}
+    container.replaceChildren();for(const ep of raw.episodes){const card=document.createElement('div');card.className='chain-item qh-source-card';const title=document.createElement('div');title.className='qh-source-title';title.innerHTML=fluentIcon('mic')+'<span class="qh-song-copy"><strong>'+esc(ep.title||'—')+'</strong><span>'+esc(Number.isFinite(ep.duration_secs)?fmtDur(ep.duration_secs*1000):'—')+'</span></span>';card.append(title);
+      const button=document.createElement('button');button.type='button';button.className='btn btn-ghost';qhLocaleText(button,'qh.source.browser');button.dataset.qhAction='broadcast.play_episode';button.addEventListener('click',()=>{if(current()&&button.isConnected)playEpisode(ep.id,Number.isFinite(ep.position_ms)&&ep.position_ms>=0?ep.position_ms:0).catch(()=>{console.warn("Michi: podcast playback rejected");});});card.append(button);container.append(card);}
+  }catch(_){if(current())qhReadNotice(container,'error',()=>showEpisodes(sourceId,sourceName));}
 }
 
 var _episodeProgressTimeout = null;
-function playEpisode(episodeId, resumePositionMs) {
-  var audio = getAudio();
-  audio.src = '/api/v1/stream/proxy/episode/' + episodeId;
-  return audio.play().then(function() {
-    State.currentPodcastEpisode = { id: episodeId };
-    State.currentTrack = { title: 'Podcast Episode (This Browser)', artist: 'Podcast', id: episodeId, duration_ms: 0 };
+function playEpisode(episodeId,resumePositionMs){
+  if(!canPerformProtectedAction()||!qhValidTrackId(episodeId))return Promise.resolve();
+  qhStartBrowserSource();const epoch=qhLibraryEpoch,read=++qhBroadcastPlayRead,audio=getAudio();audio.src='/api/v1/stream/proxy/episode/'+episodeId;const src=audio.src;
+  return audio.play().then(function(){
+    if(epoch!==qhLibraryEpoch||read!==qhBroadcastPlayRead||AuthSession.state!=='authenticated'||audio.src!==src)return;
+    qhSetBroadcastTrack('podcast',episodeId);
     if (resumePositionMs && resumePositionMs > 0) {
       audio.currentTime = resumePositionMs / 1000;
     }
     updateNowPlaying(State.currentTrack);
     updateMiniPlayer(State.currentTrack);
-    updatePlayButtons();
-  }).catch(function (err) {
-    showToast(t('error.could_not_play', {msg: err.message}), true);
+    updatePlaybackControlsUI();updatePlayButtons();
+  }).catch(function(err){
+    if(epoch===qhLibraryEpoch&&read===qhBroadcastPlayRead&&AuthSession.state==='authenticated')showToast(t('common.error'),true,'common.error');
     throw err;
   });
 }
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetRoomReads(){
+  ++qhRoomRead;++qhRoomPickerRead;qhRoomBusy=false;qhRoomMutations.clear();
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetRoomPresentation(){
+  for(const id of ['#qh-room-picker','#qh-room-result','#room-groups-list']){const el=$(id);if(el)qhLocaleValue(el,'');}
+  for(const id of ['#rg-name','#rg-receivers']){const el=$(id);if(el)el.value='';}const roomButton=$('#qh-room-create');if(roomButton)roomButton.disabled=false;
+}
+
+function qhResetSourceReads(){++qhSourceRead;qhInvalidateBroadcastPlayback();qhSourceAddBusy=false;}
+function qhResetSourceEpisodes(){qhSourceDeletes.clear();qhCloseEpisodes();}
+function qhResetSourcePresentation(){for(const id of ['#sources-list','#sources-count','#source-add-result']){const el=$(id);if(el)qhLocaleValue(el,'');}const sourceInput=$('#source-url-input');if(sourceInput)sourceInput.value='';const sourceAdd=$('#qh-add-source');if(sourceAdd)sourceAdd.disabled=false;}
 
 // ── Pure JS SHA-256 (Constant Memory & Insecure HTTP / LAN Safe) ─
 function computeBytesSha256(bytes) {
@@ -4070,154 +4746,96 @@ async function computeFileSha256Streaming(file, onProgress) {
 }
 
 // ── Sync & Handoff Handlers ─────────────────────────────────────
-async function uploadFile() {
-  if (!canPerformProtectedAction()) return;
-  var fileInput = $('#settings-file-input');
-  var progressWrap = $('#upload-progress-wrap');
-  var progressFill = $('#upload-progress-fill');
-  var progressText = $('#upload-progress-text');
-
-  if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
-    showToast('Please select a file to upload', true);
-    return;
-  }
-  var file = fileInput.files[0];
-  if (progressWrap) progressWrap.classList.remove('hidden');
-  if (progressFill) progressFill.style.width = '0%';
-  if (progressText) progressText.textContent = 'Verifying checksum for: ' + file.name;
-
-  var sessionKey = null;
-
-  try {
-    // 1. Calculate file SHA-256 incrementally (constant memory streaming, LAN safe)
-    var expectedHash = await computeFileSha256Streaming(file, function(cur, tot) {
-      if (progressText) progressText.textContent = 'Hashing ' + file.name + ' (' + Math.round((cur / tot) * 100) + '%)...';
-    });
-
-    sessionKey = 'michi_upload_session_' + expectedHash;
-    var fileId = null;
-    var startChunk = 0;
-    var chunkSize = 1024 * 1024; // 1 MiB standard chunk size matching backend
-    var totalChunks = Math.ceil(file.size / chunkSize) || 1;
-
-    // Check for cached resumable session
-    try {
-      var savedRaw = localStorage.getItem(sessionKey);
-      if (savedRaw) {
-        var savedSession = JSON.parse(savedRaw);
-        if (savedSession && savedSession.fileId) {
-          var checkStatus = await MichiAPI.syncUploadStatus(savedSession.fileId);
-          var currentSt = checkStatus.status || checkStatus.progress?.status;
-          if (currentSt === 'completed') {
-            if (progressFill) progressFill.style.width = '100%';
-            if (progressText) progressText.textContent = '✓ File already synchronized: ' + file.name;
-            showToast('File already synchronized: ' + file.name);
-            fileInput.value = '';
-            try { localStorage.removeItem(sessionKey); } catch (_) {}
-            return;
-          } else if (currentSt === 'finalizing') {
-            fileId = savedSession.fileId;
-            startChunk = totalChunks; // all chunks uploaded, jump straight to finalization polling
-            if (progressFill) progressFill.style.width = '100%';
-            if (progressText) progressText.textContent = 'Reconnected to finalizing session...';
-          } else if (currentSt === 'uploading' && checkStatus.progress) {
-            fileId = savedSession.fileId;
-            startChunk = checkStatus.progress.uploaded_chunks || 0;
-            if (progressText) progressText.textContent = 'Resuming upload from chunk ' + (startChunk + 1) + '/' + totalChunks + '...';
-          } else {
-            // failed, cancelled, or unknown: clean up stale cache
-            try { localStorage.removeItem(sessionKey); } catch (_) {}
-          }
-        }
-      }
-    } catch (_) {}
-
-    if (!fileId) {
-      if (progressText) progressText.textContent = 'Initializing upload session (' + file.size + ' bytes)...';
-
-      var initResp = await MichiAPI.syncUploadInit({
-        filename: file.name,
-        original_path: file.name,
-        file_size: file.size,
-        expected_hash: expectedHash,
-        uploaded_by: 'web-ui',
-      });
-
-      if (initResp.status === 'exists') {
-        if (progressFill) progressFill.style.width = '100%';
-        if (progressText) progressText.textContent = '✓ File already exists on server: ' + file.name;
-        showToast('File already synchronized: ' + file.name);
-        fileInput.value = '';
-        try { localStorage.removeItem(sessionKey); } catch (_) {}
-        return;
-      }
-
-      fileId = initResp.file_id;
-      try {
-        localStorage.setItem(sessionKey, JSON.stringify({ fileId: fileId, expectedHash: expectedHash, totalChunks: totalChunks, filename: file.name }));
-      } catch (_) {}
+let qhUploadOp=null;
+const qhUploadResume=new Map();
+// The status route returns the same typed progress for every chunk and poll.
+function qhUploadProgress(reply,fileId,total){const p=reply?.progress;if(!p||p.file_id!==fileId||p.total_chunks!==total||!Number.isSafeInteger(p.uploaded_chunks)||p.uploaded_chunks<0||p.uploaded_chunks>total||!['uploading','finalizing','completed','failed','cancelled'].includes(p.status)||reply.status!==p.status||typeof p.completed!=='boolean'||p.completed!==(p.status==='completed')||(['finalizing','completed'].includes(p.status)&&p.uploaded_chunks!==total))throw Error('Invalid upload progress');return p;}
+function qhUploadControls(){const busy=!!qhUploadOp;for(const id of ['#settings-file-input','#qh-upload-submit']){const el=$(id);if(el)el.disabled=busy||AuthSession.state!=='authenticated';}}
+function qhResetUpload(){qhUploadOp=null;qhUploadResume.clear();const input=$('#settings-file-input'),wrap=$('#upload-progress-wrap'),fill=$('#upload-progress-fill'),text=$('#upload-progress-text');if(input)input.value='';if(wrap)wrap.classList.add('hidden');if(fill)fill.style.width='0%';if(text){qhLocaleBindings.get(text)?.delete('textContent');text.textContent='';}qhUploadControls();}
+async function uploadFile(){
+  if(!canPerformProtectedAction()||qhUploadOp)return false;
+  const input=$('#settings-file-input'),file=input?.files?.[0],wrap=$('#upload-progress-wrap'),fill=$('#upload-progress-fill'),text=$('#upload-progress-text');
+  if(!file||file.size<=0){showToast(t('error.please_select_file'),true,'error.please_select_file');return false;}
+  const operation={},epoch=qhLibraryEpoch;qhUploadOp=operation;qhUploadControls();
+  const current=()=>qhLinkCurrent(epoch)&&qhUploadOp===operation;
+  const requireCurrent=()=>{if(!current())throw Error('Obsolete upload');};
+  const progress=(key,vars)=>{requireCurrent();qhLocaleText(text,key,vars);};
+  wrap?.classList.remove('hidden');if(fill)fill.style.width='0%';
+  let hash=null;
+  try{
+    progress('qh.legacy.checksum',{name:file.name});
+    hash=await computeFileSha256Streaming(file,(cur,tot)=>{requireCurrent();qhLocaleBind(text,'textContent',()=>t('qh.legacy.checksum',{name:file.name})+' ('+Math.round(cur/tot*100)+'%)');});requireCurrent();
+    const chunkSize=1024*1024,totalChunks=Math.ceil(file.size/chunkSize);
+    let fileId=qhUploadResume.get(hash),startChunk=0,done=false;
+    if(fileId){
+      const status=await MichiAPI.syncUploadStatus(fileId);requireCurrent();const state=status?.status||status?.progress?.status;
+      if(state==='not_found'){qhUploadResume.delete(hash);fileId=null;}
+      else{const observed=qhUploadProgress(status,fileId,totalChunks);if(observed.status==='completed')done=true;else if(observed.status==='finalizing')startChunk=totalChunks;else if(observed.status==='uploading')startChunk=observed.uploaded_chunks;else{qhUploadResume.delete(hash);fileId=null;}}
     }
-
-    for (var chunkIndex = startChunk; chunkIndex < totalChunks; chunkIndex++) {
-      var start = chunkIndex * chunkSize;
-      var end = Math.min(file.size, start + chunkSize);
-      var sliceBlob = file.slice(start, end);
-      var sliceBuf = await sliceBlob.arrayBuffer();
-      var sliceBytes = new Uint8Array(sliceBuf);
-
-      // Compute slice hash in pure JS (LAN & Insecure Context Invariant)
-      var chunkHash = computeBytesSha256(sliceBytes);
-
-      await MichiAPI.syncUploadChunk(fileId, {
-        file_id: fileId,
-        chunk_index: chunkIndex,
-        total_chunks: totalChunks,
-        data: Array.from(sliceBytes),
-        chunk_hash: chunkHash,
-      });
-
-      var pct = Math.round(((chunkIndex + 1) / totalChunks) * 100);
-      if (progressFill) progressFill.style.width = pct + '%';
-      if (progressText) progressText.textContent = 'Uploading chunk ' + (chunkIndex + 1) + '/' + totalChunks + ' (' + pct + '%)...';
+    if(!fileId){
+      progress('common.loading');const reply=await MichiAPI.syncUploadInit({filename:file.name,original_path:file.name,file_size:file.size,expected_hash:hash,uploaded_by:'web-ui'});requireCurrent();
+      if(reply?.status==='exists'&&qhValidTrackId(reply.file_id))done=true;
+      else{if(reply?.status!=='initialized'||!qhValidTrackId(reply.file_id))throw Error('Invalid upload ID');fileId=reply.file_id;qhUploadResume.set(hash,fileId);}
     }
-
-    // 2. Poll server for verified durable completion (never treat finalizing as completed)
-    if (progressText) progressText.textContent = 'Server finalizing track...';
-    var maxPolls = 30;
-    var statusResp = null;
-    var isDone = false;
-
-    while (maxPolls-- > 0) {
-      statusResp = await MichiAPI.syncUploadStatus(fileId);
-      var st = statusResp.status || statusResp.progress?.status;
-      if (st === 'completed') {
-        isDone = true;
-        break;
+    if(!done){
+      for(let n=startChunk;n<totalChunks;n++){
+        requireCurrent();const bytes=new Uint8Array(await file.slice(n*chunkSize,Math.min(file.size,(n+1)*chunkSize)).arrayBuffer());requireCurrent();
+        const receipt=await MichiAPI.syncUploadChunk(fileId,{file_id:fileId,chunk_index:n,total_chunks:totalChunks,data:Array.from(bytes),chunk_hash:computeBytesSha256(bytes)});requireCurrent();
+        const observed=qhUploadProgress(receipt,fileId,totalChunks);if(observed.uploaded_chunks!==n+1||!['uploading','finalizing','completed'].includes(observed.status))throw Error('Unconfirmed chunk');
+        const pct=Math.round((n+1)/totalChunks*100);if(fill)fill.style.width=pct+'%';progress('qh.legacy.upload_chunk',{n:n+1,total:totalChunks,pct});
       }
-      if (st === 'failed' || st === 'cancelled') {
-        throw new Error('Upload ' + st + ': ' + (statusResp.error || statusResp.progress?.error || 'unknown'));
+      progress('qh.legacy.finalizing');
+      for(let n=0;n<30;n++){
+        requireCurrent();const status=await MichiAPI.syncUploadStatus(fileId);requireCurrent();const state=qhUploadProgress(status,fileId,totalChunks).status;
+        if(state==='completed'){done=true;break;}
+        if(state==='failed'||state==='cancelled'){qhUploadResume.delete(hash);throw Error('Upload failed');}
+        if(state!=='uploading'&&state!=='finalizing')throw Error('Unconfirmed upload status');
+        if(n<29)await new Promise(resolve=>setTimeout(resolve,500));
       }
-      if (progressText) progressText.textContent = 'Server finalizing track (' + (st || 'processing') + ')...';
-      await new Promise(function(resolve) { setTimeout(resolve, 500); });
+      if(!done)throw Error('Unconfirmed upload completion');
     }
-
-    if (!isDone) {
-      throw new Error('Upload finalization timed out waiting for server completion');
-    }
-
-    if (progressFill) progressFill.style.width = '100%';
-    if (progressText) progressText.textContent = '✓ Upload completed and verified: ' + file.name;
-    showToast('File uploaded successfully: ' + file.name);
-    fileInput.value = '';
-    try { localStorage.removeItem(sessionKey); } catch (_) {}
-  } catch (e) {
-    if (progressText) progressText.textContent = '✗ Upload failed: ' + e.message;
-    showToast('Upload failed: ' + e.message, true);
-  }
+    requireCurrent();if(fill)fill.style.width='100%';progress(fileId?'qh.legacy.upload_verified':'qh.legacy.file_present',{name:file.name});showToast(t(fileId?'qh.legacy.upload_verified':'qh.legacy.file_present',{name:file.name}),false,fileId?'qh.legacy.upload_verified':'qh.legacy.file_present',{name:file.name});input.value='';qhUploadResume.delete(hash);return true;
+  }catch(_){if(current()){progress('qh.legacy.upload_error');showToast(t('qh.legacy.upload_error'),true,'qh.legacy.upload_error');}return false;}
+  finally{if(qhUploadOp===operation){qhUploadOp=null;qhUploadControls();}}
 }
 
+let qhLocalPlaylistGeneration=0, qhLocalPlaylistBusy=false;
+let qhPickerRead=0;const qhSelectedTracks=new Map();
+function qhPickerRender(tracks){
+  const box=$('#qh-playlist-picker');if(!box)return;box.replaceChildren();
+  const status=$('#qh-picker-count');if(status)status.textContent=String(qhSelectedTracks.size);
+  if(!tracks.length){renderEmpty(box,fluentIcon('streaming'),t('qh.music.no_results'),'','qh.music.no_results');return;}
+  for(const track of tracks.slice(0,100)){
+    if(!qhValidTrackId(track.id))continue;const row=document.createElement('label');row.className='qh-picker-row';
+    const check=document.createElement('input');check.type='checkbox';check.checked=qhSelectedTracks.has(track.id);
+    const copy=document.createElement('span');copy.textContent=[track.title,track.artist,track.album].filter(Boolean).join(' · ')||track.id;
+    check.addEventListener('change',()=>{if(AuthSession.state!=='authenticated'||qhLocalPlaylistBusy||!check.isConnected){check.checked=qhSelectedTracks.has(track.id);return;}const target=$('#sync-playlist-tracks');if(!target)return;
+      // The advanced field is the canonical list of requested IDs; preserve manually entered IDs.
+      const ids=new Set(target.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean));if(check.checked){ids.add(track.id);qhSelectedTracks.set(track.id,track);}else{ids.delete(track.id);qhSelectedTracks.delete(track.id);}target.value=[...ids].join('\n');if(status)status.textContent=String(ids.size);
+    });row.append(check,copy);box.append(row);
+  }
+}
+async function qhLoadPlaylistPicker(){
+  if(!canPerformProtectedAction()||qhLocalPlaylistBusy)return;
+  const query=$('#qh-picker-query')?.value.trim()||'',epoch=qhLibraryEpoch,read=++qhPickerRead,box=$('#qh-playlist-picker');
+  if(!box)return;renderEmpty(box,fluentIcon('clock'),t('common.loading'),'','common.loading');
+  const current=()=>epoch===qhLibraryEpoch&&read===qhPickerRead&&AuthSession.state==='authenticated';
+  try{const raw=await(query?MichiAPI.search(query):MichiAPI.tracks({limit:100}));if(!current())return;if(!qhTracksValid(raw))throw Error('Unconfirmed tracks');
+    qhSelectedTracks.clear();const ids=new Set(($('#sync-playlist-tracks')?.value||'').split(/\r?\n/).map(v=>v.trim()).filter(Boolean));for(const id of ids)qhSelectedTracks.set(id,null);
+    qhPickerRender(raw.tracks);
+  }catch(_){if(current())renderEmpty(box,fluentIcon('warning'),t('common.error'),'','common.error');}
+}
+function qhResetPicker(){++qhPickerRead;qhSelectedTracks.clear();for(const id of ['#qh-playlist-picker','#qh-picker-count']){const el=$(id);if(el)el.textContent='';}const input=$('#qh-picker-query');if(input)input.value='';const count=$('#qh-picker-count');if(count)count.textContent=String(new Set(($('#sync-playlist-tracks')?.value||'').split(/\r?\n/).map(v=>v.trim()).filter(Boolean)).size);}
+
+function resetLocalPlaylistCreation() {
+  ++qhLocalPlaylistGeneration; qhLocalPlaylistBusy=false;
+  const button=$('#qh-local-playlist-create'); if(button) button.disabled=false;
+  const result=$('#sync-playlist-result'); if(result) result.textContent='';
+  const name=$('#sync-playlist-name'); if(name) name.value='';
+  const tracks=$('#sync-playlist-tracks'); if(tracks) tracks.value=''; qhResetPicker();
+}
 async function syncPlaylist() {
-  if (!canPerformProtectedAction()) return;
+  if (!canPerformProtectedAction() || qhLocalPlaylistBusy) return;
   var nameInput = $('#sync-playlist-name');
   var tracksInput = $('#sync-playlist-tracks');
   var resEl = $('#sync-playlist-result');
@@ -4226,7 +4844,7 @@ async function syncPlaylist() {
   var tracksText = tracksInput ? tracksInput.value.trim() : '';
 
   if (!name) {
-    showToast('Please enter a playlist name', true);
+    showToast(t('error.please_enter_name'),true,'error.please_enter_name');
     return;
   }
 
@@ -4234,142 +4852,140 @@ async function syncPlaylist() {
     ? tracksText.split('\n').map(function(s) { return s.trim(); }).filter(function(s) { return s.length > 0; })
     : [];
 
-  if (resEl) resEl.innerHTML = '<span style="color:var(--text-3)">Syncing playlist ' + esc(name) + ' (' + trackIds.length + ' tracks)...</span>';
+  const isUuid=id=>typeof id==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  if(trackIds.some(id=>!isUuid(id))){showToast(t('qh.legacy.valid_uuid'),true,'qh.legacy.valid_uuid');return;}
+  const generation=++qhLocalPlaylistGeneration; qhLocalPlaylistBusy=true;
+  const button=$('#qh-local-playlist-create'); if(button) button.disabled=true;
+  const current=()=>generation===qhLocalPlaylistGeneration && AuthSession.state==='authenticated';
+  if (resEl) qhLocaleText(resEl,'common.loading');
 
   try {
-    var resp = await MichiAPI.createPlaylist(name, 'Synced playlist');
-    var plId = resp.id || resp.playlist?.id;
+    var resp = await MichiAPI.createPlaylist(name, 'Created from track IDs');
+    if (!current()) return;
+    var plId = resp?.id || resp?.playlist?.id;
+    if (!isUuid(plId)) throw new Error('Playlist creation could not be confirmed; check the playlist collection before retrying.');
     var added = 0;
     var failures = [];
 
     for (var i = 0; i < trackIds.length; i++) {
       try {
-        await MichiAPI.addPlaylistTrack(plId, trackIds[i]);
+        if (!current()) return;
+        const reply=await MichiAPI.addPlaylistTrack(plId, trackIds[i]);
+        if (!current()) return;
+        if(reply?.status!=='ok'||!reply.playlist_track)throw Error('Unconfirmed track');
         added++;
       } catch (err) {
-        failures.push({ track_id: trackIds[i], error: err.message });
+        if (!current()) return;
+        failures.push({ track_id: trackIds[i] });
       }
     }
 
     if (failures.length === 0) {
-      if (resEl) resEl.innerHTML = '<span style="color:var(--green)">✓ Playlist synced completely: ' + esc(name) + ' (' + added + ' tracks added)</span>';
-      showToast('Playlist synced: ' + name);
-    } else if (added > 0) {
-      var failList = failures.map(function(f) { return '<li>' + esc(f.track_id) + ': ' + esc(f.error) + '</li>'; }).join('');
-      if (resEl) resEl.innerHTML = '<div style="color:var(--amber)"><strong>⚠ Playlist synchronized partially</strong>: ' + added + ' added, ' + failures.length + ' failed.<ul style="margin:4px 0 0 16px;font-size:0.85em;">' + failList + '</ul></div>';
-      showToast('Playlist synchronized partially (' + failures.length + ' failed)', true);
+      qhResultMarkup(resEl,'check','green','qh.legacy.playlist_created',{name,n:added});
+      showToast(t('qh.legacy.playlist_created',{name,n:added}),false,'qh.legacy.playlist_created',{name,n:added});
     } else {
-      var failListAll = failures.map(function(f) { return '<li>' + esc(f.track_id) + ': ' + esc(f.error) + '</li>'; }).join('');
-      if (resEl) resEl.innerHTML = '<div style="color:var(--error)"><strong>✗ Playlist sync failed completely</strong> (' + failures.length + ' tracks rejected):<ul style="margin:4px 0 0 16px;font-size:0.85em;">' + failListAll + '</ul></div>';
-      showToast('Playlist sync failed completely', true);
+      const key=added>0?'qh.legacy.playlist_partial':'qh.legacy.playlist_none';
+      qhResultMarkup(resEl,added>0?'warning':'error',added>0?'amber':'error',key,undefined,{counts:{added,failed:failures.length},ids:failures.map(f=>f.track_id)});
+      showToast(t(key),true,key);
     }
 
-    if (nameInput && failures.length === 0) nameInput.value = '';
-    if (tracksInput && failures.length === 0) tracksInput.value = '';
+    // Creation is confirmed even if tracks were rejected. Clear the original name to avoid creating a duplicate on retry.
+    if (nameInput && nameInput.value.trim()===name) nameInput.value = '';
+    if (tracksInput && failures.length === 0 && tracksInput.value.trim()===tracksText){tracksInput.value='';qhResetPicker();}
     loadPlaylists();
   } catch (e) {
-    if (resEl) resEl.innerHTML = '<span style="color:var(--error)">✗ Sync failed: ' + esc(e.message) + '</span>';
-    showToast('Playlist sync failed: ' + e.message, true);
+    if (!current()) return;
+    if (resEl) qhLocaleText(resEl,'qh.music.playlist_uncertain');
+    showToast(t('qh.music.playlist_uncertain'),true,'qh.music.playlist_uncertain');
+  } finally {
+    if (current()) { qhLocalPlaylistBusy=false; if(button) button.disabled=false; }
   }
 }
 
-async function transferHandoff() {
-  if (!canPerformProtectedAction()) return;
-  var trackInput = $('#handoff-track-id');
-  var posInput = $('#handoff-position');
-  var playingInput = $('#handoff-playing');
-  var resEl = $('#handoff-result');
-  var curStateEl = $('#handoff-current-state');
-
-  var trackId = trackInput ? trackInput.value.trim() : '';
-  var posMs = posInput ? parseInt(posInput.value, 10) || 0 : 0;
-  var playing = playingInput ? playingInput.checked : false;
-
-  if (!trackId) {
-    showToast('Please enter a track ID for handoff', true);
-    return;
-  }
-
-  if (resEl) resEl.innerHTML = '<span style="color:var(--text-3)">Transferring playback state to server...</span>';
-
-  var startTime = Date.now();
-  try {
-    await MichiAPI.handoff({
-      track_id: trackId,
-      position_ms: posMs,
-      playing: playing,
-    });
-
-    var readback = null;
-    var trackConverged = false;
-    var stateConverged = false;
-    var fullConverged = false;
-    var observedPos = 0;
-
-    for (var attempt = 0; attempt < 5; attempt++) {
-      readback = await MichiAPI.playbackState();
-      var curId = readback.track_id || readback.track?.id;
-      var curPlaying = !!(readback.playing || readback.is_playing);
-      observedPos = readback.position_ms || 0;
-
-      if (curId === trackId) {
-        trackConverged = true;
-        if (curPlaying === playing) {
-          stateConverged = true;
-          var expectedPos = playing ? (posMs + (Date.now() - startTime)) : posMs;
-          var posTolerance = playing ? 2500 : 1000;
-          if (Math.abs(observedPos - expectedPos) <= posTolerance) {
-            fullConverged = true;
-            break;
-          }
-        }
-      }
-      await new Promise(function(r) { setTimeout(r, 200); });
-    }
-
-    if (curStateEl) {
-      curStateEl.textContent = JSON.stringify(readback, null, 2);
-    }
-    if (resEl) {
-      if (fullConverged) {
-        resEl.innerHTML = '<span style="color:var(--green)">✓ Playback state transferred and verified converged (track, state, position)</span>';
-        showToast('Playback handoff state verified');
-      } else if (stateConverged) {
-        resEl.innerHTML = '<span style="color:var(--green)">✓ Track and play state verified (position syncing: ' + observedPos + 'ms vs requested ' + posMs + 'ms)</span>';
-        showToast('Track handoff verified');
-      } else if (trackConverged) {
-        resEl.innerHTML = '<span style="color:var(--green)">✓ Track handoff verified (state synchronizing)</span>';
-        showToast('Track handoff verified');
-      } else {
-        resEl.innerHTML = '<span style="color:var(--amber)">⚠ Handoff command dispatched (server state: ' + esc(readback?.track_id || 'idle') + ')</span>';
-        showToast('Playback handoff dispatched (pending server convergence)');
-      }
-    }
-  } catch (e) {
-    if (resEl) resEl.innerHTML = '<span style="color:var(--error)">✗ Handoff failed: ' + esc(e.message) + '</span>';
-    showToast('Handoff failed: ' + e.message, true);
-  }
+let qhHandoffBusy=false,qhHandoffSnapshot=null;
+function qhReadBrowserHandoff(){
+  const track=BrowserPlayback.currentTrack,audio=getAudio();
+  if(ServerPlayback.outputTarget!=='browser'||!qhValidTrackId(track?.id)||State.currentTrack?.id!==track.id||!audio||!Number.isFinite(audio.currentTime)||audio.currentTime<0||audio.readyState<1||audio.ended)return null;
+  try{if(new URL(audio.currentSrc||audio.src,window.location.href).href!==new URL(MichiAPI.streamUrl(track.id),window.location.href).href)return null;}catch(_){return null;}
+  return {id:track.id,title:track.title||'—',position:Math.round(audio.currentTime*1000),playing:!audio.paused,src:audio.currentSrc||audio.src};
 }
-
-var devicePollingInterval = null;
+function qhFillHandoff(){
+  if(!canPerformProtectedAction()||qhHandoffBusy)return;
+  const snapshot=qhReadBrowserHandoff(),result=$('#qh-handoff-selection');qhHandoffSnapshot=snapshot;
+  if(!snapshot){qhLinkMessage(result,'qh.handoff.none');return;}
+  $('#handoff-track-id').value=snapshot.id;$('#handoff-position').value=String(snapshot.position);$('#handoff-playing').checked=snapshot.playing;
+  if(result)qhLocaleValue(result,snapshot.title+' · '+fmtDur(snapshot.position));
+}
+function qhConfirmHandoff(){
+  if(!canPerformProtectedAction()||qhHandoffBusy||qhOutputBusy)return;
+  const selected=qhHandoffSnapshot,now=qhReadBrowserHandoff(),result=$('#qh-handoff-selection');
+  if(!selected||!now||selected.id!==now.id||selected.src!==now.src||selected.playing!==now.playing){qhLinkMessage(result,'qh.handoff.changed');return;}
+  if(now.playing&&!qhHandoffOutput){qhLinkMessage(result,'qh.output.required');return;}
+  const epoch=qhLibraryEpoch,output=qhHandoffOutput;showModal(()=>t('qh.handoff.title'),()=>t('qh.handoff.help')+' '+selected.title,()=>t('qh.handoff.send'),()=>{
+    if(qhLinkCurrent(epoch))return transferHandoff({selected,output});
+  });
+}
+function qhHandoffSourceMatches(expected,actual){return !!expected&&!!actual&&expected.id===actual.id&&expected.src===actual.src&&expected.playing===actual.playing;}
+async function transferHandoff(browserIntent=null) {
+  if(!canPerformProtectedAction()||qhHandoffBusy||qhOutputBusy)return;
+  const trackInput=$('#handoff-track-id'),posInput=$('#handoff-position'),playingInput=$('#handoff-playing'),resEl=$('#handoff-result'),curStateEl=$('#handoff-current-state');
+  let trackId=trackInput?.value.trim()||'',posText=posInput?.value.trim()||'',posMs=/^\d+$/.test(posText)?Number(posText):NaN,playing=playingInput?.checked===true;
+  if(browserIntent){const source=qhReadBrowserHandoff();if(!qhHandoffSourceMatches(browserIntent.selected,source)){qhLinkMessage($('#qh-handoff-selection'),'qh.handoff.changed');return;}trackId=source.id;posMs=source.position;playing=source.playing;}
+  if(!Number.isSafeInteger(posMs)||posMs<0){showToast(t('qh.legacy.position'),true,'qh.legacy.position');return;}
+  if(!qhValidTrackId(trackId)){showToast(t('error.please_enter_track_id'),true,'error.please_enter_track_id');return;}
+  const epoch=qhLibraryEpoch,operation={},current=()=>qhLinkCurrent(epoch)&&qhHandoffBusy===operation;qhHandoffBusy=operation;
+  const buttons=[$('#qh-handoff-send'),$('#qh-handoff-manual')].filter(Boolean);buttons.forEach(b=>b.disabled=true);
+  if(resEl)qhLocaleText(resEl,'common.loading');if(curStateEl)qhLocaleValue(curStateEl,'');
+  try{
+    let output=null;
+    if(playing){
+      const expected=browserIntent?browserIntent.output:qhHandoffOutput;
+      const raw=await MichiAPI.getPlaybackOutput();if(!current())return;output=qhOutputValue(raw);
+      if(!output||(browserIntent&&(!expected||!qhOutputMatches(output,expected.kind,expected.id)))||(expected&&!qhOutputMatches(output,expected.kind,expected.id))){if(browserIntent)qhLinkMessage($('#qh-handoff-selection'),'qh.output.required');throw Error('Output unconfirmed');}
+    }
+    if(browserIntent){const latest=qhReadBrowserHandoff();if(!qhHandoffSourceMatches(browserIntent.selected,latest)){qhLinkMessage($('#qh-handoff-selection'),'qh.handoff.changed');if(resEl)qhLocaleText(resEl,'qh.room.unconfirmed');return;}posMs=latest.position;if(!Number.isSafeInteger(posMs)||posMs<0)throw Error('Invalid position');trackInput.value=trackId;posInput.value=String(posMs);playingInput.checked=playing;}
+    if(!current())return;const startTime=Date.now();
+    const receipt=await MichiAPI.handoff({track_id:trackId,position_ms:posMs,playing});if(!current())return;
+    if(receipt?.status!=='handoff_accepted'||receipt.track_id!==trackId||typeof receipt.playing!=='boolean'||!Number.isSafeInteger(receipt.position_ms)||receipt.position_ms<0)throw Error('Unconfirmed handoff');
+    let readback=null,trackConverged=false,stateConverged=false,fullConverged=false,observedPos=null;
+    for(let attempt=0;attempt<5;attempt++){
+      if(!current())return;readback=await MichiAPI.playbackState();if(!current())return;
+      const ids=[readback?.track_id,readback?.current_track?.id,readback?.track?.id].filter(v=>v!=null);
+      const curPlaying=readback?.playing;
+      const coherent=typeof curPlaying==='boolean'&&(readback.is_playing===undefined||readback.is_playing===curPlaying)&&(readback.state===undefined||(curPlaying?readback.state==='playing':readback.state==='paused'));
+      trackConverged=ids.length>0&&ids.every(id=>id===trackId);stateConverged=trackConverged&&coherent&&curPlaying===playing;
+      observedPos=Number.isSafeInteger(readback?.position_ms)&&readback.position_ms>=0?readback.position_ms:null;
+      const expected=playing?posMs+(Date.now()-startTime):posMs;
+      if(stateConverged&&observedPos!==null&&Math.abs(observedPos-expected)<=(playing?2500:1000)){
+        if(output){const after=qhOutputValue(await MichiAPI.getPlaybackOutput());if(!current())return;if(!qhOutputMatches(after,output.kind,output.id))throw Error('Output changed');}
+        fullConverged=true;break;
+      }
+      if(attempt<4)await new Promise(resolve=>setTimeout(resolve,200));
+    }
+    if(!current())return;if(curStateEl)qhLocaleValue(curStateEl,JSON.stringify(readback,null,2));
+    if(resEl){
+      if(fullConverged){qhResultMarkup(resEl,'check','green','qh.legacy.handoff_full');showToast(t('qh.legacy.handoff_full'),false,'qh.legacy.handoff_full');}
+      else if(stateConverged){qhResultMarkup(resEl,'warning','amber','qh.legacy.handoff_position',{observed:observedPos===null?'—':observedPos,requested:posMs});showToast(t('qh.room.unconfirmed'),true,'qh.room.unconfirmed');}
+      else if(trackConverged){qhResultMarkup(resEl,'warning','amber','qh.legacy.handoff_track');showToast(t('qh.room.unconfirmed'),true,'qh.room.unconfirmed');}
+      else{qhResultMarkup(resEl,'warning','amber','qh.legacy.handoff_pending');showToast(t('qh.room.unconfirmed'),true,'qh.room.unconfirmed');}
+    }
+  }catch(_){if(current()){if(resEl)qhLocaleText(resEl,'qh.room.unconfirmed');showToast(t('common.error'),true,'common.error');}}
+  finally{if(current()){qhHandoffBusy=false;buttons.forEach(b=>b.disabled=false);}}
+}
 
 function startDevicePolling() {
-  if (devicePollingInterval) return;
-  devicePollingInterval = setInterval(function () {
-    var pane = $('#stab-devices');
-    if (pane && !pane.classList.contains('hidden') && currentSection === 'settings') {
-      discoverDevices(true);
-    } else {
-      stopDevicePolling();
-    }
-  }, 5000);
+  if(AuthSession.state!=='authenticated')return;
+  const generation=AuthSession.generation;
+  const current=()=>AuthSession.state==='authenticated'&&AuthSession.generation===generation;
+  qhSessionPolls.start('devices',5000,current,()=>{
+    const pane=$('#stab-devices');
+    if(!pane||pane.classList.contains('hidden')||currentSection!=='settings'){stopDevicePolling();return;}
+    if(!document.hidden)return discoverDevices(true);
+  });
 }
-
 function stopDevicePolling() {
-  if (devicePollingInterval) {
-    clearInterval(devicePollingInterval);
-    devicePollingInterval = null;
-  }
+  qhSessionPolls.stop('devices');
+  qhResetDevices();resetHomeTrust();
 }
 window.startDevicePolling = startDevicePolling;
 window.stopDevicePolling = stopDevicePolling;
@@ -4377,644 +4993,279 @@ window.stopDevicePolling = stopDevicePolling;
 
 function formatRelativeTime(isoString) {
   if (!isoString) return '';
-  var dt = new Date(isoString);
-  var diffSec = Math.floor((Date.now() - dt.getTime()) / 1000);
-  if (isNaN(diffSec) || diffSec < 0) return '';
-  if (diffSec < 60) return 'Last seen just now';
-  var mins = Math.floor(diffSec / 60);
-  if (mins === 1) return 'Last seen 1 min ago';
-  if (mins < 60) return 'Last seen ' + mins + ' min ago';
-  var hours = Math.floor(mins / 60);
-  if (hours === 1) return 'Last seen 1 hour ago';
-  if (hours < 24) return 'Last seen ' + hours + ' hours ago';
-  var days = Math.floor(hours / 24);
-  if (days === 1) return 'Last seen 1 day ago';
-  return 'Last seen ' + days + ' days ago';
+  const seconds=Math.floor((Date.now()-Date.parse(isoString))/1000);
+  if(!Number.isFinite(seconds)||seconds<0)return '';
+  const [amount,unit]=seconds<60?[0,'second']:seconds<3600?[Math.floor(seconds/60),'minute']:seconds<86400?[Math.floor(seconds/3600),'hour']:[Math.floor(seconds/86400),'day'];
+  const locale=QH_LOCALES.has(_currentLang)?_currentLang:'en';
+  return t('qh.diag.last_seen')+': '+new Intl.RelativeTimeFormat(locale,{numeric:'auto'}).format(-amount,unit);
 }
 window.formatRelativeTime = formatRelativeTime;
 
 
+// WUI-K14: all receiver reads and actions belong to the current authenticated devices view.
+let qhDevicesGeneration=0, qhDiscoveryFlight=null, qhRosterRead=0, qhDiagRead=0, qhDeviceWrite=null;
+function qhDeviceContext(){return {epoch:qhLibraryEpoch,view:qhDevicesGeneration,section:currentSection};}
+function qhDevicesCurrent(c){return qhLinkCurrent(c.epoch)&&c.view===qhDevicesGeneration&&(c.section==='michilink'?currentSection==='michilink'&&qhHomeAdmin():currentSection==='settings'&&!!$('#stab-devices')&&!$('#stab-devices').classList.contains('hidden'));}
+function qhDeviceId(id){return typeof id==='string'&&id.length>0&&id.length<=512&&id.trim()===id&&id!=='.'&&id!=='..'&&!/[\u0000-\u001f\u007f]/.test(id);}
+function qhDeviceRows(raw,key){if(!Array.isArray(raw?.[key])||raw[key].some(x=>!x||typeof x!=='object'||Array.isArray(x)))throw Error('Invalid '+key);return raw[key];}
+function qhUniqueDevice(rows,key,id){if(!qhDeviceId(id))return null;const matches=rows.filter(x=>x?.[key]===id);return matches.length===1?matches[0]:null;}
+function qhDeviceEligible(d){return qhRoomEligible(d)&&d.presence==='verified_online'&&d.qualification==='qualified';}
+function qhDeviceAuthEligible(d){return d?.authenticated===false&&d.revoked===false&&d.presence==='verified_online'&&typeof d.qualification==='string'&&!!d.qualification&&d.qualification!=='identity_mismatch';}
+function qhResetDevices(){++qhDevicesGeneration;++qhRosterRead;++qhDiagRead;closeReceiverDiagnosticsModal();for(const id of ['#discover-result','#home-roster-list','#devices-last-updated']){const el=$(id);if(el){el.textContent='';delete el.dataset.cardsFingerprint;el.removeAttribute('aria-busy');}}const badge=$('#discovery-status-badge'),label=$('#discovery-status-text');if(badge)badge.className='discovery-status-badge discovery-status-badge--unavailable';if(label)qhLocaleText(label,'qh.trust.unknown');}
+async function qhDeviceMutation(context,work){
+  if(!qhDevicesCurrent(context)||qhDeviceWrite)return;
+  const token={};qhDeviceWrite=token;const current=()=>qhDevicesCurrent(context)&&qhDeviceWrite===token;
+  try{const message=await work(current);if(current())showToast(t(message||'qh.room.unconfirmed'),!message||message==='qh.room.unconfirmed',message||'qh.room.unconfirmed');}
+  catch(_){if(current())showToast(t('qh.room.unconfirmed'),true,'qh.room.unconfirmed');}
+  finally{try{if(current()){if(qhDiscoveryFlight)await qhDiscoveryFlight.promise;if(current()){if(context.section==='michilink')await refreshHomeRoster();else await discoverDevices(true);}}}finally{if(qhDeviceWrite===token)qhDeviceWrite=null;}}
+}
 async function discoverDevices(silent) {
-  if (!canPerformProtectedAction()) return;
-  var resEl = $('#discover-result');
-  if (resEl && !silent && !resEl.querySelector('.device-card')) {
-    resEl.innerHTML = '<div style="margin-bottom:0.5rem;color:var(--text-3);font-size:0.85rem">Refreshing Michi devices...</div>' +
-      '<div class="devices-skeleton-container">' +
-      '<div class="device-card device-card--skeleton"><div style="flex:1"><div class="skeleton-line skeleton-line--title"></div><div class="skeleton-line skeleton-line--meta"></div></div><div class="skeleton-line skeleton-line--action"></div></div>' +
-      '<div class="device-card device-card--skeleton"><div style="flex:1"><div class="skeleton-line skeleton-line--title"></div><div class="skeleton-line skeleton-line--meta"></div></div><div class="skeleton-line skeleton-line--action"></div></div>' +
-    '</div>';
+  const context=qhDeviceContext();if(!qhDevicesCurrent(context)||!canPerformProtectedAction())return;
+  if(qhDiscoveryFlight){const old=qhDiscoveryFlight;if(old.context.epoch===context.epoch&&old.context.view===context.view)return old.promise;await old.promise;if(qhDevicesCurrent(context))return discoverDevices(silent);return;}
+  const flight={context};qhDiscoveryFlight=flight;
+  flight.promise=qhDiscoverDevices(silent,context).finally(()=>{if(qhDiscoveryFlight===flight)qhDiscoveryFlight=null;});return flight.promise;
+}
+function qhDiscoveryState(d){
+  if(!d||typeof d.active!=='boolean'||typeof d.degraded!=='boolean'||typeof d.whisker_listening!=='boolean'||!Number.isSafeInteger(d.interfaces_joined)||d.interfaces_joined<0)return 'unknown';
+  if(d.degraded||!d.active||!d.whisker_listening||d.interfaces_joined===0)return 'degraded';
+  return 'active';
+}
+function qhRegistryKnown(d){return typeof d?.paired==='boolean'&&typeof d.authenticated==='boolean'&&typeof d.revoked==='boolean';}
+function qhReceiverPresence(d){if(d?.qualification==='identity_mismatch')return 'conflict';return ['verified_online','provisional_mdns','degraded','offline'].includes(d?.presence)?d.presence:'unknown';}
+function qhReceiverTrust(d){return d?.revoked===true?'revoked':!qhRegistryKnown(d)?'unknown':d.authenticated===true?'authenticated':'unauthenticated';}
+function qhDeviceText(value){return typeof value==='string'&&value.trim()?value:'—';}
+function qhDeviceEndpoint(value){try{const url=new URL(value);return ['http:','https:'].includes(url.protocol)&&url.host?url.protocol+'//'+url.host:'—';}catch(_){return '—';}}
+function qhDeviceBool(value){return typeof value==='boolean'?t(value?'qh.maint.yes':'qh.maint.no'):t('qh.link.device.unknown');}
+function qhDeviceNode(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)qhLocaleValue(el,text);return el;}
+function qhDeviceButton(label,action,key,context,cls='btn btn-ghost'){
+  const b=qhDeviceNode('button',cls,qhLocaleKey(label));b.type='button';b.dataset.qhDeviceFocus=key;if(key==='refresh')b.dataset.qhAction='receivers.discover';
+  b.addEventListener('click',()=>{if(b.isConnected&&qhDevicesCurrent(context)&&!b.disabled)action();});return b;
+}
+function qhDiscoveryBadge(state){const badge=$('#discovery-status-badge'),label=$('#discovery-status-text');if(badge)badge.className='discovery-status-badge discovery-status-badge--'+(state==='unknown'?'unavailable':state);if(label)qhLocaleText(label,'qh.discovery.'+state);}
+function qhDiscoveryCards(box,rows,context,state){
+  const fingerprint=JSON.stringify([rows.map(d=>[d.receiver_id,d.name,d.device_type,d.qualification,d.presence,d.paired,d.authenticated,d.revoked,d.michi_id,qhDeviceEndpoint(d.base_url||d.host),d.last_seen]),state,document.documentElement.lang]);if(box.dataset.cardsFingerprint===fingerprint)return;
+  const focused=box.contains(document.activeElement)?document.activeElement?.dataset?.qhDeviceFocus:null;
+  const expanded=new Set(Array.from(box.querySelectorAll('details[open]')).map(e=>e.dataset.receiverId));
+  const fragment=document.createDocumentFragment();
+  if(!rows.length){fragment.append(qhDeviceNode('p','panel-result',qhLocaleKey(state==='active'?'qh.discovery.empty':'qh.discovery.incomplete')));}
+  const wrap=qhDeviceNode('div','qh-device-list');wrap.id='devices-container';
+  for(const d of rows){
+    const id=d.receiver_id,presence=qhReceiverPresence(d),trust=qhReceiverTrust(d),registered=qhRegistryKnown(d);
+    const card=qhDeviceNode('article','device-card qh-discovery-card');card.dataset.stableId=id;
+    const info=qhDeviceNode('div','qh-device-info'),header=qhDeviceNode('div','device-card__header');const icon=qhDeviceNode('span','ui-icon fluent-devices');icon.setAttribute('aria-hidden','true');header.append(icon,qhDeviceNode('strong','device-card__title',qhDeviceText(d.name)));
+    const severity=presence==='conflict'?'danger':presence==='verified_online'?'verified':presence==='provisional_mdns'?'provisional':presence==='degraded'?'warning':'offline';
+    const presenceKey=presence==='verified_online'?'qh.room.present':presence==='unknown'?'qh.link.device.unknown':'qh.discovery.'+presence;
+    const trustKey=trust==='revoked'?'qh.link.device.revoked':trust==='authenticated'?'qh.device.authenticated':trust==='unauthenticated'?'qh.discovery.unauthenticated':'qh.link.device.unknown';
+    info.append(header,qhDeviceNode('span','device-badge device-badge--'+severity,qhLocaleKey(presenceKey)),qhDeviceNode('p','device-card__meta',qhLocaleKey(trustKey)));
+    const details=qhDeviceNode('details','qh-link-details');details.dataset.receiverId=id;details.open=expanded.has(id);const summary=qhDeviceNode('summary','',qhLocaleKey('qh.link.details'));summary.dataset.qhDeviceFocus=JSON.stringify([id,'details']);details.append(summary,qhDeviceNode('p','panel-mono',id),qhDeviceNode('p','panel-mono',qhDeviceText(d.device_type)),qhDeviceNode('p','panel-mono',qhDeviceText(d.qualification)),qhDeviceNode('p','panel-mono',qhDeviceEndpoint(d.base_url||d.host)),qhDeviceNode('p','panel-mono',()=>qhDiagDate(d.last_seen)));info.append(details);
+    const actions=qhDeviceNode('div','device-card__actions');const button=(key,label,fn,cls)=>actions.append(qhDeviceButton(label,fn,JSON.stringify([id,key]),context,cls));
+    // Scent-only observations have no authoritative registry trust flags. Do not offer registry mutations.
+    if(registered){
+      if(qhDeviceEligible(d))button('output','qh.discovery.use_output',()=>selectOutputTarget('receiver',id),'btn btn-primary action-use-output');
+      if(qhDeviceAuthEligible(d))button('auth','qh.device.authenticate',()=>authenticateReceiver(id),'btn btn-primary action-auth-device');
+      button('diag','qh.discovery.diagnostics',()=>openReceiverDiagnostics(id),'btn btn-ghost action-diagnostics');
+      if(trust==='authenticated'&&presence!=='conflict'&&qhDeviceId(d.michi_id))button('revoke','qh.link.revoke',()=>revokeDevicePrompt(d.michi_id),'btn btn-ghost action-revoke-device');
+      button('forget','qh.device.forget',()=>unpairReceiver(id),'btn btn-ghost action-forget');
+    }else{info.append(qhDeviceNode('p','device-card__meta',qhLocaleKey('qh.discovery.observation_only')));}
+    card.append(info,actions);wrap.append(card);
   }
-  try {
-    var res = await MichiAPI.discoverDevices();
-    if (!res || !Array.isArray(res.receivers)) {
-      throw new Error("API contract violation: 'receivers' array field required in discovery response");
-    }
-    var devs = res.receivers;
-
-    var badgeEl = $('#discovery-status-badge');
-    var badgeTextEl = $('#discovery-status-text');
-    if (badgeEl && badgeTextEl) {
-      if (res.discovery) {
-        if (res.discovery.active && res.discovery.interfaces_joined > 0) {
-          badgeEl.className = 'discovery-status-badge discovery-status-badge--active';
-          badgeTextEl.textContent = 'Discovery active';
-        } else if (res.discovery.degraded || res.discovery.interfaces_joined === 0) {
-          badgeEl.className = 'discovery-status-badge discovery-status-badge--degraded';
-          badgeTextEl.textContent = 'Discovery degraded';
-        } else {
-          badgeEl.className = 'discovery-status-badge discovery-status-badge--unavailable';
-          badgeTextEl.textContent = 'Discovery unavailable';
-        }
-      } else {
-        badgeEl.className = 'discovery-status-badge discovery-status-badge--unavailable';
-        badgeTextEl.textContent = 'Discovery unavailable';
-      }
-    }
-
-    var updatedEl = $('#devices-last-updated');
-    if (updatedEl) {
-      var now = new Date();
-      var hh = String(now.getHours()).padStart(2, '0');
-      var mm = String(now.getMinutes()).padStart(2, '0');
-      var ss = String(now.getSeconds()).padStart(2, '0');
-      updatedEl.textContent = 'Updated at ' + hh + ':' + mm + ':' + ss;
-    }
-
-    loadHomeTrustInfo();
-    refreshHomeRoster();
-
-    if (resEl) {
-      if (devs.length === 0) {
-        resEl.dataset.cardsFingerprint = '';
-        resEl.innerHTML = '<div class="empty-state devices-empty-state">' +
-          '<svg class="device-empty-icon" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-            '<rect x="4" y="2" width="16" height="20" rx="2" ry="2"/>' +
-            '<circle cx="12" cy="14" r="4"/>' +
-            '<line x1="12" y1="6" x2="12.01" y2="6"/>' +
-          '</svg>' +
-          '<h4 class="empty-state-title">No Michi Stream devices found</h4>' +
-          '<p class="empty-state-desc">Michi devices appear automatically when they are connected to the same network.</p>' +
-          '<button class="btn btn-primary btn-sm action-refresh-devices" onclick="discoverDevices()">Refresh Devices</button>' +
-        '</div>';
-      } else {
-        // Ensure event delegation listener is attached once
-        if (!resEl.dataset.delegationBound) {
-          resEl.dataset.delegationBound = 'true';
-          resEl.addEventListener('click', function (ev) {
-            var authBtn = ev.target.closest ? ev.target.closest('.action-auth-device') : null;
-            if (authBtn && !authBtn.disabled) {
-              var id = authBtn.getAttribute('data-receiver-id');
-              authenticateReceiver(id);
-              return;
-            }
-            var revokeBtn = ev.target.closest ? ev.target.closest('.action-revoke-device') : null;
-            if (revokeBtn && !revokeBtn.disabled) {
-              var mid = revokeBtn.getAttribute('data-michi-id');
-              revokeDevicePrompt(mid);
-              return;
-            }
-            var diagBtn = ev.target.closest ? ev.target.closest('.action-diagnostics') : null;
-            if (diagBtn && !diagBtn.disabled) {
-              var id = diagBtn.getAttribute('data-receiver-id');
-              openReceiverDiagnostics(id);
-              return;
-            }
-            var outputBtn = ev.target.closest ? ev.target.closest('.action-use-output') : null;
-            if (outputBtn && !outputBtn.disabled) {
-              var id = outputBtn.getAttribute('data-receiver-id');
-              selectOutputTarget('receiver', id);
-              return;
-            }
-            var unpairBtn = ev.target.closest ? (ev.target.closest('.action-forget') || ev.target.closest('.action-unpair')) : null;
-            if (unpairBtn && !unpairBtn.disabled) {
-              var id = unpairBtn.getAttribute('data-receiver-id');
-              unpairReceiver(id);
-              return;
-            }
-          });
-        }
-
-        var streamIconSvg = '<svg class="device-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2" ry="2"/><circle cx="12" cy="14" r="4"/><line x1="12" y1="6" x2="12.01" y2="6"/></svg>';
-
-        var builtCards = devs.map(function (d) {
-          var name = d.name || d.device_name || 'Michi Music Stream';
-          var endpoint = d.base_url || d.host || (d.addresses && d.addresses[0]) || 'Endpoint unavailable';
-          var presence = typeof d.presence === 'string' ? d.presence : 'offline';
-          var isOnline = presence === 'verified_online';
-          var isPaired = d.paired === true;
-          var receiverId = d.receiver_id || d.michi_id || d.id || '';
-          var stableId = d.michi_id || d.receiver_id || d.id || '';
-          var typeLabel = d.device_type === 'hifi' ? 'Hi-Fi' : 'Standard';
-          var qualification = d.qualification || 'unqualified';
-          var isIdentityMismatch = qualification === 'identity_mismatch';
-
-          var presenceBadgeClass = 'device-badge--offline';
-          var presenceText = 'Offline';
-          var statusDetailHtml = '';
-          var relativeSeen = '';
-
-          if (isIdentityMismatch) {
-            presenceBadgeClass = 'device-badge--danger';
-            presenceText = 'Identity Conflict';
-            statusDetailHtml = '<div class="device-card__warning-text">Device identity could not be verified. Authentication and playback are disabled.</div>';
-          } else if (presence === 'verified_online') {
-            presenceBadgeClass = 'device-badge--verified';
-            presenceText = 'Verified Online';
-            if (qualification === 'qualified') {
-              statusDetailHtml = '<div class="device-card__qualified-text">Michi Link · Qualified</div>';
-            }
-          } else if (presence === 'provisional_mdns') {
-            presenceBadgeClass = 'device-badge--provisional';
-            presenceText = 'Discovered · mDNS';
-            statusDetailHtml = '<div class="device-card__provisional-text">Identity endpoint verified. Waiting for signed Michi Link presence.</div>';
-          } else if (presence === 'degraded') {
-            presenceBadgeClass = 'device-badge--warning';
-            presenceText = 'Degraded';
-          } else {
-            presenceBadgeClass = 'device-badge--offline';
-            presenceText = 'Offline';
-            relativeSeen = formatRelativeTime(d.last_seen);
-          }
-
-          var relativeSeenHtml = relativeSeen ? ' · ' + esc(relativeSeen) : '';
-
-          var isRevoked = d.revoked === true;
-          var isAuthenticated = d.authenticated !== undefined ? d.authenticated === true : isPaired;
-          var actionsHtml = '';
-
-          if (isRevoked) {
-            presenceBadgeClass = 'device-badge--danger';
-            presenceText = 'Revoked in Home';
-            actionsHtml = '<div class="device-card__actions">' +
-              '<span class="device-badge device-badge--danger">Revoked</span>' +
-              '<button class="btn btn-sm btn-ghost action-diagnostics" data-receiver-id="' + esc(receiverId) + '">Diagnostics</button>' +
-              '<button class="btn btn-sm btn-ghost action-forget action-unpair" data-receiver-id="' + esc(receiverId) + '">Forget</button>' +
-              '</div>';
-          } else if (isAuthenticated) {
-            if (isIdentityMismatch) {
-              actionsHtml = '<div class="device-card__actions">' +
-                '<span class="device-badge device-badge--danger">Identity Conflict</span>' +
-                '<button class="btn btn-sm btn-primary action-use-output" data-receiver-id="' + esc(receiverId) + '" disabled title="Output blocked due to identity conflict">Use as Output</button>' +
-                '<button class="btn btn-sm btn-ghost action-diagnostics" data-receiver-id="' + esc(receiverId) + '">Diagnostics</button>' +
-                '<button class="btn btn-sm btn-ghost action-forget action-unpair" data-receiver-id="' + esc(receiverId) + '">Forget</button>' +
-                '</div>';
-            } else {
-              var canUseOutput = (presence === 'verified_online') && (qualification === 'qualified');
-              var badgeLabel = d.authenticated ? 'Home Member' : 'Authenticated';
-              actionsHtml = '<div class="device-card__actions">' +
-                '<span class="device-badge device-badge--verified">' + badgeLabel + '</span>' +
-                '<button class="btn btn-sm btn-primary action-use-output" data-receiver-id="' + esc(receiverId) + '"' +
-                  (canUseOutput ? '' : ' disabled title="Device must be verified online and qualified to use as output"') +
-                '>Use as Output</button>' +
-                '<button class="btn btn-sm btn-ghost action-diagnostics" data-receiver-id="' + esc(receiverId) + '">Diagnostics</button>' +
-                (d.michi_id ? '<button class="btn btn-sm btn-ghost action-revoke-device" data-michi-id="' + esc(d.michi_id) + '">Revoke</button>' : '') +
-                '<button class="btn btn-sm btn-ghost action-forget action-unpair" data-receiver-id="' + esc(receiverId) + '">Forget</button>' +
-                '</div>';
-            }
-          } else {
-            if (isIdentityMismatch) {
-              actionsHtml = '<div class="device-card__actions">' +
-                '<span class="device-badge device-badge--offline">Unauthenticated</span>' +
-                '<button class="btn btn-sm btn-primary action-auth-device" data-receiver-id="' + esc(receiverId) + '" disabled title="Authentication blocked due to identity conflict">Authenticate</button>' +
-                '<button class="btn btn-sm btn-ghost action-diagnostics" data-receiver-id="' + esc(receiverId) + '">Diagnostics</button>' +
-                '<button class="btn btn-sm btn-ghost action-forget action-unpair" data-receiver-id="' + esc(receiverId) + '">Forget</button>' +
-                '</div>';
-            } else {
-              actionsHtml = '<div class="device-card__actions">' +
-                '<span class="device-badge device-badge--offline">Unauthenticated</span>' +
-                '<button class="btn btn-sm btn-primary action-auth-device" data-receiver-id="' + esc(receiverId) + '" data-name="' + esc(name) + '"' +
-                  (isOnline ? '' : ' disabled title="Device must be online to authenticate"') +
-                '>Authenticate</button>' +
-                '<button class="btn btn-sm btn-ghost action-diagnostics" data-receiver-id="' + esc(receiverId) + '">Diagnostics</button>' +
-                '<button class="btn btn-sm btn-ghost action-forget action-unpair" data-receiver-id="' + esc(receiverId) + '">Forget</button>' +
-                '</div>';
-            }
-          }
-
-          var fingerprint = [stableId, name, endpoint, presence, qualification, isAuthenticated, d.authenticated, d.revoked, relativeSeen].join(';;');
-
-          var html = '<div class="device-card chain-item" id="device-card-' + esc(stableId) + '" data-stable-id="' + esc(stableId) + '" data-fingerprint="' + esc(fingerprint) + '">' +
-            '<div>' +
-            '<div class="device-card__header">' +
-            streamIconSvg +
-            '<span class="device-card__title">' + esc(name) + '</span> ' +
-            '<span class="device-badge ' + presenceBadgeClass + '">' + esc(presenceText) + '</span>' +
-            '</div>' +
-            '<div class="device-card__meta">' + esc(typeLabel) + ' · ' + esc(endpoint) + relativeSeenHtml + '</div>' +
-            statusDetailHtml +
-            '</div>' +
-            actionsHtml +
-            '</div>';
-
-          return {
-            stableId: stableId,
-            fingerprint: fingerprint,
-            html: html
-          };
-        });
-
-        var currentFingerprints = builtCards.map(function (c) { return c.fingerprint; }).join('|||');
-
-        // Only update DOM if card state actually changed, preventing loss of active element / focus
-        if (resEl.dataset.cardsFingerprint !== currentFingerprints || !resEl.querySelector('.device-card')) {
-          resEl.dataset.cardsFingerprint = currentFingerprints;
-
-          var activeEl = document.activeElement;
-          var activeId = activeEl && activeEl.getAttribute ? activeEl.getAttribute('data-receiver-id') : null;
-          var isAuthActive = activeEl && activeEl.classList && activeEl.classList.contains('action-auth-device');
-          var isOutputActive = activeEl && activeEl.classList && activeEl.classList.contains('action-use-output');
-          var isUnpairActive = activeEl && activeEl.classList && activeEl.classList.contains('action-unpair');
-
-          var cardsHtml = builtCards.map(function (c) { return c.html; }).join('');
-          resEl.innerHTML = '<div id="devices-container" style="display:flex;flex-direction:column;gap:0.75rem">' + cardsHtml + '</div>';
-
-          if (activeId) {
-            var selector = isAuthActive ? '.action-auth-device[data-receiver-id="' + activeId + '"]' :
-                           isOutputActive ? '.action-use-output[data-receiver-id="' + activeId + '"]' :
-                           isUnpairActive ? '.action-unpair[data-receiver-id="' + activeId + '"]' : null;
-            if (selector) {
-              var btn = resEl.querySelector ? resEl.querySelector(selector) : null;
-              if (btn && typeof btn.focus === 'function' && !btn.disabled) {
-                try { btn.focus(); } catch (_) {}
-              }
-            }
-          }
-        }
-      }
-    }
-    if (!silent) {
-      showToast('Discovery complete');
-    }
-  } catch (e) {
-    var badgeEl = $('#discovery-status-badge');
-    var badgeTextEl = $('#discovery-status-text');
-    if (badgeEl && badgeTextEl) {
-      badgeEl.className = 'discovery-status-badge discovery-status-badge--unavailable';
-      badgeTextEl.textContent = 'Discovery unavailable';
-    }
-    if (resEl) {
-      resEl.dataset.cardsFingerprint = '';
-      resEl.innerHTML = '<span style="color:var(--error)">✗ Discovery failed: ' + esc(e.message) + '</span>';
-    }
-    if (!silent) {
-      showToast('Discovery failed: ' + e.message, true);
-    }
-  }
+  fragment.append(wrap,qhDeviceButton('common.retry',()=>discoverDevices(false),'refresh',context));box.replaceChildren(fragment);box.dataset.cardsFingerprint=fingerprint;
+  if(focused){const target=Array.from(box.querySelectorAll('[data-qh-device-focus]')).find(e=>e.dataset.qhDeviceFocus===focused&&!e.disabled);(target||box.querySelector('[data-qh-device-focus="refresh"]'))?.focus();}
+}
+async function qhDiscoverDevices(silent,context){
+  const current=()=>qhDevicesCurrent(context),box=$('#discover-result'),updated=$('#devices-last-updated');
+  if(!current())return;if(box){box.setAttribute('aria-busy','true');if(!box.dataset.cardsFingerprint&&!box.querySelector('.device-card'))qhLocaleText(box,'common.loading');}
+  // These reads are independent of discovery; a failure must not erase the other evidence.
+  const other=Promise.allSettled([loadHomeTrustInfo(),refreshHomeRoster()]);
+  try{
+    const raw=await MichiAPI.discoverDevices();if(!current())return;
+    const rows=qhDeviceRows(raw,'receivers');const ids=new Set();for(const d of rows){if(!qhDeviceId(d.receiver_id)||ids.has(d.receiver_id))throw Error('Ambiguous receiver identity');ids.add(d.receiver_id);}
+    const state=qhDiscoveryState(raw.discovery);qhDiscoveryBadge(state);if(updated){const at=new Date();qhLocaleBind(updated,'textContent',()=>t('qh.maint.last_checked')+': '+at.toLocaleTimeString(document.documentElement?.lang||'en'));}
+    if(box)qhDiscoveryCards(box,rows,context,state);
+  }catch(_){if(current()){qhDiscoveryBadge('unknown');if(updated)updated.textContent='';if(box){delete box.dataset.cardsFingerprint;box.replaceChildren(qhDeviceNode('p','panel-result',qhLocaleKey('common.error')),qhDeviceButton('common.retry',()=>discoverDevices(false),'refresh',context));}if(!silent)showToast(t('common.error'),true,'common.error');}}
+  finally{if(current()&&box)box.setAttribute('aria-busy','false');await other;}
 }
 window.discoverDevices = discoverDevices;
 
+async function qhReadReceiver(id){const r=await MichiAPI.request('/api/v1/receivers/'+encodeURIComponent(id));if(r?.receiver_id!==id)throw Error('Receiver identity mismatch');return r;}
 async function unpairReceiver(receiverId) {
-  if (!canPerformProtectedAction()) return;
-  if (!confirm('Are you sure you want to forget this receiver from the local list?')) return;
-  try {
-    await MichiAPI.request('/api/v1/receivers/' + encodeURIComponent(receiverId), { method: 'DELETE' });
-    showToast('Receiver removed');
-    discoverDevices();
-  } catch (e) {
-    showToast('Failed to forget receiver: ' + e.message, true);
-  }
+  const context=qhDeviceContext();if(!qhDevicesCurrent(context)||!qhDeviceId(receiverId)||qhDeviceWrite)return;
+  showModal(()=>t('qh.device.forget'),()=>t('qh.device.forget_help')+' '+receiverId,()=>t('qh.device.forget'),()=>qhDeviceMutation(context,async current=>{
+    await qhReadReceiver(receiverId);if(!current())return;
+    const receipt=await MichiAPI.request('/api/v1/receivers/'+encodeURIComponent(receiverId),{method:'DELETE'});if(!current()||receipt?.status!=='unpaired'||receipt.receiver_id!==receiverId)return 'qh.room.unconfirmed';
+    const rows=qhDeviceRows(await MichiAPI.receivers(),'receivers');return rows.some(r=>r.receiver_id===receiverId)?'qh.room.unconfirmed':'qh.device.forgotten';
+  }));
 }
 window.unpairReceiver = unpairReceiver;
 window.forgetReceiver = unpairReceiver;
 
-async function selectOutputTarget(type, id) {
-  try {
-    await MichiAPI.request('/api/v1/playback/output', {
-      method: 'PUT',
-      body: { target: type, id: id }
-    });
-    showToast('Output selected');
-  } catch (e) {
-    showToast('Failed to select output: ' + e.message, true);
-  }
+async function selectOutputTarget(type,id) {
+  const context=qhDeviceContext();if(!qhDevicesCurrent(context)||type!=='receiver'||!qhDeviceId(id)||qhDeviceWrite||qhOutputBusy)return;
+  const token={};qhDeviceWrite=token;
+  try{const r=await qhReadReceiver(id);if(!qhDevicesCurrent(context)||qhDeviceWrite!==token)return;if(!qhDeviceEligible(r)){showToast(t('qh.room.selection_changed'),true,'qh.room.selection_changed');return;}await selectServerOutputTarget('receiver',id,r.name||id);}
+  catch(_){if(qhDevicesCurrent(context))showToast(t('qh.room.unconfirmed'),true,'qh.room.unconfirmed');}
+  finally{if(qhDeviceWrite===token)qhDeviceWrite=null;}
 }
 window.selectOutputTarget = selectOutputTarget;
 
 async function authenticateReceiver(id) {
-  if (!canPerformProtectedAction()) return;
-  try {
-    showToast('Authenticating with Home Root Authority...', false);
-    var res = await MichiAPI.authReceiver(id);
-    showToast('Device successfully authenticated into Home!', false);
-    await discoverDevices(true);
-    await refreshHomeRoster();
-  } catch (err) {
-    showToast('Authentication failed: ' + (err.message || err), true);
-  }
+  const context=qhDeviceContext();if(!qhDevicesCurrent(context)||!canPerformProtectedAction()||!qhDeviceId(id))return;
+  return qhDeviceMutation(context,async current=>{const before=await qhReadReceiver(id);if(!current()||!qhDeviceAuthEligible(before))return 'qh.room.unconfirmed';
+    const receipt=await MichiAPI.authReceiver(id);if(!current()||receipt?.status!=='authenticated'||receipt.receiver?.id!==id||receipt.receiver.authenticated!==true||receipt.receiver.revoked!==false)return 'qh.room.unconfirmed';
+    const after=await qhReadReceiver(id);return after.authenticated===true&&after.revoked===false&&qhDeviceId(after.michi_id)&&after.michi_id===receipt.receiver.michi_id&&(!before.michi_id||before.michi_id===after.michi_id)?'qh.device.authenticated':'qh.room.unconfirmed';});
 }
 window.authenticateReceiver = authenticateReceiver;
 
 async function revokeDevicePrompt(michiId) {
-  if (!canPerformProtectedAction()) return;
-  if (!confirm('Are you sure you want to revoke device ' + michiId + ' from this Home? Active sessions will be terminated.')) {
-    return;
-  }
-  try {
-    await MichiAPI.homeRevoke(michiId, 'Revoked by user via Web UI');
-    showToast('Device revoked from Home', false);
-    await discoverDevices(true);
-    await refreshHomeRoster();
-  } catch (err) {
-    showToast('Revocation failed: ' + (err.message || err), true);
-  }
+  const context=qhDeviceContext();if(!qhDevicesCurrent(context)||!canPerformProtectedAction()||!qhDeviceId(michiId)||qhDeviceWrite)return;
+  showModal(()=>t('qh.link.revoke'),()=>t('qh.device.revoke_help')+' '+michiId,()=>t('qh.link.revoke'),()=>qhDeviceMutation(context,async current=>{
+    const roster=qhDeviceRows(await MichiAPI.homeRoster(),'devices');if(!current())return;const member=qhUniqueDevice(roster,'device_michi_id',michiId);if(!member||member.device_type==='server'||(member.authenticated!==true&&member.membership_status!=='enrolled')||member.revoked!==false)return 'qh.room.unconfirmed';
+    const receipt=await MichiAPI.homeRevoke(michiId,'Revoked by user via Web UI');if(!current()||receipt?.status!=='revoked'||receipt.revocation?.revoked_device_michi_id!==michiId)return 'qh.room.unconfirmed';
+    const revocations=qhDeviceRows(await MichiAPI.homeRevocations(),'revocations');return revocations.some(r=>r.revoked_device_michi_id===michiId)?'qh.device.revoked_local':'qh.room.unconfirmed';
+  }));
 }
 window.revokeDevicePrompt = revokeDevicePrompt;
 
-async function openReceiverDiagnostics(receiverId) {
-  var overlay = $('#receiver-diagnostics-modal');
-  var body = $('#rd-modal-body');
-  if (!overlay || !body) return;
-  body.innerHTML = '<div style="text-align:center;padding:24px 0;color:var(--text-dim)">Loading receiver telemetry & diagnostics...</div>';
-  overlay.classList.remove('hidden');
-
-  if (!body.__michi_diag_bound) {
-    body.__michi_diag_bound = true;
-    body.addEventListener('click', async function(ev) {
-      var authBtn = ev.target.closest ? ev.target.closest('.action-diag-auth') : null;
-      if (authBtn && !authBtn.disabled) {
-        var rid = authBtn.getAttribute('data-receiver-id');
-        if (rid) {
-          authenticateReceiver(rid);
-          closeReceiverDiagnosticsModal();
-        }
-        return;
-      }
-      var retryBtn = ev.target.closest ? ev.target.closest('.action-diag-retry') : null;
-      if (retryBtn && !retryBtn.disabled) {
-        try {
-          retryBtn.disabled = true;
-          var revId = retryBtn.getAttribute('data-revocation-id') || null;
-          await MichiAPI.homeRetryOutbox(revId);
-          showToast('Retry triggered');
-          closeReceiverDiagnosticsModal();
-        } catch (e) {
-          showToast('Retry failed: ' + (e.message || e), true);
-        } finally {
-          retryBtn.disabled = false;
-        }
-      }
-    });
-  }
-
-  try {
-    var data = await MichiAPI.request('/api/v1/receivers/' + encodeURIComponent(receiverId));
-    var outboxRes = null;
-    var outboxError = null;
-    try {
-      outboxRes = await MichiAPI.homeOutbox();
-    } catch (e) {
-      outboxError = e.message || String(e);
-    }
-
-    var rec = data && (data.receiver || data);
-    var mid = rec.michi_id || rec.device_michi_id || '';
-    var outboxEntries = (outboxRes && outboxRes.outbox) ? outboxRes.outbox.filter(function(o) {
-      return o.receiver_id === receiverId || (mid && o.receiver_michi_id === mid);
-    }) : [];
-
-    var renderSection = function(title, pairs) {
-      var s = '<div style="margin-bottom:14px"><strong style="display:block;margin-bottom:6px;font-size:0.85rem;color:var(--text-1)">' + esc(title) + '</strong>';
-      s += '<div class="panel" style="padding:4px 8px">';
-      pairs.forEach(function(p) {
-        s += '<div class="panel-row" style="padding:4px 0;display:flex;justify-content:space-between;border-bottom:1px solid var(--border-subtle)">' +
-          '<span class="panel-label" style="color:var(--text-dim);font-size:0.8rem">' + esc(p[0]) + '</span>' +
-          '<span class="panel-mono" style="word-break:break-all;font-size:0.8rem;text-align:right">' + esc(String(p[1])) + '</span></div>';
-      });
-      s += '</div></div>';
-      return s;
-    };
-
-    var html = '';
-
-    // Section 1: Overview
-    html += renderSection('Overview', [
-      ['Receiver ID', rec.receiver_id || rec.id || receiverId],
-      ['Michi ID', mid || 'None'],
-      ['Name', rec.name || 'Unknown'],
-      ['Device Type', rec.device_type || 'Standard'],
-      ['Presence State', rec.presence || (rec.online ? 'Online' : 'Offline')],
-      ['Last Seen', rec.last_seen ? formatRelativeTime(rec.last_seen) : '--']
-    ]);
-
-    // Section 2: Identity & Home Trust
-    html += renderSection('Identity & Home Trust', [
-      ['Home ID', rec.michi_home_id || '--'],
-      ['Authority Supported', rec.authority_supported ? 'Yes (v1)' : 'No'],
-      ['Home Trust State', rec.revoked ? 'Revoked' : (rec.authenticated ? 'Authenticated Member' : 'Unauthenticated')],
-      ['Auth Strategy', rec.authority_supported ? 'HOME_MEMBERSHIP (Michi Link V1/V2)' : 'Legacy Pair (Deprecated)']
-    ]);
-
-    // Section 3: Audio & Sessions
-    html += renderSection('Audio & Sessions', [
-      ['Qualification', rec.qualification || '--'],
-      ['Max Sample Rate', rec.max_sample_rate ? (rec.max_sample_rate + ' Hz') : '--'],
-      ['Max Bit Depth', rec.max_bit_depth ? (rec.max_bit_depth + '-bit') : '--'],
-      ['Codecs', Array.isArray(rec.supported_codecs) ? rec.supported_codecs.join(', ') : '--'],
-      ['Active Session', rec.active_session_id || (rec.session_active ? 'Active' : 'None')]
-    ]);
-
-    // Section 4: Revocation & Outbox
-    var outboxPairs = [];
-    if (outboxError) {
-      outboxPairs.push(['Outbox Status', 'Error querying outbox API']);
-      outboxPairs.push(['Error Detail', outboxError]);
-    } else if (outboxEntries.length > 0) {
-      var latest = outboxEntries[0];
-      outboxPairs.push(['Outbox Status', latest.status]);
-      outboxPairs.push(['Attempt Count', String(latest.attempt_count)]);
-      outboxPairs.push(['Last Attempt', latest.last_attempt_at ? formatRelativeTime(latest.last_attempt_at) : '--']);
-      if (latest.acknowledged_at) outboxPairs.push(['Acknowledged At', formatRelativeTime(latest.acknowledged_at)]);
-      if (latest.last_error) outboxPairs.push(['Last Error', latest.last_error]);
-    } else {
-      outboxPairs.push(['Outbox Status', rec.revoked ? 'Local Only' : 'Clean (No pending tasks)']);
-    }
-    html += renderSection('Revocation Outbox', outboxPairs);
-
-    // Section 5: Diagnostic Actions
-    html += '<div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">';
-    if (!rec.revoked && !rec.authenticated) {
-      html += '<button type="button" class="btn btn-sm btn-primary action-diag-auth" data-receiver-id="' + esc(receiverId) + '">Authenticate Now</button>';
-    }
-    var failedEntry = outboxEntries.find(function(o) { return o.status === 'failed'; });
-    if (failedEntry) {
-      var revIdAttr = failedEntry.revocation_id ? ' data-revocation-id="' + esc(failedEntry.revocation_id) + '"' : '';
-      html += '<button type="button" class="btn btn-sm btn-ghost action-diag-retry"' + revIdAttr + '>Retry Sync</button>';
-    }
-    html += '</div>';
-
-    body.innerHTML = html;
-  } catch (err) {
-    body.innerHTML = '<div class="alert alert-danger" style="margin-top:8px">Failed to load diagnostics: ' + esc(err.message || String(err)) + '</div>';
-  }
+let qhDiagFocus=null;
+function qhDiagTasks(rows,receiver){
+  return rows.filter(task=>task.receiver_id===receiver.receiver_id&&(!qhDeviceId(task.receiver_michi_id)||!qhDeviceId(receiver.michi_id)||task.receiver_michi_id===receiver.michi_id));
+}
+function qhDiagDate(value){if(typeof value!=='string'||!Number.isFinite(Date.parse(value)))return '—';return fmtDate(value);}
+function qhDiagNumber(value,unit=''){return Number.isSafeInteger(value)&&value>=0?String(value)+unit:'—';}
+const QH_DIAG_LABELS={receiver_id:'qh.diag.receiver_id',michi_id:'qh.diag.michi_id',device_type:'qh.diag.device_type',presence:'qh.diag.presence',last_seen:'qh.diag.last_seen',endpoint:'qh.diag.endpoint',michi_home_id:'qh.legacy.home_id',authority_supported:'qh.diag.authority',paired:'qh.diag.paired',authenticated:'qh.device.authenticated',revoked:'qh.link.device.revoked',qualification:'qh.diag.qualification',max_sample_rate:'qh.ui.sample_rate',max_bit_depth:'qh.ui.bit_depth',supported_codecs:'qh.diag.codecs',session_active:'qh.diag.session',revocation_id:'qh.diag.revocation_id',attempt_count:'qh.diag.attempts',last_attempt_at:'qh.diag.last_attempt',acknowledged_at:'qh.diag.ack_at'};
+function qhDiagLabel(label){return qhEnumKey(label,QH_DIAG_LABELS);}
+function qhDiagSection(title,pairs){const panel=qhDeviceNode('section','panel qh-diag-panel');panel.append(qhDeviceNode('h4','',title));for(const [label,value] of pairs){const row=qhDeviceNode('div','panel-row');row.append(qhDeviceNode('span','panel-label',qhLocaleKey(qhDiagLabel(label))),qhDeviceNode('span','panel-mono',value));panel.append(row);}return panel;}
+async function openReceiverDiagnostics(receiverId){
+  const context=qhDeviceContext();if(!qhDevicesCurrent(context)||!qhDeviceId(receiverId))return;
+  const read=++qhDiagRead,current=()=>qhDevicesCurrent(context)&&read===qhDiagRead;
+  const overlay=$('#receiver-diagnostics-modal'),body=$('#rd-modal-body');if(!overlay||!body)return;
+  if(overlay.classList.contains('hidden'))qhDiagFocus=document.activeElement;overlay.classList.remove('hidden');overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');qhLocaleBind(overlay,'aria-label',()=>t('qh.discovery.diagnostics'));qhLocaleText(body,'common.loading');body.setAttribute('aria-busy','true');overlay.querySelector('button')?.focus();
+  try{
+    const [receiver,outbox]=await Promise.allSettled([qhReadReceiver(receiverId),MichiAPI.homeOutbox()]);if(!current())return;
+    if(receiver.status!=='fulfilled')throw Error('Receiver unavailable');const rec=receiver.value;
+    let tasks=null;try{if(outbox.status==='fulfilled')tasks=qhDiagTasks(qhDeviceRows(outbox.value,'outbox'),rec);}catch(_){}
+    const trust=qhReceiverTrust(rec),presence=qhReceiverPresence(rec),fragment=document.createDocumentFragment();
+    fragment.append(qhDiagSection(qhDeviceText(rec.name),[['receiver_id',receiverId],['michi_id',qhDeviceText(rec.michi_id)],['device_type',qhDeviceText(rec.device_type)],['presence',qhLocaleKey(presence==='verified_online'?'qh.room.present':presence==='unknown'?'qh.link.device.unknown':'qh.discovery.'+presence)],['last_seen',()=>qhDiagDate(rec.last_seen)],['endpoint',qhDeviceEndpoint(rec.base_url||rec.host)]]));
+    fragment.append(qhDiagSection(qhLocaleKey('qh.link.details'),[['michi_home_id',qhDeviceText(rec.michi_home_id)],['authority_supported',()=>qhDeviceBool(rec.authority_supported)],['paired',()=>qhDeviceBool(rec.paired)],['authenticated',()=>qhDeviceBool(rec.authenticated)],['revoked',()=>qhDeviceBool(rec.revoked)]]));
+    fragment.append(qhDiagSection(qhLocaleKey('qh.link.details'),[['qualification',qhDeviceText(rec.qualification)],['max_sample_rate',qhDiagNumber(rec.max_sample_rate,' Hz')],['max_bit_depth',qhDiagNumber(rec.max_bit_depth,' bit')],['supported_codecs',Array.isArray(rec.supported_codecs)&&rec.supported_codecs.every(x=>typeof x==='string')?rec.supported_codecs.join(', ')||'—':'—'],['session_active',()=>qhDeviceBool(rec.session_active)]]));
+    const delivery=qhDeviceNode('section','panel qh-diag-panel');delivery.append(qhDeviceNode('h4','',qhLocaleKey('qh.device.delivery')));const retry=new Set();
+    if(tasks===null||tasks.length===0)delivery.append(qhDeviceNode('p','panel-result',qhLocaleKey(tasks===null?'qh.device.outbox_unknown':'qh.device.delivery_empty')));
+    else for(const task of tasks){const state=['acknowledged','failed','pending'].includes(task.status)?task.status:'unknown';delivery.append(qhDiagSection(qhLocaleKey('qh.device.delivery_'+state),[['revocation_id',qhDeviceText(task.revocation_id)],['attempt_count',qhDiagNumber(task.attempt_count)],['last_attempt_at',()=>qhDiagDate(task.last_attempt_at)],['acknowledged_at',()=>qhDiagDate(task.acknowledged_at)]]));if(state==='failed'&&qhDeviceId(task.revocation_id)&&!retry.has(task.revocation_id)){retry.add(task.revocation_id);delivery.append(qhDeviceButton('qh.device.retry_group',()=>{if(current()){closeReceiverDiagnosticsModal();qhRetryDelivery(task.revocation_id);}},JSON.stringify(['retry',task.revocation_id]),context));}}
+    fragment.append(delivery);if(qhDeviceAuthEligible(rec))fragment.append(qhDeviceButton('qh.device.authenticate',()=>{if(current()){closeReceiverDiagnosticsModal();authenticateReceiver(receiverId);}},'auth',context,'btn btn-primary'));
+    body.replaceChildren(fragment);
+  }catch(_){if(current())body.replaceChildren(qhDeviceNode('p','panel-result',qhLocaleKey('common.error')),qhDeviceButton('common.retry',()=>openReceiverDiagnostics(receiverId),'retry',context));}
+  finally{if(current())body.setAttribute('aria-busy','false');}
 }
 window.openReceiverDiagnostics = openReceiverDiagnostics;
 
 function closeReceiverDiagnosticsModal() {
+  ++qhDiagRead;const body=$('#rd-modal-body');if(body){body.textContent='';body.removeAttribute('aria-busy');}
   var overlay = $('#receiver-diagnostics-modal');
   if (overlay) overlay.classList.add('hidden');
+  if(qhDiagFocus?.isConnected)qhDiagFocus.focus();qhDiagFocus=null;
 }
 window.closeReceiverDiagnosticsModal = closeReceiverDiagnosticsModal;
+document.addEventListener('keydown',e=>{const modal=$('#receiver-diagnostics-modal');if(!modal||modal.classList.contains('hidden'))return;if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();closeReceiverDiagnosticsModal();return;}if(e.key!=='Tab')return;const items=Array.from(modal.querySelectorAll('button:not([disabled]), summary, a[href], input:not([disabled])')).filter(x=>x.getClientRects().length);if(!items.length)return;const first=items[0],last=items.at(-1);if(!items.includes(document.activeElement)||(e.shiftKey&&document.activeElement===first)||(!e.shiftKey&&document.activeElement===last)){e.preventDefault();e.stopImmediatePropagation();(e.shiftKey?last:first).focus();}},true);
 
+let qhTrustGeneration = 0;
+function classifyHomeTrust(info) {
+  if (info?.trust_state === 'recovery_required') return 'recovery';
+  if (info?.trust_state === 'degraded') return 'degraded';
+  if (info?.trust_state === 'ready' && typeof info.home_id === 'string' && info.home_id.trim() &&
+      typeof info.root_authority_public_key === 'string' && info.root_authority_public_key.trim()) return 'ready';
+  return 'unknown';
+}
+function resetHomeTrust() {
+  ++qhTrustGeneration;
+  const badge = $('#home-trust-badge');
+  if (badge) { badge.className='badge disabled'; qhLocaleText(badge,'qh.trust.unknown'); }
+  ['#home-id-val','#home-root-pk-val','#home-server-role-val'].forEach(id=>{ const el=$(id); if(el) el.textContent='—'; });
+}
 async function loadHomeTrustInfo() {
-  var badgeEl = $('#home-trust-badge');
+  if (AuthSession.state !== 'authenticated') return;
+  resetHomeTrust(); const generation = qhTrustGeneration;
+  const badge = $('#home-trust-badge');
+  if (badge) qhLocaleText(badge,'qh.trust.checking');
+  const current=()=>generation===qhTrustGeneration && AuthSession.state==='authenticated';
   try {
-    var info = await MichiAPI.homeInfo();
-    var hidEl = $('#home-id-val');
-    var hpkEl = $('#home-root-pk-val');
-    var hroleEl = $('#home-server-role-val');
-    if (hidEl) hidEl.textContent = info.home_id || '--';
-    if (hpkEl) hpkEl.textContent = info.root_authority_public_key || '--';
-    if (hroleEl) {
-      var roles = (info.server_membership && info.server_membership.roles) ? info.server_membership.roles.join(', ') : 'Server';
-      hroleEl.textContent = roles;
-    }
-    if (badgeEl) {
-      if (info && info.trust_state === 'recovery_required') {
-        badgeEl.className = 'badge badge-danger';
-        badgeEl.textContent = 'Trust Recovery Required';
-      } else if (info && info.trust_state === 'degraded') {
-        badgeEl.className = 'badge badge-warning';
-        badgeEl.textContent = 'Trust Degraded';
-      } else if (info && info.home_id && info.root_authority_public_key) {
-        badgeEl.className = 'badge badge-success';
-        badgeEl.textContent = 'Root Authority Active';
-      } else if (info && (info.home_id || info.root_authority_public_key)) {
-        badgeEl.className = 'badge badge-warning';
-        badgeEl.textContent = 'Authority Misconfigured';
-      } else {
-        badgeEl.className = 'badge badge-warning';
-        badgeEl.textContent = 'Authority Initializing';
-      }
-    }
-  } catch (err) {
-    console.warn('Failed to load Home Trust info:', err);
-    if (badgeEl) {
-      badgeEl.className = 'badge badge-danger';
-      badgeEl.textContent = 'Authority Unavailable';
-    }
-  }
+    const info=await MichiAPI.homeInfo(); if (!current()) return;
+    const state=classifyHomeTrust(info);
+    const hid=$('#home-id-val'), pk=$('#home-root-pk-val'), role=$('#home-server-role-val');
+    if (hid) hid.textContent=typeof info?.home_id==='string'?info.home_id:'—';
+    if (pk) pk.textContent=typeof info?.root_authority_public_key==='string'?info.root_authority_public_key:'—';
+    if (role) role.textContent=Array.isArray(info?.server_membership?.roles)?info.server_membership.roles.filter(r=>typeof r==='string').join(', ')||'—':'—';
+    if (badge) { badge.className='badge '+({ready:'stable',degraded:'warning',recovery:'error',unknown:'disabled'}[state]); qhLocaleText(badge,'qh.trust.'+state); }
+  } catch (_) { if(current()) resetHomeTrust(); }
 }
 window.loadHomeTrustInfo = loadHomeTrustInfo;
 
+function qhRetryDelivery(id){
+  const context=qhDeviceContext();if(!qhDevicesCurrent(context)||(id!==null&&!qhDeviceId(id))||qhDeviceWrite)return;
+  showModal(()=>t('qh.device.retry'),()=>t(id===null?'qh.device.retry_all_help':'qh.device.retry_group_help')+(id===null?'':' '+id),()=>t('qh.device.retry'),()=>qhDeviceMutation(context,async current=>{const tasks=qhDeviceRows(await MichiAPI.homeOutbox(),'outbox');if(!current()||!tasks.some(o=>(id===null||o.revocation_id===id)&&o.status==='failed'))return 'qh.room.unconfirmed';
+    const receipt=await MichiAPI.homeRetryOutbox(id);return receipt?.status==='scheduled'&&Number.isSafeInteger(receipt.retried_count)&&receipt.retried_count>0?'qh.device.retry_scheduled':'qh.room.unconfirmed';}));
+}
+function qhRosterNode(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)qhLocaleValue(el,text);return el;}
+function qhRosterAction(text,fn,key){const b=qhRosterNode('button','btn btn-ghost',text);b.type='button';if(key){b.dataset.qhRosterKey=key;if(key.startsWith('revoke:')){b.className+=' action-revoke-device';b.dataset.michiId=key.slice(7);}else if(key.startsWith('retry:')){b.className+=' action-retry-outbox';if(key!=='retry:all')b.dataset.revocationId=key.slice(6);}}b.addEventListener('click',()=>{if(b.isConnected)fn();});return b;}
 async function refreshHomeRoster() {
-  var targets = [$('#home-roster-list'), $('#michilink-home-roster-list')].filter(Boolean);
-  if (targets.length === 0) return;
-  targets.forEach(function (listEl) {
-    if (!listEl.__michi_revoke_bound) {
-      listEl.__michi_revoke_bound = true;
-      listEl.addEventListener('click', async function (ev) {
-        var revokeBtn = ev.target.closest ? ev.target.closest('.action-revoke-device') : null;
-        if (revokeBtn && !revokeBtn.disabled) {
-          var mid = revokeBtn.getAttribute('data-michi-id');
-          if (mid) {
-            revokeDevicePrompt(mid);
-          }
-          return;
-        }
-        var retryBtn = ev.target.closest ? ev.target.closest('.action-retry-outbox') : null;
-        if (retryBtn && !retryBtn.disabled) {
-          try {
-            retryBtn.disabled = true;
-            var specificRevId = retryBtn.getAttribute('data-revocation-id') || null;
-            await MichiAPI.homeRetryOutbox(specificRevId);
-            showToast('Revocation sync retried');
-            await refreshHomeRoster();
-          } catch (e) {
-            showToast('Retry failed: ' + (e.message || e), true);
-          } finally {
-            retryBtn.disabled = false;
-          }
-        }
-      });
+  const context=qhDeviceContext(),read=++qhRosterRead,current=()=>qhDevicesCurrent(context)&&read===qhRosterRead;
+  const listEl=$(context.section==='michilink'?'#michilink-home-roster-list':'#home-roster-list');if(!listEl||!current())return;
+  listEl.setAttribute('aria-busy','true');
+  try{
+    const devices=qhDeviceRows(await MichiAPI.homeRoster(),'devices');if(!current())return;
+    const revocations=qhDeviceRows(await MichiAPI.homeRevocations(),'revocations');if(!current())return;
+    const revokedIds=new Set(revocations.map(r=>r.revoked_device_michi_id).filter(qhDeviceId));
+    let outbox=null;try{outbox=qhDeviceRows(await MichiAPI.homeOutbox(),'outbox');}catch(_){}if(!current())return;
+    const openDetails=new Set(Array.from(listEl.querySelectorAll('[data-qh-roster-detail]')).filter(el=>el.open).map(el=>el.dataset.qhRosterDetail));
+    const fragment=document.createDocumentFragment();
+    if(outbox===null)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.outbox_unknown')));
+    if(!devices.length)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.roster_empty')));
+    for(const d of devices){
+      const mid=d.device_michi_id,unique=qhUniqueDevice(devices,'device_michi_id',mid)===d;
+      const revoked=d.revoked===true||revokedIds.has(mid),trusted=d.authenticated===true&&d.revoked===false&&!revoked,authorized=d.membership_status==='enrolled'&&d.revoked===false&&!revoked;
+      const card=qhRosterNode('article','device-card qh-roster-card');
+      const info=qhRosterNode('div','qh-roster-info'),name=qhRosterNode('strong','device-card__title',d.name||d.receiver_id||'—');
+      info.append(name,qhRosterNode('span','device-badge '+(revoked?'device-badge--danger':trusted?'device-badge--verified':'device-badge--warning'),qhLocaleKey(revoked?'qh.link.device.revoked':trusted?'qh.device.authenticated':authorized?'qh.compat.authorized':'qh.link.device.unknown')));
+      const detail=qhRosterNode('details','qh-link-details'),summary=qhRosterNode('summary','',qhLocaleKey('qh.link.details'));if(unique){detail.dataset.qhRosterDetail=mid;detail.open=openDetails.has(mid);summary.dataset.qhRosterKey='detail:'+mid;}detail.append(summary,qhRosterNode('div','panel-mono',qhDeviceId(mid)?mid:'—'));info.append(detail);
+      if(['online','offline','revoked'].includes(d.presence_state))info.append(qhRosterNode('span','device-badge device-badge--muted',qhLocaleKey(d.presence_state==='online'?'qh.legacy.online':d.presence_state==='offline'?'qh.legacy.offline':'qh.link.device.revoked')));
+      card.append(info);
+      if(unique&&(trusted||authorized)&&d.device_type!=='server')card.append(qhRosterAction(qhLocaleKey('qh.link.revoke'),()=>revokeDevicePrompt(mid),'revoke:'+mid));
+      fragment.append(card);
     }
-  });
-  var setAllTargetsHtml = function (htmlStr) {
-    targets.forEach(function (el) { el.innerHTML = htmlStr; });
-  };
-  try {
-    var rosterRes = await MichiAPI.homeRoster();
-    var revocationsRes = await MichiAPI.homeRevocations();
-    var outboxRes = null;
-    var outboxError = null;
-    try {
-      outboxRes = await MichiAPI.homeOutbox();
-    } catch (e) {
-      outboxError = e.message || String(e);
+    // Delivery is independent of roster membership; a task is not proof of remote revocation.
+    if(outbox!==null){
+      fragment.append(qhRosterNode('h4','',qhLocaleKey('qh.device.delivery')));
+      if(!outbox.length)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.delivery_empty')));
+      const retryIds=new Set();if(outbox.some(o=>o.status==='failed'))fragment.append(qhRosterAction(qhLocaleKey('qh.device.retry_all'),()=>qhRetryDelivery(null),'retry:all'));
+      for(const task of outbox){
+        const card=qhRosterNode('article','device-card qh-roster-card'),copy=qhRosterNode('div','qh-roster-info');
+        copy.append(qhRosterNode('strong','',task.receiver_michi_id||task.receiver_id||'—'),qhRosterNode('span','panel-mono',qhDeviceId(task.revocation_id)?task.revocation_id:'—'));
+        const status=['acknowledged','failed','pending'].includes(task.status)?task.status:'unknown';
+        copy.append(qhRosterNode('span','device-badge '+(status==='failed'?'device-badge--danger':status==='acknowledged'?'device-badge--verified':'device-badge--warning'),qhLocaleKey('qh.device.delivery_'+status)));
+        card.append(copy);
+        if(status==='failed'&&qhDeviceId(task.revocation_id)&&!retryIds.has(task.revocation_id)){retryIds.add(task.revocation_id);card.append(qhRosterAction(qhLocaleKey('qh.device.retry_group'),()=>qhRetryDelivery(task.revocation_id),'retry:'+task.revocation_id));}
+        fragment.append(card);
+      }
     }
-    var devices = rosterRes.devices || [];
-    var revocations = revocationsRes.revocations || [];
-    var outbox = (outboxRes && outboxRes.outbox) || [];
-    var revokedIds = new Set(revocations.map(function (r) { return r.revoked_device_michi_id; }));
-
-    if (devices.length === 0) {
-      setAllTargetsHtml('<div style="color:var(--text-3);font-size:0.85rem">No devices currently registered in this home roster.</div>');
-      return;
-    }
-
-    var hasFailedOutbox = outbox.some(function (o) { return o.status === 'failed'; });
-    var retryHeaderBtn = hasFailedOutbox
-      ? '<button type="button" class="btn btn-sm btn-ghost action-retry-outbox" style="margin-left:8px;font-size:0.75rem">Retry Pending Delivery</button>'
-      : '';
-
-    var html = (retryHeaderBtn ? '<div style="text-align:right;margin-bottom:8px">' + retryHeaderBtn + '</div>' : '') +
-      '<table class="table" style="width:100%;font-size:0.85rem">' +
-      '<thead><tr><th scope="col">Device</th><th scope="col">Michi ID</th><th scope="col">Status</th><th scope="col">Outbox Delivery</th><th scope="col">Action</th></tr></thead><tbody>';
-    devices.forEach(function (d) {
-      var mid = d.device_michi_id || d.michi_id || d.receiver_id || '';
-      var isRev = d.revoked || (mid && revokedIds.has(mid));
-      var presenceState = d.presence_state || (isRev ? 'revoked' : (d.online ? 'online' : 'offline'));
-      var statusBadge = '';
-      if (isRev) {
-        statusBadge = '<span class="device-badge device-badge--danger">Revoked</span>';
-      } else {
-        var presenceBadge = presenceState === 'online'
-          ? '<span class="device-badge device-badge--verified">Online</span>'
-          : '<span class="device-badge device-badge--muted">Offline</span>';
-        var authBadge = d.authenticated
-          ? '<span class="device-badge device-badge--verified">Authenticated</span>'
-          : '<span class="device-badge device-badge--warning">Authorized (Enrolled)</span>';
-        statusBadge = presenceBadge + ' ' + authBadge;
-      }
-
-      var outboxBadge = '<span style="color:var(--text-3)">--</span>';
-      if (d.outbox_status) {
-        if (d.outbox_status === 'acknowledged') {
-          outboxBadge = '<span class="device-badge device-badge--verified" title="Delivered at ' + esc(d.last_revocation_ack || '') + '">Synchronized</span>';
-        } else if (d.outbox_status === 'failed') {
-          outboxBadge = '<span class="device-badge device-badge--danger" title="' + esc(d.last_revocation_error || 'Delivery failed') + '">Distribution Failed</span>';
-        } else {
-          outboxBadge = '<span class="device-badge device-badge--warning">Distribution Pending</span>';
-        }
-      }
-
-      var actionBtn = '';
-      if (isRev) {
-        if (d.outbox_status === 'failed') {
-          var matchedOutbox = outbox.find(function (o) { return o.receiver_michi_id === mid || o.receiver_id === (d.receiver_id || mid); });
-          var revIdAttr = (matchedOutbox && matchedOutbox.revocation_id) ? ' data-revocation-id="' + esc(matchedOutbox.revocation_id) + '"' : '';
-          actionBtn = '<button type="button" class="btn btn-sm btn-ghost action-retry-outbox"' + revIdAttr + ' style="font-size:0.75rem">Retry Sync</button>';
-        } else {
-          actionBtn = '<span style="color:var(--text-3)">Revoked</span>';
-        }
-      } else {
-        actionBtn = '<button type="button" class="btn btn-sm btn-ghost action-revoke-device" data-michi-id="' + esc(mid) + '">Revoke</button>';
-      }
-
-      html += '<tr>' +
-        '<td><strong>' + esc(d.name || d.receiver_id || 'Unknown') + '</strong></td>' +
-        '<td class="panel-mono text-sm">' + esc(mid) + '</td>' +
-        '<td>' + statusBadge + '</td>' +
-        '<td>' + outboxBadge + '</td>' +
-        '<td>' + actionBtn + '</td>' +
-        '</tr>';
-    });
-    html += '</tbody></table>';
-    setAllTargetsHtml(html);
-  } catch (err) {
-    setAllTargetsHtml('<div style="color:var(--danger);font-size:0.85rem">Error loading roster: ' + esc(err.message || err) + '</div>');
-  }
+    // Preserve focus when the same action is still present; no destructive action auto-focus.
+    const focused=document.activeElement,key=listEl.contains(focused)?focused?.dataset?.qhRosterKey:null;
+    listEl.replaceChildren(fragment);
+    if(key){const same=Array.from(listEl.querySelectorAll('[data-qh-roster-key]')).find(b=>b.dataset.qhRosterKey===key);if(same)same.focus();}
+  }catch(_){if(current()){listEl.replaceChildren(qhLocaleNode('p','panel-result','common.error'));listEl.append(qhRosterAction(qhLocaleKey('common.retry'),refreshHomeRoster));}}
+  finally{if(current())listEl.setAttribute('aria-busy','false');}
 }
 window.refreshHomeRoster = refreshHomeRoster;
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetDiscoverySession(){
+  qhResetUpload();stopDevicePolling();qhDiscoveryFlight=null;qhDeviceWrite=null;
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetHandoffSession(){
+  qhResetOutputSession();const handoffOutput=$('#qh-handoff-output');if(handoffOutput)qhLocaleValue(handoffOutput,'');
+  qhHandoffBusy=false;qhHandoffSnapshot=null;const handoffPlaying=$('#handoff-playing');if(handoffPlaying)handoffPlaying.checked=false;for(const id of ['#qh-handoff-selection','#handoff-result','#handoff-current-state']){const el=$(id);if(el)qhLocaleValue(el,'');}
+  for(const id of ['#handoff-track-id','#handoff-position']){const el=$(id);if(el)el.value=id.endsWith('position')?'0':'';}for(const id of ['#qh-handoff-send','#qh-handoff-manual']){const el=$(id);if(el)el.disabled=false;}
+}
 
 
 // ── Settings ─────────────────────────────────────────────────────
@@ -5040,8 +5291,340 @@ const SETTINGS_TAB_ALIASES = {
   updates: 'maintenance'
 };
 
+// WUI-K11: a single static, non-secret index over existing settings destinations.
+const QH_FIND_TABS = ["overview", "general", "library", "streaming", "devices", "integrations", "maintenance", "advanced"];
+const QH_FIND_ITEMS = [
+  {
+    "tab": "general",
+    "selector": "#lang-select",
+    "title": "qh.field.language",
+    "help": "qh.help.language",
+    "key": "language",
+    "aliases": "UI language Idioma translation traduccion castellano español idioma"
+  },
+  {
+    "tab": "general",
+    "selector": ".theme-options",
+    "title": "qh.field.theme",
+    "help": "qh.help.theme",
+    "key": "theme",
+    "aliases": "Appearance Apariencia dark light night day tema oscuro claro noche"
+  },
+  {
+    "tab": "general",
+    "selector": "#settings-cover-art",
+    "title": "qh.field.cover_art_enabled",
+    "help": "qh.help.cover_art_enabled",
+    "key": "cover_art_enabled",
+    "aliases": "Album artwork Carátulas cover portada album image imagen"
+  },
+  {
+    "tab": "general",
+    "selector": "#settings-sidebar-collapsed",
+    "title": "qh.field.sidebar_collapsed",
+    "help": "qh.help.sidebar_collapsed",
+    "key": "sidebar_collapsed",
+    "aliases": "Sidebar at startup Barra lateral al abrir compact collapse navigation menu compacto menú"
+  },
+  {
+    "tab": "streaming",
+    "selector": "#settings-stream-profile",
+    "title": "qh.field.stream_profile",
+    "help": "qh.help.stream_profile",
+    "key": "stream_profile",
+    "aliases": "Playback quality Calidad de reproducción flac mp3 opus lossless hi res sin perdida sonido audio calidad"
+  },
+  {
+    "tab": "streaming",
+    "selector": "#settings-format-policy",
+    "title": "qh.field.format_policy",
+    "help": "qh.help.format_policy",
+    "key": "format_policy",
+    "aliases": "Format compatibility Compatibilidad de formatos codec format conversion transcode convertir codec"
+  },
+  {
+    "tab": "streaming",
+    "selector": "#settings-max-remote-bitrate",
+    "title": "qh.field.max_remote_bitrate",
+    "help": "qh.help.max_remote_bitrate",
+    "key": "max_remote_bitrate",
+    "aliases": "Remote audio bitrate limit Límite de audio remoto bandwidth data rate bitrate ancho de banda datos fuera de casa"
+  },
+  {
+    "tab": "integrations",
+    "selector": "#settings-scrobble-toggle",
+    "title": "qh.field.scrobble_enabled",
+    "help": "qh.help.scrobble_enabled",
+    "key": "scrobble_enabled",
+    "aliases": "Record listening activity Registrar lo que escuchas privacy listening history historial privacidad scrobbling"
+  },
+  {
+    "tab": "maintenance",
+    "selector": "#settings-auto-backup",
+    "title": "qh.field.auto_backup_enabled",
+    "help": "qh.help.auto_backup_enabled",
+    "key": "auto_backup_enabled",
+    "aliases": "Automatic backups Copias automáticas schedule automatic automatico respaldo"
+  },
+  {
+    "tab": "maintenance",
+    "selector": "#settings-backup-max-keep",
+    "title": "qh.field.backup_max_keep",
+    "help": "qh.help.backup_max_keep",
+    "key": "backup_max_keep",
+    "aliases": "Backups to keep Copias conservadas retention retencion conservar respaldo"
+  },
+  {
+    "tab": "advanced",
+    "selector": "#settings-resource-profile",
+    "title": "qh.field.resource_profile",
+    "help": "qh.help.resource_profile",
+    "key": "resource_profile",
+    "aliases": "Server performance Rendimiento del servidor cpu ram memory rendimiento memoria"
+  },
+  {
+    "tab": "advanced",
+    "selector": "#settings-job-max-concurrent",
+    "title": "qh.field.job_max_concurrent",
+    "help": "qh.help.job_max_concurrent",
+    "key": "job_max_concurrent",
+    "aliases": "Concurrent jobs Tareas simultáneas workers concurrency concurrencia procesos"
+  },
+  {
+    "tab": "advanced",
+    "selector": "#settings-remote-sync",
+    "title": "qh.field.remote_sync",
+    "help": "qh.help.remote_sync",
+    "key": "remote_sync",
+    "aliases": "Sync with other servers Sincronización con otros servidores sync sincronizar sincronizacion"
+  },
+  {
+    "tab": "advanced",
+    "selector": "#settings-dev-mode-select",
+    "title": "qh.field.dev_mode",
+    "help": "qh.help.dev_mode",
+    "key": "dev_mode",
+    "aliases": "Development web access Acceso web de desarrollo cors development developers seguridad desarrollo"
+  },
+  {
+    "tab": "advanced",
+    "selector": "#settings-sync-name-input",
+    "title": "qh.field.sync_name",
+    "help": "qh.help.sync_name",
+    "key": "sync_name",
+    "aliases": "Synchronization name Nombre de sincronización node nodo nombre"
+  },
+  {
+    "tab": "advanced",
+    "selector": "#settings-peers-list",
+    "title": "qh.field.sync_peers",
+    "help": "qh.help.sync_peers",
+    "key": "sync_peers",
+    "aliases": "Other music servers Otros servidores de música peer host address direccion ip servidores"
+  },
+  {
+    "tab": "advanced",
+    "selector": "#settings-reconnect-delay-max",
+    "title": "qh.field.reconnect_delay_max",
+    "help": "qh.help.reconnect_delay_max",
+    "key": "reconnect_delay_max",
+    "aliases": "Maximum reconnect delay Espera máxima de reconexión retry reconnect reintento tiempo segundos"
+  },
+  {
+    "tab": "library",
+    "selector": "#settings-music-paths",
+    "title": "qh.operation.paths",
+    "aliases": "Music folders Carpetas de música"
+  },
+  {
+    "tab": "library",
+    "selector": "#qh-settings-scan",
+    "title": "qh.operation.scan",
+    "aliases": "Update library Actualizar biblioteca"
+  },
+  {
+    "tab": "library",
+    "selector": "#settings-file-input",
+    "title": "qh.operation.import",
+    "aliases": "Import music Importar música"
+  },
+  {
+    "tab": "library",
+    "selector": "#sync-playlist-name",
+    "title": "qh.operation.playlist",
+    "aliases": "Create playlist Crear lista de reproducción"
+  },
+  {
+    "tab": "streaming",
+    "selector": "#handoff-track-id",
+    "title": "qh.operation.handoff",
+    "aliases": "Continue playback on server Continuar reproducción en el servidor"
+  },
+  {
+    "tab": "devices",
+    "selector": "#home-trust-panel",
+    "title": "qh.operation.trust",
+    "aliases": "Device authorization Autorización de dispositivos"
+  },
+  {
+    "tab": "devices",
+    "selector": "#btn-refresh-devices",
+    "title": "qh.operation.devices",
+    "aliases": "Find devices Buscar dispositivos"
+  },
+  {
+    "tab": "devices",
+    "selector": "#rg-name",
+    "title": "qh.operation.rooms",
+    "aliases": "Room groups Grupos de habitaciones"
+  },
+  {
+    "tab": "integrations",
+    "selector": "#settings-lb-status",
+    "title": "qh.operation.listenbrainz",
+    "aliases": "ListenBrainz ListenBrainz"
+  },
+  {
+    "tab": "integrations",
+    "selector": "#settings-lfm-status",
+    "title": "qh.operation.lastfm",
+    "aliases": "Last.fm Last.fm"
+  },
+  {
+    "tab": "integrations",
+    "selector": "#webhook-status",
+    "title": "qh.operation.webhook",
+    "aliases": "Webhook Webhook"
+  },
+  {
+    "tab": "integrations",
+    "selector": "#ha-discovery-status",
+    "title": "qh.operation.ha",
+    "aliases": "Home Assistant Home Assistant"
+  },
+  {
+    "tab": "maintenance",
+    "selector": "#update-channel-select",
+    "title": "qh.operation.updates",
+    "aliases": "Check updates Buscar actualizaciones"
+  },
+  {
+    "tab": "maintenance",
+    "selector": "#qh-settings-backup",
+    "title": "qh.operation.backup",
+    "aliases": "Download backup Descargar copia de seguridad"
+  },
+  {
+    "tab": "maintenance",
+    "selector": "#qh-settings-restore",
+    "title": "qh.operation.restore",
+    "aliases": "Restore data Restaurar datos"
+  },
+  {
+    "tab": "maintenance",
+    "selector": "#verify-integrity-btn",
+    "title": "qh.operation.integrity",
+    "aliases": "Check database Comprobar base de datos"
+  },
+  {
+    "tab": "advanced",
+    "selector": "#diag-status",
+    "title": "qh.operation.diagnostics",
+    "aliases": "Diagnostics Diagnóstico"
+  },
+  {
+    "tab": "advanced",
+    "selector": "#jobs-list",
+    "title": "qh.operation.jobs",
+    "aliases": "Job queue Cola de tareas"
+  },
+  {
+    "tab": "overview",
+    "selector": "#settings-version",
+    "title": "qh.operation.version",
+    "aliases": "Server version Versión del servidor"
+  }
+];
+function qhFindNormalize(text) {
+  return String(text || '').normalize('NFKD').replace(/\p{M}/gu,'').toLocaleLowerCase().trim();
+}
+function qhFindMatches(query, translate=t) {
+  const words=qhFindNormalize(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  return QH_FIND_ITEMS.filter(item=>{
+    const hay=qhFindNormalize([translate(item.title),item.help?translate(item.help):'',translate('qh.category.'+item.tab),item.aliases].join(' '));
+    return words.every(word=>hay.includes(word));
+  });
+}
+function qhFindNavigate(tab, selector) {
+  if (AuthSession.state!=='authenticated' || currentSection!=='settings' || !QH_FIND_TABS.includes(tab)) return;
+  const query=$('#qh-settings-query'); if(query) query.value='';
+  qhFindRender(); switchSettingsTab(tab);
+  const pane=$('#stab-'+tab); const target=selector?pane?.querySelector(selector):pane;
+  if (!target) return;
+  for(let parent=target.closest('details');parent;parent=parent.parentElement?.closest('details'))parent.open=true;
+  if (!target.getClientRects().length) return;
+  // Focus a read-only row for disabled/locked controls, never activate an operation.
+  const focus=target.matches('input,select,textarea,button')&&!target.disabled?target:target.closest('.panel-row')||target;
+  if (!focus.matches('input,select,textarea,button,a[href]')) focus.tabIndex=-1;
+  focus.focus({preventScroll:true}); focus.scrollIntoView({block:'nearest'});
+}
+function qhFindRender() {
+  const input=$('#qh-settings-query'), results=$('#qh-settings-results'), count=$('#qh-settings-result-count'), index=$('#qh-settings-index');
+  if (!input || !results || !count || !index) return;
+  results.replaceChildren(); count.textContent=''; index.replaceChildren();
+  results.hidden=true;
+  if (AuthSession.state!=='authenticated') {input.value=''; return;}
+  function button(tab,title,subtitle,selector,icon) {
+    const b=document.createElement('button'); b.type='button'; b.className='qh-find-item';
+    const mark=document.createElement('span'); mark.className='ui-icon fluent-'+icon; mark.setAttribute('aria-hidden','true');
+    const copy=document.createElement('span'); copy.className='qh-find-copy';
+    const name=document.createElement('strong'); name.textContent=title; copy.append(name);
+    if(subtitle){const detail=document.createElement('small');detail.textContent=subtitle;copy.append(detail);}
+    b.append(mark,copy);b.addEventListener('click',()=>qhFindNavigate(tab,selector));return b;
+  }
+  QH_FIND_TABS.filter(tab=>tab!=='overview').forEach(tab=>index.append(button(tab,t('qh.category.'+tab),'',null,tab)));
+  if (!input.value.trim()) return;
+  const found=qhFindMatches(input.value).filter(item=>$('#stab-'+item.tab)?.querySelector(item.selector));
+  count.textContent=found.length?t('qh.find.count',{count:found.length}):t('qh.find.empty');
+  results.hidden=!found.length;
+  found.forEach(item=>results.append(button(item.tab,t(item.title),t('qh.category.'+item.tab),item.selector,item.tab)));
+}
+function qhFindDecorate() {
+  QH_FIND_TABS.forEach(tab=>{
+    const b=$('.settings-rail-item[data-stab="'+tab+'"]'), pane=$('#stab-'+tab), option=$('#settings-rail-mobile option[value="'+tab+'"]');
+    if(b){b.id='qh-tab-'+tab;b.setAttribute('aria-controls','stab-'+tab);b.tabIndex=b.classList.contains('active')?0:-1;const text=b.querySelector('[data-i18n]');if(text){text.dataset.i18n='qh.category.'+tab;text.textContent=t(text.dataset.i18n);}}
+    if(option)option.textContent=t('qh.category.'+tab);
+    if(pane){pane.setAttribute('role','tabpanel');pane.setAttribute('aria-labelledby','qh-tab-'+tab);if(!pane.querySelector('.qh-settings-heading')){const heading=document.createElement('h3');heading.className='qh-settings-heading';heading.dataset.i18n='qh.category.'+tab;pane.prepend(heading);}pane.querySelector('.qh-settings-heading').textContent=t('qh.category.'+tab);}
+  });
+  QH_FIND_ITEMS.filter(item=>item.help).forEach(item=>{
+    const control=$(item.selector), row=control?.closest('.panel-row'), label=row?.querySelector('.panel-label'); if(!row||!label)return;
+    row.classList.add('qh-setting-row'); label.id='qh-label-'+item.key;label.textContent=t(item.title);
+    control.setAttribute('aria-labelledby',label.id);
+    let help=row.querySelector('.qh-setting-help');if(!help){help=document.createElement('span');help.id='qh-help-'+item.key;help.className='qh-setting-help';label.after(help);}
+    help.textContent=t(item.help);
+    const desc=[help.id,...(control.getAttribute('aria-describedby')||'').split(/\s+/).filter(x=>x&&x!==help.id)];control.setAttribute('aria-describedby',desc.join(' '));
+  });
+  qhFindRender();
+}
+function qhFindReset(){const input=$('#qh-settings-query');if(input)input.value='';qhFindRender();}
+function qhFindInit(){
+  const input=$('#qh-settings-query');if(!input||input.dataset.bound)return;input.dataset.bound='true';
+  input.addEventListener('input',qhFindRender);input.addEventListener('keydown',e=>{if(e.key==='Escape'){input.value='';qhFindRender();e.preventDefault();}else if(e.key==='Enter'){const first=$('#qh-settings-results button');if(first){e.preventDefault();first.click();}}});
+  $('#qh-settings-back')?.addEventListener('click',()=>{qhFindNavigate('overview');$('#qh-settings-query')?.focus();});
+  $('.settings-rail-nav')?.addEventListener('keydown',e=>{
+    const button=e.target.closest('[data-stab]');if(!button)return;const idx=QH_FIND_TABS.indexOf(button.dataset.stab);let next;
+    if(e.key==='ArrowDown'||e.key==='ArrowRight')next=(idx+1)%QH_FIND_TABS.length;else if(e.key==='ArrowUp'||e.key==='ArrowLeft')next=(idx+QH_FIND_TABS.length-1)%QH_FIND_TABS.length;else if(e.key==='Home')next=0;else if(e.key==='End')next=QH_FIND_TABS.length-1;else return;
+    e.preventDefault();switchSettingsTab(QH_FIND_TABS[next]);$('#qh-tab-'+QH_FIND_TABS[next])?.focus();
+  });
+  qhFindDecorate();
+}
+
 function switchSettingsTab(tab) {
+  if(AuthSession.state!=='authenticated') return;
   var target = SETTINGS_TAB_ALIASES[tab] || tab || 'overview';
+  if(!QH_FIND_TABS.includes(target))return;
+  const back=$('#qh-settings-back');if(back)back.hidden=target==='overview';
 
   // 1. Update rail navigation items (both legacy .tab[data-stab] and .settings-rail-item)
   $$('.tab[data-stab], .settings-rail-item[data-stab]').forEach(function (b) {
@@ -5078,6 +5661,7 @@ function switchSettingsTab(tab) {
     stopDevicePolling();
   } else if (target === 'devices') {
     loadRoomGroups();
+    qhLoadRoomPicker();
     discoverDevices();
     startDevicePolling();
   } else {
@@ -5092,156 +5676,234 @@ async function getCanonicalServerVersion() {
   if (State.serverInfo && State.serverInfo.version) {
     return State.serverInfo.version;
   }
+  const generation=AuthSession.generation,read=qhServerInfoRead;
   try {
     var info = await MichiAPI.serverInfo();
-    State.serverInfo = info;
-    return (info && info.version) ? info.version : 'Unavailable';
+    if(generation!==AuthSession.generation)return '—';
+    if(read!==qhServerInfoRead)return State.serverInfo?.version||'—';
+    return typeof State.serverInfo?.version==='string'&&State.serverInfo.version?State.serverInfo.version:typeof info?.version==='string'&&info.version?info.version:'—';
   } catch (e) {
-    return 'Unavailable';
+    return '—';
   }
 }
 window.getCanonicalServerVersion = getCanonicalServerVersion;
 
-async function loadSettings() {
-  if (AuthSession.state !== 'authenticated') return;
+// Canonical server-settings readback. Runtime parameters and browser preferences have distinct semantics.
+const QH_SETTING_CONTROLS = {
+  resource_profile:'#settings-resource-profile', stream_profile:'#settings-stream-profile',
+  format_policy:'#settings-format-policy', job_max_concurrent:'#settings-job-max-concurrent',
+  max_remote_bitrate:'#settings-max-remote-bitrate', remote_sync:'#settings-remote-sync',
+  auto_backup_enabled:'#settings-auto-backup', backup_max_keep:'#settings-backup-max-keep',
+  reconnect_delay_max:'#settings-reconnect-delay-max', dev_mode:'#settings-dev-mode-select',
+  scrobble_enabled:'#settings-scrobble-toggle', sync_name:'#settings-sync-name-input',
+  cover_art_enabled:'#settings-cover-art', sidebar_collapsed:'#settings-sidebar-collapsed',
+  language:'#lang-select', theme:'.theme-options', sync_peers:'#settings-peers-list'
+};
+const QH_PREFERENCES = new Set(['language','theme','cover_art_enabled','sidebar_collapsed']);
+const QH_BOOLEAN = new Set(['remote_sync','dev_mode','scrobble_enabled','auto_backup_enabled','cover_art_enabled','sidebar_collapsed']);
+const QH_RANGES = {job_max_concurrent:[1,32],backup_max_keep:[1,100],reconnect_delay_max:[5,3600],max_remote_bitrate:[32000,20000000]};
+const QH_ENUMS = {resource_profile:['eco','balanced','performance'],stream_profile:['original','lossless','opus96','opus160','mp3192','mp3320'],format_policy:['lossless','standard','direct'],language:['en','es','pt','de','fr','it','ru','zh','ja'],theme:['dark','light','system']};
+let qhSettings = null, qhSettingsRead = 0, qhSettingsEpoch = 0, qhSettingsBusy = false;
+let qhSettingsDraft = null, qhScrobbleObserved = null;
+function qhValidSetting(key, value) {
+  if (QH_BOOLEAN.has(key)) return typeof value === 'boolean';
+  if (QH_RANGES[key]) return Number.isSafeInteger(value) && value >= QH_RANGES[key][0] && value <= QH_RANGES[key][1];
+  if (QH_ENUMS[key]) return QH_ENUMS[key].includes(value);
+  if (key === 'sync_peers') return Array.isArray(value) && value.every(v => typeof v === 'string');
+  return key === 'sync_name' && typeof value === 'string';
+}
+function qhSettingState(snapshot, key) {
+  const preference = QH_PREFERENCES.has(key);
+  const active = preference ? snapshot?.[key] : snapshot?.active?.[key];
+  const saved = snapshot?.configured_available === false ? undefined : snapshot?.configured?.[key];
+  const locked = snapshot?.effective_sources?.[key] === 'environment' ||
+    (Array.isArray(snapshot?.env_overrides) && snapshot.env_overrides.includes(key));
+  const pending = Array.isArray(snapshot?.pending_restart_fields) && snapshot.pending_restart_fields.includes(key);
+  const revision=key==='sync_peers'&&typeof snapshot?.sync_peers_revision==='string'&&/^[a-f0-9]{64}$/.test(snapshot.sync_peers_revision)?snapshot.sync_peers_revision:null;
+  const known = snapshot?.configured_available !== false && qhValidSetting(key, active) && qhValidSetting(key, saved) && (!preference || active === saved) && (key!=='sync_peers'||revision!==null);
+  const different = known && JSON.stringify(active) !== JSON.stringify(saved);
+  // An unexplained difference is not proof of a restart requirement or of application.
+  return {active,saved,locked,pending,known,different,preference,revision};
+}
+function qhScrobbleEvidence(snapshot, observed) {
+  const saved=qhSettingState(snapshot,'scrobble_enabled');
+  if(!saved.known || typeof observed!=='boolean')return 'unknown';
+  return observed===saved.saved ? (observed?'on':'off') : 'different';
+}
+function qhBrowserPreference(key) {
+  if(key==='language')return _currentLang;
+  if(key==='theme')return document.documentElement.dataset.themePreference;
+  const value=document.documentElement.getAttribute(key==='cover_art_enabled'?'data-cover-art':'data-sidebar-collapsed');
+  return value==='true'?true:value==='false'?false:null;
+}
+async function qhApplySavedPreference(key,value,current) {
+  if(!QH_PREFERENCES.has(key))return true;
+  if(!current())return false;
+  if(key==='language'){
+    if(_currentLang!==value || !Object.keys(_i18n).length){if(!await loadI18n(value,current)||!current())return false;}
+    localStorage.setItem('michi_lang_manual','true');
+  }else if(key==='theme'){setTheme(value,false);localStorage.setItem('michi_theme_manual','true');}
+  else if(key==='cover_art_enabled')applyCoverArtPreference(value);
+  else if(key==='sidebar_collapsed')applySidebarPreference(value);
+  return current()&&qhBrowserPreference(key)===value;
+}
+function qhValueText(key, value, el) {
+  if (!qhValidSetting(key,value)) return '—';
+  if (key === 'sync_peers') return String(value.length);
+  if (el?.options) {
+    const option = Array.from(el.options).find(o => o.value === String(value));
+    if (option) return option.textContent;
+  }
+  if (key === 'max_remote_bitrate') return String(value / 1000) + ' kbps';
+  if (typeof value === 'boolean') return t(value ? 'qh.settings.on' : 'qh.settings.off');
+  return String(value);
+}
+function qhRenderSettings() {
+  Object.entries(QH_SETTING_CONTROLS).forEach(([key,selector]) => {
+    const el = $(selector); if (!el) return;
+    const state = qhSettingState(qhSettings,key);
+    const draft = qhSettingsDraft?.key === key ? qhSettingsDraft : null;
+    const editable = AuthSession.state==='authenticated' && state.known && !state.locked && !qhSettingsBusy && !qhServicesBusy && (!qhSettingsDraft || !!draft);
+    const value = draft ? draft.value : state.saved;
+    el.dataset.truthState = state.known ? 'known' : 'unknown';
+    if (key === 'theme') {
+      el.querySelectorAll('button').forEach(btn => {btn.disabled = !editable; btn.setAttribute('aria-pressed',String(btn.dataset.themeOption === document.documentElement.dataset.themePreference));});
+    } else if (key === 'sync_peers') {
+      renderSyncPeers(state.known ? state.saved : null);
+      const migration=qhPeerMigration(state.saved),peerEditable=editable&&!draft;
+      const input = $('#settings-new-peer'); if (input) input.disabled = !peerEditable||migration.needed;
+      const add = $('#qh-add-peer'); if (add) add.disabled = !peerEditable||migration.needed;
+      el.querySelectorAll('button').forEach(btn => {btn.disabled = !peerEditable||(migration.needed&&btn.dataset.qhPeerAction!=='migrate');});
+    } else {
+      if (el.tagName === 'SELECT' && state.known && key === 'max_remote_bitrate' && !Array.from(el.options).some(o => o.value === String(value))) {
+        const option = document.createElement('option'); option.value = String(value); option.textContent = qhValueText(key,value); option.dataset.qhCustom = 'true'; el.append(option);
+      }
+      if (state.known && (!draft || qhValidSetting(key,value))) el.value = String(value);
+      else if (!draft) el.value = '';
+      if (key === 'language' && state.known && !draft && localStorage.getItem('michi_lang_manual')) el.value = _currentLang;
+      el.disabled = !editable;
+    }
+    const row = el.closest('.panel-row'); if (!row) return;
+    let status = row.querySelector('.qh-setting-state');
+    if (!status) {
+      status = document.createElement('div'); status.className = 'qh-setting-state';
+      status.id = 'qh-state-' + key; status.setAttribute('role','status'); row.append(status);
+      const desc=(el.getAttribute('aria-describedby')||'').split(/\s+/).filter(Boolean); if(!desc.includes(status.id))desc.push(status.id); el.setAttribute('aria-describedby',desc.join(' '));
+    }
+    const activeValue = state.preference ? qhBrowserPreference(key) : state.active;
+    const activeText = qhValueText(key,activeValue,el), savedText = qhValueText(key,state.saved,el);
+    let message = !state.known ? 'qh.settings.unknown' : state.locked ? 'qh.settings.locked' :
+      state.preference ? 'qh.settings.preference' : state.pending ? 'qh.settings.pending' :
+      state.different ? 'qh.settings.unverified' : 'qh.settings.applied';
+    const observedMessage=t(message,{active:activeText,saved:savedText});
+    if (draft) message = qhSettingsBusy ? 'qh.settings.saving' : draft.error ? 'qh.settings.error' : 'qh.settings.unverified';
+    const focusAction=status.contains(document.activeElement)?document.activeElement.dataset.qhSettingAction:null;
+    status.textContent = t(message,{active:activeText,saved:savedText})+(draft&&draft.error?' '+observedMessage:'');
+    if(key==='scrobble_enabled'&&state.known)status.append(document.createTextNode(' '+t('qh.settings.scrobble_'+qhScrobbleEvidence(qhSettings,qhScrobbleObserved))));
+    status.dataset.state = draft?.error ? 'error' : state.pending || state.locked ? 'notice' : 'neutral';
+    if (draft && !qhSettingsBusy) {
+      const retry = document.createElement('button'); retry.type='button'; retry.className='btn btn-sm btn-ghost'; retry.textContent=t('qh.settings.retry');retry.dataset.qhSettingAction='retry';
+      retry.disabled = !qhValidSetting(key,draft.value) || state.locked; retry.addEventListener('click',async()=>{
+        if (qhSettingsBusy) return;
+        const epoch=qhSettingsEpoch;
+        if (await loadSettings() && epoch===qhSettingsEpoch && qhSettingsDraft===draft) {
+          const latest=qhSettingState(qhSettings,key);
+          if (JSON.stringify(latest.saved) !== JSON.stringify(draft.baseSaved) && JSON.stringify(latest.saved) !== JSON.stringify(draft.value)) {
+            // Another client changed the same setting. Never replay an old list or scalar blindly.
+            draft.error=true; qhRenderSettings(); return;
+          }
+          await saveSetting(key,draft.value);
+        }
+      });
+      const cancel = document.createElement('button'); cancel.type='button'; cancel.className='btn btn-sm btn-ghost'; cancel.textContent=t('qh.settings.discard');cancel.dataset.qhSettingAction='discard';
+      cancel.addEventListener('click',()=>{qhSettingsDraft=null;qhRenderSettings();}); status.append(retry,cancel);if(focusAction==='retry'&&!retry.disabled)retry.focus();else if(focusAction==='discard')cancel.focus();
+    }
+  });
+  renderRestartBanner(qhSettings?.restart_required === true);
+}
+function qhClearSettingsOverview(){
+  for(const id of ['#settings-port','#settings-version','#settings-commit','#settings-platform','#settings-ffmpeg','#settings-ffmpeg-avail','#settings-watcher-status','#settings-music-paths','#settings-sync-name','#settings-cors','#settings-auth','#settings-dev-mode','#settings-scrobble','#settings-scan-concurrency','#settings-max-transcodes','#settings-db-pool']){
+    const el=$(id);if(el){qhLocaleValue(el,null);if(el.classList.contains('badge'))el.className='badge disabled';}
+  }
+}
+function resetQhSettings() {
+  ++qhSettingsEpoch; ++qhSettingsRead; qhCancelLocaleRead(); qhSettings = null; qhSettingsDraft = null; qhSettingsBusy = false; qhScrobbleObserved=null;
+  qhClearSettingsOverview();qhRenderSettings();
+}
+
+function classifyWatcherStatus(response) {
+  const scan=Array.isArray(response?.modules)?response.modules.find(m=>m?.name==='scan'):null;
+  return scan?.enabled===false?'disabled':scan?.enabled===true?'enabled_unverified':'unknown';
+}
+async function loadSettings(writeReadback = false) {
+  if (AuthSession.state !== 'authenticated' || (qhSettingsBusy && writeReadback !== true)) return false;
+  const read = ++qhSettingsRead, epoch = qhSettingsEpoch;
+  const current = () => read === qhSettingsRead && epoch === qhSettingsEpoch && AuthSession.state === 'authenticated';
   try {
     var s = await MichiAPI.settings();
-    if (!$('#settings-port')) return;
-    $('#settings-port').textContent = s.port;
+    if (!current()) return false;
+    if (!s || typeof s !== 'object' || Array.isArray(s)) throw Error('invalid settings response');
+    if (!$('#settings-port')) return false;
+    $('#settings-port').textContent = Number.isInteger(s.port)&&s.port>0&&s.port<=65535?String(s.port):'—';
     var canonicalVersion = await getCanonicalServerVersion();
+    if (!current()) return false;
     if ($('#settings-version')) $('#settings-version').textContent = canonicalVersion;
-    if ($('#settings-commit')) $('#settings-commit').textContent = s.commit ? s.commit.slice(0, 10) : 'unknown';
-    if ($('#settings-platform')) $('#settings-platform').textContent = s.deployment_platform || 'generic';
+    if ($('#settings-commit')) $('#settings-commit').textContent = typeof s.commit==='string'&&s.commit?s.commit.slice(0,10):'—';
+    if ($('#settings-platform')) $('#settings-platform').textContent = typeof s.deployment_platform==='string'&&s.deployment_platform?s.deployment_platform:'—';
     if ($('#update-current-version')) $('#update-current-version').textContent = canonicalVersion;
-    if ($('#settings-ffmpeg')) $('#settings-ffmpeg').innerHTML = renderTruthfulBadge(s.ffmpeg_available, 'Available', 'Not found', 'Unavailable');
-    if ($('#settings-ffmpeg-avail')) $('#settings-ffmpeg-avail').innerHTML = renderTruthfulBadge(s.ffmpeg_available, 'Available', 'Not found', 'Unavailable');
-    setTruthfulSelect($('#settings-resource-profile'), s.resource_profile);
-    setTruthfulSelect($('#settings-stream-profile'), s.stream_profile);
-    setTruthfulSelect($('#settings-format-policy'), s.format_policy);
-    setTruthfulNumberInput($('#settings-job-max-concurrent'), s.job_max_concurrent);
-    setTruthfulSelect($('#settings-max-remote-bitrate'), s.max_remote_bitrate);
-    setTruthfulBooleanSelect($('#settings-scrobble-toggle'), s.scrobble_enabled);
-    setTruthfulTextInput($('#settings-sync-name-input'), s.sync_name);
-    setTruthfulBooleanSelect($('#settings-remote-sync'), s.remote_sync);
-    setTruthfulBooleanSelect($('#settings-auto-backup'), s.auto_backup_enabled);
-    setTruthfulNumberInput($('#settings-backup-max-keep'), s.backup_max_keep);
-    setTruthfulNumberInput($('#settings-reconnect-delay-max'), s.reconnect_delay_max);
-    setTruthfulBooleanSelect($('#settings-dev-mode-select'), s.dev_mode);
-    setTruthfulBooleanSelect($('#settings-cover-art'), s.cover_art_enabled);
-    setTruthfulBooleanSelect($('#settings-sidebar-collapsed'), s.sidebar_collapsed);
-
-    // Apply real consumer effect for cover art and sidebar only if boolean provided
-    if (typeof s.cover_art_enabled === 'boolean') {
-      applyCoverArtPreference(s.cover_art_enabled);
+    qhRenderLocalizedBadge($('#settings-ffmpeg'),s.ffmpeg_available,'qh.legacy.available','qh.legacy.not_found','qh.legacy.unavailable');
+    qhRenderLocalizedBadge($('#settings-ffmpeg-avail'),s.ffmpeg_available,'qh.legacy.available','qh.legacy.not_found','qh.legacy.unavailable');
+    qhSettings = s; qhScrobbleObserved=null;
+    // Prefer confirmed server values unless a browser-local language/theme override exists.
+    for(const key of QH_PREFERENCES){
+      const p=qhSettingState(s,key);if(!p.known || qhSettingsDraft?.key===key)continue;
+      if(key==='cover_art_enabled')applyCoverArtPreference(p.saved);
+      else if(key==='sidebar_collapsed')applySidebarPreference(p.saved);
+      else if(key==='theme'&&!localStorage.getItem('michi_theme_manual'))setTheme(p.saved,false);
+      else if(key==='language'&&!localStorage.getItem('michi_lang_manual')&&p.saved!==_currentLang){await loadI18n(p.saved,current);if(!current())return false;}
     }
-    if (typeof s.sidebar_collapsed === 'boolean') {
-      applySidebarPreference(s.sidebar_collapsed);
-    }
-
-    // Apply server canonical theme and language if not overridden manually in this browser
-    if (s.theme && !localStorage.getItem('michi_theme_manual')) {
-      setTheme(s.theme, false);
-    }
-    if (s.language && !localStorage.getItem('michi_lang_manual')) {
-      loadI18n(s.language);
-      if ($('#lang-select')) $('#lang-select').value = s.language;
-    }
+    qhRenderSettings();
+    try {const observed=await MichiAPI.getScrobbleStatus();if(!current())return false;qhScrobbleObserved=observed?.configuration_available!==false&&typeof observed?.scrobble_enabled==='boolean'?observed.scrobble_enabled:null;}
+    catch(_){if(!current())return false;qhScrobbleObserved=null;}
+    qhRenderSettings();
 
     // Dynamic Watcher Status with honest fail-closed fallback
     var watcherEl = $('#settings-watcher-status');
     if (watcherEl) {
       try {
         var modRes = await MichiAPI.modules();
-        var scanMod = (modRes.modules || []).find(function(m) { return m.name === 'scan'; });
-        if (!scanMod) {
-          watcherEl.className = 'badge disabled';
-          watcherEl.textContent = '⚠ Status Unavailable';
-        } else if (!scanMod.enabled) {
-          watcherEl.className = 'badge disabled';
-          watcherEl.textContent = '○ Paused';
-        } else {
-          watcherEl.className = 'badge stable';
-          watcherEl.textContent = '● Active';
-        }
+        if (!current()) return false;
+        const status=classifyWatcherStatus(modRes);
+        watcherEl.className='badge disabled';
+        qhLocaleText(watcherEl,{disabled:'qh.legacy.watcher_off',enabled_unverified:'qh.legacy.watcher_unknown',unknown:'qh.legacy.unavailable'}[status]);
       } catch (e) {
+        if (!current()) return false;
         watcherEl.className = 'badge disabled';
-        watcherEl.textContent = '⚠ Status Unavailable';
+        qhLocaleText(watcherEl,'qh.legacy.unavailable');
       }
     }
 
-    renderSyncPeers(s.sync_peers || []);
 
-    if ($('#settings-music-paths')) $('#settings-music-paths').textContent = (s.music_paths || []).join('\n') || 'No paths configured';
-    if ($('#settings-sync-name')) $('#settings-sync-name').textContent = renderTruthfulText(s.sync_name, '--');
-    if ($('#settings-cors')) $('#settings-cors').textContent = renderTruthfulText(s.cors_origin, 'Restrictive (default)');
-    if ($('#settings-auth')) $('#settings-auth').innerHTML = renderTruthfulBadge(s.auth_enabled, 'Enabled', 'Disabled', 'Unavailable');
-    if ($('#settings-dev-mode')) $('#settings-dev-mode').innerHTML = renderTruthfulBadge(s.dev_mode, 'On', 'Off', 'Unavailable');
-    if ($('#settings-scrobble')) $('#settings-scrobble').innerHTML = renderTruthfulBadge(s.scrobble_enabled, 'Enabled', 'Disabled', 'Unavailable');
+    const paths=$('#settings-music-paths');
+    qhLocaleValue(paths,Array.isArray(s.music_paths)?(s.music_paths.length?s.music_paths.join('\n'):qhLocaleKey('qh.scan.no_paths')):null);
+    qhLocaleValue($('#settings-sync-name'),typeof s.sync_name==='string'&&s.sync_name.trim()?s.sync_name:null);
+    qhLocaleValue($('#settings-cors'),typeof s.cors_origin==='string'&&s.cors_origin?s.cors_origin:qhLocaleKey('qh.legacy.unavailable'));
+    qhRenderLocalizedBadge($('#settings-auth'),s.auth_enabled,'qh.ui.enabled','qh.ui.disabled','qh.legacy.unavailable');
+    qhRenderLocalizedBadge($('#settings-dev-mode'),s.dev_mode,'qh.settings.on','qh.settings.off','qh.legacy.unavailable');
+    qhLocaleText($('#settings-scrobble'),'qh.settings.scrobble_'+qhScrobbleEvidence(qhSettings,qhScrobbleObserved));
     updateScrobbleStatusUI();
 
-    var scanWorkers = renderTruthfulNumber(s.effective_scan_workers, 'worker(s)', 'Unavailable');
-    var maxTc = renderTruthfulNumber(s.effective_transcode_workers, 'simultaneous', 'Unavailable');
-    var dbPool = renderTruthfulNumber(s.effective_db_pool, 'connections', 'Unavailable');
-    if ($('#settings-scan-concurrency')) $('#settings-scan-concurrency').textContent = scanWorkers;
-    if ($('#settings-max-transcodes')) $('#settings-max-transcodes').textContent = maxTc;
-    if ($('#settings-db-pool')) $('#settings-db-pool').textContent = dbPool;
-
-    // Show environment overrides indicators and lock inputs if overridden
-    var src = s.effective_sources || {};
-    var controlMap = {
-      'resource_profile': '#settings-resource-profile',
-      'stream_profile': '#settings-stream-profile',
-      'format_policy': '#settings-format-policy',
-      'job_max_concurrent': '#settings-job-max-concurrent',
-      'max_remote_bitrate': '#settings-max-remote-bitrate',
-      'remote_sync': '#settings-remote-sync',
-      'auto_backup_enabled': '#settings-auto-backup',
-      'backup_max_keep': '#settings-backup-max-keep',
-      'reconnect_delay_max': '#settings-reconnect-delay-max',
-      'dev_mode': '#settings-dev-mode-select',
-      'scrobble_enabled': '#settings-scrobble-toggle',
-      'sync_name': '#settings-sync-name-input',
-      'cover_art_enabled': '#settings-cover-art',
-      'sidebar_collapsed': '#settings-sidebar-collapsed'
-    };
-
-    Object.keys(controlMap).forEach(function(field) {
-      var el = $(controlMap[field]);
-      if (el) {
-        if (el.dataset.truthState === 'unknown') {
-          el.disabled = true;
-          el.style.opacity = '0.65';
-          el.style.cursor = 'not-allowed';
-          el.title = src[field] === 'environment'
-            ? '🔒 Controlled by environment variable (MICHI_' + field.toUpperCase() + ') — Value unavailable'
-            : 'Unavailable';
-        } else if (src[field] === 'environment') {
-          el.disabled = true;
-          el.title = '🔒 Controlled by environment variable (MICHI_' + field.toUpperCase() + ')';
-          el.style.opacity = '0.65';
-          el.style.cursor = 'not-allowed';
-        } else {
-          el.disabled = false;
-          el.title = '';
-          el.style.opacity = '1.0';
-          el.style.cursor = 'default';
-        }
-      }
-    });
-
-    if (s.restart_required) {
-      var pendingList = s.pending_restart_fields && s.pending_restart_fields.length > 0
-        ? ' (' + s.pending_restart_fields.join(', ') + ')'
-        : '';
-      renderRestartBanner(pendingList);
-    } else {
-      var banner = $('#settings-restart-banner');
-      if (banner) banner.remove();
-      localStorage.removeItem('michi_restart_required');
+    for(const [id,value] of [['#settings-scan-concurrency',s.effective_scan_workers],['#settings-max-transcodes',s.effective_transcode_workers],['#settings-db-pool',s.effective_db_pool]]){
+      qhLocaleValue($(id),Number.isFinite(value)?String(value):qhLocaleKey('qh.legacy.unavailable'));
     }
+
+    return current();
   } catch (e) {
-    console.warn('settings:', e.message);
-    showToast(t('settings.unable_load') || 'Unable to load settings from server', true);
+    if (!current()) return false;
+    qhSettings = null; qhScrobbleObserved=null; qhClearSettingsOverview();qhRenderSettings();
+    console.warn('settings: load failed');
+    showToast(t('settings.unable_load'),true,'settings.unable_load');
+    return false;
   }
 }
 
@@ -5272,166 +5934,69 @@ function applySidebarPreference(collapsed) {
 window.applyCoverArtPreference = applyCoverArtPreference;
 window.applySidebarPreference = applySidebarPreference;
 
-async function updateScrobbleStatusUI() {
-  try {
-    var status = await MichiAPI.getScrobbleStatus();
-    var lbEl = $('#settings-lb-status');
-    var lbDiscBtn = $('#settings-lb-disconnect');
-    if (lbEl) {
-      if (status.listenbrainz_managed_by === 'environment') {
-        lbEl.className = 'badge info';
-        lbEl.textContent = status.listenbrainz_ready ? 'Ready (Managed by environment)' : 'Configured via environment';
-        if (lbDiscBtn) lbDiscBtn.disabled = true;
-      } else if (status.listenbrainz_ready) {
-        lbEl.className = 'badge stable';
-        lbEl.textContent = 'Ready';
-        if (lbDiscBtn) lbDiscBtn.disabled = !status.listenbrainz_configured;
-      } else if (status.listenbrainz_configured) {
-        lbEl.className = 'badge warning';
-        lbEl.textContent = 'Configured (Scrobbling Disabled)';
-        if (lbDiscBtn) lbDiscBtn.disabled = false;
-      } else {
-        lbEl.className = 'badge disabled';
-        lbEl.textContent = 'Not Configured';
-        if (lbDiscBtn) lbDiscBtn.disabled = true;
-      }
-    }
-    var lfmEl = $('#settings-lfm-status');
-    var lfmDiscBtn = $('#settings-lfm-disconnect');
-    if (lfmEl) {
-      if (status.lastfm_managed_by === 'environment') {
-        lfmEl.className = 'badge info';
-        lfmEl.textContent = status.lastfm_ready ? 'Ready (Beta, Managed by environment)' : 'Configured via environment';
-        if (lfmDiscBtn) lfmDiscBtn.disabled = true;
-      } else if (status.lastfm_ready) {
-        lfmEl.className = 'badge stable';
-        lfmEl.textContent = 'Ready (Beta)';
-        if (lfmDiscBtn) lfmDiscBtn.disabled = !status.lastfm_configured;
-      } else if (status.lastfm_configured) {
-        lfmEl.className = 'badge warning';
-        lfmEl.textContent = 'Configured (Missing Server Secret or Scrobbling Disabled)';
-        if (lfmDiscBtn) lfmDiscBtn.disabled = false;
-      } else {
-        lfmEl.className = 'badge disabled';
-        lfmEl.textContent = 'Not Configured';
-        if (lfmDiscBtn) lfmDiscBtn.disabled = true;
-      }
-    }
-  } catch (err) {
-    console.warn('Failed to load scrobble status:', err);
+// WUI-K14-DEV10: provider configuration and upstream verification are distinct.
+let qhServicesRead=0,qhServicesBusy=null,qhServicesState=null;
+function qhResetProviderState(){++qhServicesRead;qhServicesBusy=null;qhServicesState=null;}
+function qhResetProviderPresentation(){
+  for(const id of ['#settings-lb-token','#settings-lfm-token']){const el=$(id);if(el)el.value='';}
+  for(const id of ['#settings-lb-result','#settings-lfm-result']){const el=$(id);if(el)el.textContent='';}
+}
+const QH_PROVIDERS={lb:{provider:'listenbrainz',save:'setListenBrainz',test:'testListenBrainz',remove:'disconnectListenBrainz',saveHandler:'saveListenBrainzToken',testHandler:'testListenBrainz',removeHandler:'disconnectListenBrainz'},lfm:{provider:'lastfm',save:'setLastFm',test:'testLastFm',remove:'disconnectLastFm',saveHandler:'saveLastFmToken',testHandler:'testLastFm',removeHandler:'disconnectLastFm'}};
+function qhServiceMessage(selector,key,params){const el=$(selector);if(el){qhLocaleText(el,key,params);el.setAttribute('role','status');}}
+function qhServiceButton(handler){return $('#stab-integrations button[data-qh-click="'+handler.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())+'"]');}
+function qhProviderState(raw,id){
+  const p=QH_PROVIDERS[id].provider,c=raw?.[p+'_configured'],r=raw?.[p+'_ready'],m=raw?.[p+'_managed_by'];
+  if(raw?.configuration_available===false||typeof raw?.scrobble_enabled!=='boolean'||typeof c!=='boolean'||typeof r!=='boolean'||(r&&(!c||!raw.scrobble_enabled))||(![undefined,null,'environment','config'].includes(m))||(m==='config'&&!c)||(c&&!['config','environment'].includes(m)))return {known:false};
+  return {known:true,configured:c,ready:r,managed:m==='environment'};
+}
+function qhRenderServices(){
+  const allowed=AuthSession.state==='authenticated';
+  for(const [id,p] of Object.entries(QH_PROVIDERS)){
+    const state=qhProviderState(qhServicesState,id),busy=!!qhServicesBusy||qhSettingsBusy,known=allowed&&state.known;
+    const badge=$('#settings-'+id+'-status'),input=$('#settings-'+id+'-token');
+    if(badge){badge.textContent=t(!known?'qh.service.unknown':state.managed?'qh.service.managed':!state.configured?'qh.service.unconfigured':state.ready?'qh.service.ready':'qh.service.configured');badge.className='badge '+(!known?'disabled':state.ready?'format':'warning');}
+    if(input){input.disabled=!known||state.managed||busy;input.autocomplete='off';input.removeAttribute('aria-label');}
+    const save=qhServiceButton(p.saveHandler),test=qhServiceButton(p.testHandler),remove=qhServiceButton(p.removeHandler);
+    if(save){save.disabled=!known||state.managed||busy;save.className='btn btn-sm '+(state.configured?'btn-ghost':'btn-primary');save.textContent=t(state.configured?'qh.service.replace':'qh.service.save');}
+    if(test){test.disabled=!known||!state.configured||busy;test.className='btn btn-sm '+(state.configured?'btn-primary':'btn-ghost');}
+    if(remove){remove.disabled=!known||state.managed||!state.configured||busy;remove.hidden=!known||state.managed||!state.configured;}
   }
 }
-
-async function saveListenBrainzToken() {
-  if (!canPerformProtectedAction()) return;
-  var input = $('#settings-lb-token');
-  var resultEl = $('#settings-lb-result');
-  if (!input || !resultEl) return;
-  var token = input.value.trim();
-  if (!token) {
-    showToast('Please enter a ListenBrainz token', true);
-    return;
-  }
-  resultEl.textContent = 'Validating token with ListenBrainz...';
-  try {
-    await MichiAPI.setListenBrainz(token);
-    input.value = '';
-    resultEl.textContent = 'Token saved and validated successfully!';
-    showToast('ListenBrainz configured successfully', false);
-    updateScrobbleStatusUI();
-  } catch (err) {
-    resultEl.textContent = 'Validation error: ' + (err.message || err);
-    showToast('ListenBrainz validation failed: ' + (err.message || err), true);
-  }
+async function updateScrobbleStatusUI(internal=false){
+  if(AuthSession.state!=='authenticated'||(qhServicesBusy&&!internal))return false;
+  const epoch=qhLibraryEpoch,read=++qhServicesRead,current=()=>qhLinkCurrent(epoch)&&read===qhServicesRead;
+  qhServicesState=null;qhRenderServices();
+  try{const raw=await MichiAPI.getScrobbleStatus();if(!current())return false;qhServicesState=raw;qhRenderServices();return true;}
+  catch(_){if(current())qhRenderServices();return false;}
 }
-
-async function saveLastFmToken() {
-  if (!canPerformProtectedAction()) return;
-  var input = $('#settings-lfm-token');
-  var resultEl = $('#settings-lfm-result');
-  if (!input || !resultEl) return;
-  var token = input.value.trim();
-  if (!token) {
-    showToast('Please enter a Last.fm session key', true);
-    return;
-  }
-  resultEl.textContent = 'Saving session key...';
-  try {
-    await MichiAPI.setLastFm(token);
-    input.value = '';
-    resultEl.textContent = 'Last.fm session key saved successfully!';
-    showToast('Last.fm configured (Beta)', false);
-    updateScrobbleStatusUI();
-  } catch (err) {
-    resultEl.textContent = 'Error: ' + (err.message || err);
-    showToast('Failed to save Last.fm key: ' + (err.message || err), true);
-  }
+async function qhProviderAction(id,action){
+  if(!canPerformProtectedAction()||qhServicesBusy||qhSettingsBusy)return;
+  const p=QH_PROVIDERS[id],input=$('#settings-'+id+'-token'),selector='#settings-'+id+'-result',token=input?.value.trim()||'';
+  const before=qhProviderState(qhServicesState,id),epoch=qhLibraryEpoch;
+  if(!before.known||(action!=='test'&&before.managed)||(action!=='save'&&!before.configured))return;
+  if(action==='save'&&!token){qhServiceMessage(selector,'qh.settings.invalid');return;}
+  if(action==='remove'&&!window.confirm(t('qh.service.confirm_remove')))return;
+  if(action==='save'&&!window.confirm(t('qh.service.confirm_save')))return;
+  const op={};qhServicesBusy=op;const current=()=>qhLinkCurrent(epoch)&&qhServicesBusy===op;
+  qhRenderServices();qhRenderSettings();qhServiceMessage(selector,'common.loading');
+  try{
+    if(!await updateScrobbleStatusUI(true)||!current())throw Error('Read unavailable');
+    const fresh=qhProviderState(qhServicesState,id);
+    if(!fresh.known||(action!=='test'&&fresh.managed)||(action!=='save'&&!fresh.configured))throw Error('State changed');
+    const res=action==='save'?await MichiAPI[p.save](token):await MichiAPI[p[action]]();if(!current())return;
+    if(res?.provider!==p.provider||res.status!==({save:'configured',test:'ok',remove:'disconnected'}[action])||((action==='test'||(action==='save'&&id==='lb'))&&res.valid!==true))throw Error('Unconfirmed receipt');
+    if(action==='save'||action==='remove'){if(input)input.value='';if(!await updateScrobbleStatusUI(true)||!current())throw Error('Readback unavailable');const observed=qhProviderState(qhServicesState,id);if(!observed.known||observed.managed||observed.configured!==(action==='save'))throw Error('Readback differs');}
+    qhServiceMessage(selector,action==='test'?'qh.service.verified':action==='save'?'qh.service.saved':'qh.service.removed');
+    if(action!=='test')void loadSettings();
+  }catch(_){if(current()){if(action!=='test')qhServicesState=null;qhServiceMessage(selector,'qh.service.unconfirmed');}}
+  finally{if(current()){qhServicesBusy=null;qhRenderServices();qhRenderSettings();}}
 }
-
-async function disconnectListenBrainz() {
-  if (!canPerformProtectedAction()) return;
-  var resultEl = $('#settings-lb-result');
-  if (resultEl) resultEl.textContent = 'Disconnecting ListenBrainz...';
-  try {
-    await MichiAPI.disconnectListenBrainz();
-    var input = $('#settings-lb-token');
-    if (input) input.value = '';
-    if (resultEl) resultEl.textContent = 'ListenBrainz disconnected.';
-    showToast('ListenBrainz disconnected', false);
-    updateScrobbleStatusUI();
-  } catch (err) {
-    if (resultEl) resultEl.textContent = 'Error: ' + (err.message || err);
-    showToast('Failed to disconnect ListenBrainz: ' + (err.message || err), true);
-  }
-}
-
-async function testListenBrainz() {
-  if (!canPerformProtectedAction()) return;
-  var resultEl = $('#settings-lb-result');
-  if (resultEl) resultEl.textContent = 'Testing ListenBrainz connection...';
-  try {
-    await MichiAPI.testListenBrainz();
-    if (resultEl) resultEl.textContent = 'ListenBrainz connection test successful!';
-    showToast('ListenBrainz connection OK', false);
-    updateScrobbleStatusUI();
-  } catch (err) {
-    if (resultEl) resultEl.textContent = 'Test failed: ' + (err.message || err);
-    showToast('ListenBrainz test failed: ' + (err.message || err), true);
-  }
-}
-
-async function disconnectLastFm() {
-  if (!canPerformProtectedAction()) return;
-  var resultEl = $('#settings-lfm-result');
-  if (resultEl) resultEl.textContent = 'Disconnecting Last.fm...';
-  try {
-    await MichiAPI.disconnectLastFm();
-    var input = $('#settings-lfm-token');
-    if (input) input.value = '';
-    if (resultEl) resultEl.textContent = 'Last.fm disconnected.';
-    showToast('Last.fm disconnected', false);
-    updateScrobbleStatusUI();
-  } catch (err) {
-    if (resultEl) resultEl.textContent = 'Error: ' + (err.message || err);
-    showToast('Failed to disconnect Last.fm: ' + (err.message || err), true);
-  }
-}
-
-async function testLastFm() {
-  if (!canPerformProtectedAction()) return;
-  var resultEl = $('#settings-lfm-result');
-  if (resultEl) resultEl.textContent = 'Testing Last.fm connection...';
-  try {
-    await MichiAPI.testLastFm();
-    if (resultEl) resultEl.textContent = 'Last.fm connection test successful!';
-    showToast('Last.fm connection OK', false);
-    updateScrobbleStatusUI();
-  } catch (err) {
-    if (resultEl) resultEl.textContent = 'Test failed: ' + (err.message || err);
-    showToast('Last.fm test failed: ' + (err.message || err), true);
-  }
-}
-
+function saveListenBrainzToken(){if(!canPerformProtectedAction())return;return qhProviderAction('lb','save');}
+function saveLastFmToken(){if(!canPerformProtectedAction())return;return qhProviderAction('lfm','save');}
+function disconnectListenBrainz(){if(!canPerformProtectedAction())return;return qhProviderAction('lb','remove');}
+function testListenBrainz(){if(!canPerformProtectedAction())return;return qhProviderAction('lb','test');}
+function disconnectLastFm(){if(!canPerformProtectedAction())return;return qhProviderAction('lfm','remove');}
+function testLastFm(){if(!canPerformProtectedAction())return;return qhProviderAction('lfm','test');}
 window.updateScrobbleStatusUI = updateScrobbleStatusUI;
 window.saveListenBrainzToken = saveListenBrainzToken;
 window.disconnectListenBrainz = disconnectListenBrainz;
@@ -5440,635 +6005,506 @@ window.saveLastFmToken = saveLastFmToken;
 window.disconnectLastFm = disconnectLastFm;
 window.testLastFm = testLastFm;
 
-function renderRestartBanner(fieldsStr) {
-  var banner = $('#settings-restart-banner');
-  if (!banner) {
-    var target = $('#page-settings .hero') || $('#page-settings');
-    if (target) {
-      var div = document.createElement('div');
-      div.id = 'settings-restart-banner';
-      div.className = 'panel';
-      div.style.backgroundColor = 'rgba(234, 179, 8, 0.15)';
-      div.style.borderColor = 'rgba(234, 179, 8, 0.4)';
-      div.style.color = '#fef08a';
-      div.style.padding = '12px 16px';
-      div.style.margin = '12px 0';
-      div.style.borderRadius = '8px';
-      div.style.fontWeight = '500';
-      div.innerHTML = '⚠ <strong>Restart Required:</strong> Settings have been saved to disk, but require a server restart to take effect' + (fieldsStr || '') + '.';
-      target.appendChild(div);
-    }
-  }
+function renderRestartBanner(required) {
+  let banner = $('#settings-restart-banner');
+  if (!required) { if (banner) banner.remove(); return; }
+  const target = $('#page-settings .hero') || $('#page-settings');
+  if (!target) return;
+  if (!banner) { banner = document.createElement('div'); banner.id='settings-restart-banner'; banner.className='qh-settings-banner'; banner.setAttribute('role','status'); target.append(banner); }
+  banner.textContent = t('qh.settings.restart');
+}
+
+function qhRequestSettingChange(key,value) {
+  const current=qhSettingState(qhSettings,key);
+  if(!canPerformProtectedAction()||qhSettingsBusy||qhServicesBusy||qhSettingsDraft||!current.known||current.locked||!qhValidSetting(key,value)){qhRenderSettings();return;}
+  if(value===current.saved)return;
+  const epoch=qhSettingsEpoch, saved=JSON.stringify(current.saved);
+  qhRenderSettings(); // Restore actual saved value until user explicitly confirms.
+  showModal(()=>t('qh.field.'+key),()=>t('qh.help.'+key)+' '+t('qh.confirm.change'),()=>t('common.confirm'),()=>{
+    const now=qhSettingState(qhSettings,key);
+    if(epoch!==qhSettingsEpoch||AuthSession.state!=='authenticated'||qhSettingsBusy||qhServicesBusy||qhSettingsDraft||!now.known||now.locked||JSON.stringify(now.saved)!==saved){qhRenderSettings();return;}
+    saveSetting(key,value);
+  });
 }
 
 async function saveSetting(key, value) {
-  if (!canPerformProtectedAction()) {
-    return;
+  if (!canPerformProtectedAction() || qhSettingsBusy || qhServicesBusy || !Object.hasOwn(QH_SETTING_CONTROLS,key)) {qhRenderSettings();return false;}
+  const state = qhSettingState(qhSettings,key);
+  if (!state.known || state.locked || (qhSettingsDraft && qhSettingsDraft.key !== key)) {qhRenderSettings();return false;}
+  if (!qhValidSetting(key,value)) { qhRenderSettings(); showToast(t('qh.settings.invalid'),true,'qh.settings.invalid'); return false; }
+  if (qhSettingsDraft && JSON.stringify(state.saved)!==JSON.stringify(qhSettingsDraft.baseSaved) && JSON.stringify(state.saved)!==JSON.stringify(value)) {
+    qhRenderSettings(); showToast(t('qh.settings.error'),true,'qh.settings.error'); return false;
   }
-  var body = {};
-  body[key] = value;
+  const epoch = qhSettingsEpoch;
+  const current = () => epoch === qhSettingsEpoch && AuthSession.state === 'authenticated';
+  qhSettingsBusy = true; qhSettingsDraft = {key,value,baseSaved:state.saved,error:false}; ++qhSettingsRead; qhRenderSettings(); qhRenderServices();
+  let accepted = false;
   try {
-    var res = await MichiAPI.updateSettings(body);
-    if (key === 'cover_art_enabled') {
-      applyCoverArtPreference(value);
-    } else if (key === 'sidebar_collapsed') {
-      applySidebarPreference(value);
+    if (JSON.stringify(state.saved) === JSON.stringify(value)) {
+      const refreshed=await loadSettings(true);if(!current())return false;
+      const latest=qhSettingState(qhSettings,key);
+      if(!refreshed||!latest.known||latest.locked||JSON.stringify(latest.saved)!==JSON.stringify(value))throw Error('Unconfirmed current value');
+      if(!await qhApplySavedPreference(key,value,current)||!current())throw Error('Preference not applied');
+      qhSettingsDraft=null;return true;
     }
-    if (res && res.restart_required) {
-      var pStr = res.pending_restart_fields && res.pending_restart_fields.length > 0
-        ? ' (' + res.pending_restart_fields.join(', ') + ')'
-        : '';
-      renderRestartBanner(pStr);
-      showToast('Settings saved. ⚠ Server restart required.');
-    } else {
-      showToast(t('toast.updated'));
+    if (key === 'sync_peers') {
+      const refreshed = await loadSettings(true);
+      if (!current()) return false;
+      const latest = qhSettingState(qhSettings,key);
+      if (!refreshed || !latest.known || latest.locked || latest.revision!==state.revision || JSON.stringify(latest.saved)!==JSON.stringify(state.saved)) throw Error('peer list changed');
     }
-    loadSettings();
-  } catch (e) { showToast(e.message, true); }
+    const body={[key]:value};
+    if(key==='sync_peers')body.expected_sync_peers_revision=state.revision;
+    else body.expected_setting_value={field:key,value:state.saved};
+    const res = await MichiAPI.updateSettings(body);
+    if (!current()) return false;
+    if (res?.status !== 'settings_updated') throw Error('unconfirmed write');
+    accepted = true;
+    const read = await loadSettings(true);
+    if (!current()) return false;
+    const confirmed=qhSettingState(qhSettings,key);
+    if (!read || !confirmed.known || confirmed.locked || JSON.stringify(confirmed.saved) !== JSON.stringify(value)) throw Error('unconfirmed readback');
+    if(!await qhApplySavedPreference(key,value,current))throw Error('Preference not applied');
+    if(!current())return false;
+    qhSettingsDraft = null;
+    showToast(t('toast.updated'),false,'toast.updated');
+    return true;
+  } catch (_) {
+    if (!current()) return false;
+    // A write may have reached the server even if transport or readback failed. Do not retry automatically.
+    qhSettingsDraft.error = true;
+    if (accepted) qhSettingsDraft.unverified = true;
+    showToast(t('qh.settings.error'),true,'qh.settings.error');
+    return false;
+  } finally {
+    if (current()) { qhSettingsBusy = false; qhRenderSettings(); qhRenderServices(); }
+  }
 }
 
 var _currentPeers = [];
 function renderSyncPeers(peers) {
-  _currentPeers = peers || [];
-  var list = $('#settings-peers-list');
-  if (!list) return;
-  if (_currentPeers.length === 0) {
-    list.innerHTML = '<span style="color:var(--text-dim);font-size:.78rem">No sync peers configured</span>';
-    return;
+  _currentPeers = Array.isArray(peers) ? peers.slice() : [];
+  const list = $('#settings-peers-list'); if (!list) return;
+  const previous=document.activeElement?.dataset?.qhPeerFocus;
+  list.replaceChildren();
+  if (!Array.isArray(peers)) { list.textContent=t('qh.settings.unknown',{active:'—',saved:'—'}); return; }
+  if (!peers.length) { list.textContent=t('qh.settings.no_peers'); return; }
+  const migration=qhPeerMigration(peers);
+  peers.forEach((peer,index)=>{
+    const row=document.createElement('div');row.className='qh-peer-row';
+    const label=document.createElement('span'),safe=normalizePeerInput(peer,true);
+    // Never echo invalid legacy values (they might contain userinfo or secrets).
+    label.textContent=safe?peer:t('qh.peer.invalid_row',{n:index+1});
+    row.append(label);
+    if(!migration.needed){const button=document.createElement('button');button.type='button';button.className='btn btn-ghost btn-sm';button.textContent=t('qh.settings.remove');button.dataset.qhPeerFocus=safe;button.dataset.qhAction='sync.peer_remove';button.setAttribute('aria-label',t('qh.settings.remove')+' '+safe);button.addEventListener('click',()=>{if(button.isConnected)removeSyncPeer(peer);});row.append(button);}
+    list.append(row);
+  });
+  if(migration.needed){
+    const warning=document.createElement('p');warning.className='panel-result';warning.setAttribute('role','status');qhLocaleText(warning,'qh.peer.review',{changed:migration.changed,invalid:migration.invalid,duplicates:migration.duplicates});list.append(warning);
+    const button=document.createElement('button');button.type='button';button.className='btn btn-ghost';button.dataset.qhPeerAction='migrate';button.dataset.qhPeerFocus='migrate';button.textContent=t('qh.peer.review_action');button.addEventListener('click',()=>{if(button.isConnected)qhRequestPeerMigration();});list.append(button);
   }
-  list.innerHTML = _currentPeers.map(function(peer, idx) {
-    return '<div style="display:flex;align-items:center;justify-content:space-between;background:var(--bg-3);padding:4px 8px;border-radius:4px;font-family:var(--font-mono);font-size:.75rem">' +
-      '<span>' + esc(peer) + '</span>' +
-      '<button class="btn btn-ghost btn-sm" type="button" onclick="removeSyncPeer(' + idx + ')" style="color:var(--error);padding:2px 6px">Remove</button>' +
-      '</div>';
-  }).join('');
+  if(previous!==undefined)Array.from(list.querySelectorAll('button')).find(b=>b.dataset.qhPeerFocus===previous)?.focus();
 }
-
+function normalizePeerInput(raw, legacy=false) {
+  if(typeof raw!=='string'||!raw||/[\\\s?#@\u0000-\u001f\u007f-\u009f]/u.test(raw))return null;
+  let value=raw;
+  if(legacy){
+    if(/^wss?:\/\//i.test(value))value=value.replace(/^ws/i,'http');
+    else if(!value.includes('://'))value='http://'+value;
+  }
+  if(!/^https?:\/\//i.test(value))return null;
+  const match=value.match(/^https?:\/\/([^/]+)(.*)$/i);
+  if(!match||!['','/','/api/sync'].includes(match[2]))return null;
+  try{
+    const url=new URL(value);
+    if(!url.hostname||url.username||url.password||url.search||url.hash||url.port==='0'||!['http:','https:'].includes(url.protocol))return null;
+    return url.origin;
+  }catch(_){return null;}
+}
+function qhPeerMigration(peers){
+  const values=[],seen=new Set();let changed=0,invalid=0,duplicates=0;
+  if(!Array.isArray(peers))return {values,changed,invalid,duplicates,needed:false};
+  for(const peer of peers){const safe=normalizePeerInput(peer,true);if(!safe){invalid++;continue;}if(seen.has(safe)){duplicates++;continue;}seen.add(safe);values.push(safe);if(safe!==peer)changed++;}
+  return {values,changed,invalid,duplicates,needed:changed+invalid+duplicates>0};
+}
+function qhRequestPeerMigration(){
+  if(!canPerformProtectedAction()||qhSettingsBusy||qhServicesBusy||qhSettingsDraft)return;
+  const state=qhSettingState(qhSettings,'sync_peers');if(!state.known||state.locked)return;
+  const plan=qhPeerMigration(state.saved);if(!plan.needed)return;
+  const epoch=qhSettingsEpoch,base=JSON.stringify(state.saved);
+  const message=()=>t('qh.peer.review',{changed:plan.changed,invalid:plan.invalid,duplicates:plan.duplicates})+'\n\n'+t('qh.peer.replacement')+'\n'+(plan.values.join('\n')||t('qh.settings.no_peers'));
+  showModal(()=>t('qh.peer.review_action'),message,()=>t('common.confirm'),()=>{
+    const latest=qhSettingState(qhSettings,'sync_peers');
+    if(epoch!==qhSettingsEpoch||AuthSession.state!=='authenticated'||qhSettingsBusy||qhServicesBusy||qhSettingsDraft||!latest.known||latest.locked||JSON.stringify(latest.saved)!==base)return;
+    return saveSetting('sync_peers',plan.values);
+  });
+}
 async function addSyncPeer() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  var input = $('#settings-new-peer');
-  var val = input ? input.value.trim() : '';
-  if (!val) return;
-  if (_currentPeers.includes(val)) {
-    showToast('Peer already configured', true);
-    return;
-  }
-  var updated = _currentPeers.concat([val]);
-  if (input) input.value = '';
-  await saveSetting('sync_peers', updated);
+  if (!canPerformProtectedAction()) return;
+  const input=$('#settings-new-peer'); const raw=input?.value.trim() || '';
+  const val=normalizePeerInput(raw);
+  if (!val) { showToast(t('qh.settings.invalid'),true,'qh.settings.invalid'); return; }
+  if(qhPeerMigration(_currentPeers).needed){showToast(t('qh.peer.review_action'),true,'qh.peer.review_action');return;}
+  if (_currentPeers.some(peer=>normalizePeerInput(peer,true)===val)) { showToast(t('qh.settings.duplicate'),true,'qh.settings.duplicate'); return; }
+  const epoch=qhLibraryEpoch;
+  const saved=await saveSetting('sync_peers',_currentPeers.concat([val]));
+  if (qhLinkCurrent(epoch)&&saved && input && input.value.trim()===raw) input.value='';
 }
-
-async function removeSyncPeer(idx) {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  if (idx < 0 || idx >= _currentPeers.length) return;
-  var updated = _currentPeers.filter(function(_, i) { return i !== idx; });
-  await saveSetting('sync_peers', updated);
+async function removeSyncPeer(peer) {
+  if (!canPerformProtectedAction() || !_currentPeers.includes(peer)||qhPeerMigration(_currentPeers).needed) return;
+  await saveSetting('sync_peers',_currentPeers.filter(value=>value!==peer));
 }
 
 // ── Webhooks ─────────────────────────────────────────────────────
-async function setWebhook() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  var url = $('#webhook-url')?.value.trim();
-  if (!url) { showToast(t('error.please_enter_url'), true); return; }
-  try {
-    await MichiAPI.setWebhook(url);
-    var el = $('#webhook-status');
-    if (el) el.innerHTML = '<span style="color:var(--online)">✓ Webhook set</span>';
-    showToast(t('toast.webhook_configured'));
-  } catch (e) { showToast(e.message, true); }
+function qhWebhookURL(value){try{const url=new URL(value);return ['http:','https:'].includes(url.protocol)&&!!url.hostname&&!url.username&&!url.password&&!url.hash&&!/[\s\\]/.test(value)?value:null;}catch(_){return null;}}
+let qhWebhookState=null,qhWebhookRead=0,qhWebhookBusy=null,qhHaRead=0;
+function qhWebhookReceipt(raw){return raw?.status==='success'&&Number.isInteger(raw.status_code)&&raw.status_code>=200&&raw.status_code<300;}
+function qhRenderWebhook(){
+  const known=AuthSession.state==='authenticated'&&qhWebhookState!==null,busy=!!qhWebhookBusy,configured=known&&qhWebhookState.configured;
+  const input=$('#webhook-url');if(input){input.disabled=!known||busy;input.type='password';input.autocomplete='off';input.setAttribute('aria-label',t('qh.service.destination'));}
+  for(const [handler,enabled] of [['setWebhook',known],['testWebhook',configured],['deleteWebhook',configured]]){const button=qhServiceButton(handler);if(button){button.disabled=!enabled||busy;if(handler==='deleteWebhook')button.hidden=!configured;button.className='btn btn-sm '+(handler==='setWebhook'&&!configured||handler==='testWebhook'&&configured?'btn-primary':'btn-ghost');}}
+  qhServiceMessage('#qh-webhook-state',!known?'qh.service.unknown':configured?'qh.service.configured':'qh.service.unconfigured');
 }
-
-async function testWebhook() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  var el = $('#webhook-status');
-  if (el) el.innerHTML = '<span style="color:var(--text-dim)">Testing webhook...</span>';
-  try {
-    var resp = await MichiAPI.testWebhook();
-    if (resp && (resp.status === 'success' || (resp.status_code >= 200 && resp.status_code < 300))) {
-      var code = resp.status_code || 200;
-      var elapsed = resp.elapsed_ms !== undefined ? ' (' + resp.elapsed_ms + 'ms)' : '';
-      var msg = '✓ HTTP ' + code + elapsed;
-      if (el) el.innerHTML = '<span style="color:var(--online)">' + msg + '</span>';
-      showToast('Webhook test passed: HTTP ' + code);
-    } else {
-      if (el) el.innerHTML = '<span style="color:var(--error)">✗ Webhook returned non-success response</span>';
-      showToast('Webhook test returned unexpected response', true);
-    }
-  } catch (e) {
-    if (el) el.innerHTML = '<span style="color:var(--error)">✗ ' + esc(e.message) + '</span>';
-    showToast('Webhook test failed: ' + e.message, true);
-  }
+async function qhReadWebhook(internal=false){
+  if(AuthSession.state!=='authenticated'||(qhWebhookBusy&&!internal))return false;
+  const epoch=qhLibraryEpoch,read=++qhWebhookRead,current=()=>qhLinkCurrent(epoch)&&read===qhWebhookRead;
+  qhWebhookState=null;qhRenderWebhook();
+  try{const raw=await MichiAPI.request('/api/v1/webhook');if(!current())return false;if(!raw||!Object.hasOwn(raw,'webhook_url')||!(raw.webhook_url===null||typeof raw.webhook_url==='string'))throw Error('Unknown webhook');qhWebhookState={configured:!!raw.webhook_url?.trim()};qhRenderWebhook();return raw;}
+  catch(_){if(current())qhRenderWebhook();return false;}
 }
-
-async function deleteWebhook() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  try {
-    await MichiAPI.deleteWebhook();
-    var el = $('#webhook-status');
-    if (el) el.innerHTML = '<span style="color:var(--text-dim)">Webhook cleared</span>';
-    $('#webhook-url').value = '';
-    showToast(t('toast.webhook_removed'));
-  } catch (e) { showToast(e.message, true); }
+async function qhWebhookAction(action){
+  if(!canPerformProtectedAction()||qhWebhookBusy||!qhWebhookState||(action!=='save'&&!qhWebhookState.configured))return;
+  const input=$('#webhook-url'),value=input?.value.trim()||'',epoch=qhLibraryEpoch;
+  if(action==='save'&&!qhWebhookURL(value)){qhServiceMessage('#webhook-status','qh.settings.invalid');return;}
+  if(action!=='save'&&!window.confirm(t(action==='test'?'qh.service.confirm_webhook':'qh.service.confirm_remove')))return;
+  const op={};qhWebhookBusy=op;const current=()=>qhLinkCurrent(epoch)&&qhWebhookBusy===op;qhRenderWebhook();qhServiceMessage('#webhook-status','common.loading');
+  try{const fresh=await qhReadWebhook(true);if(!current())return;if(!fresh||(action!=='save'&&!qhWebhookState?.configured))throw Error('Unavailable');
+    const res=action==='save'?await MichiAPI.setWebhook(value):action==='test'?await MichiAPI.testWebhook():await MichiAPI.deleteWebhook();if(!current())return;
+    if(action==='test'){if(!qhWebhookReceipt(res))throw Error('Unconfirmed test');qhServiceMessage('#webhook-status','qh.service.http',{code:res.status_code});}
+    else{if(res?.status!==(action==='save'?'webhook_set':'webhook_deleted'))throw Error('Unconfirmed write');if(input)input.value='';const readback=await qhReadWebhook(true);if(!current())return;if(!readback||(action==='save'?readback.webhook_url!==value:!!readback.webhook_url?.trim()))throw Error('Unconfirmed readback');qhServiceMessage('#webhook-status',action==='save'?'qh.service.saved':'qh.service.removed');}
+  }catch(_){if(current()){if(action!=='test')qhWebhookState=null;qhServiceMessage('#webhook-status','qh.service.unconfirmed');}}finally{if(current()){qhWebhookBusy=null;qhRenderWebhook();}}
+}
+function setWebhook(){if(!canPerformProtectedAction())return;return qhWebhookAction('save');}
+function testWebhook(){if(!canPerformProtectedAction())return;return qhWebhookAction('test');}
+function deleteWebhook(){if(!canPerformProtectedAction())return;return qhWebhookAction('remove');}
+function qhResetServices(){
+  qhResetProviderState();++qhWebhookRead;++qhHaRead;qhWebhookBusy=null;qhWebhookState=null;
+  qhResetProviderPresentation();const input=$('#webhook-url');if(input)input.value='';
+  const status=$('#webhook-status');if(status)status.textContent='';
+  qhServiceMessage('#ha-discovery-status','qh.service.unknown');qhRenderServices();qhRenderWebhook();
 }
 
 // ── Backup, Diagnostics, Jobs, Integrations ───────────────────────
-async function createSnapshot() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  var el = $('#snapshot-result');
-  if (el) el.innerHTML = '<span style="color:var(--text-dim)">Creating library statistics snapshot...</span>';
-  try {
-    var resp = await MichiAPI.backupSnapshot();
-    if (el) {
-      var s = resp.snapshot || {};
-      var st = s.stats || {};
-      el.innerHTML = '<span style="color:var(--online)">✓ Snapshot recorded: ' +
-        (st.tracks || 0) + ' tracks, ' +
-        (st.albums || 0) + ' albums, ' +
-        (st.artists || 0) + ' artists</span>';
-    }
-    showToast(t('toast.snapshot_created'));
-  } catch (e) {
-    if (el) el.innerHTML = '<span style="color:var(--error)">Failed: ' + esc(e.message) + '</span>';
-    showToast(e.message, true);
+let qhMaintenanceOp=null,qhMaintenanceRead=0,qhJobRead=0,qhJobOp=null,qhRestoreDialogCancel=null;
+function qhCount(value){return Number.isSafeInteger(value)&&value>=0;}
+function qhBackupStats(raw){const s=raw?.snapshot?.stats;if(raw?.status!=='snapshot_created'||!s||!['tracks','albums','artists'].every(k=>qhCount(s[k]))||typeof raw.snapshot.exported_at!=='string'||!Number.isFinite(Date.parse(raw.snapshot.exported_at)))return null;return {...s,at:raw.snapshot.exported_at};}
+function qhBackupObject(value){return !!value&&typeof value==='object'&&!Array.isArray(value);}
+function qhBackupPayload(raw){
+  if(!qhBackupObject(raw))return null;
+  const keys=['tracks','playlists','starred_tracks','play_history'];
+  if(!keys.every(k=>Array.isArray(raw[k])&&raw[k].every(qhBackupObject)))return null;
+  if(!raw.playlists.every(p=>typeof p.name==='string'&&Array.isArray(p.tracks)&&p.tracks.every(qhBackupObject)))return null;
+  if(!raw.play_history.every(h=>['track_id','played_at','timestamp'].every(k=>typeof h[k]==='string')))return null;
+  if(!raw.tracks.length&&!raw.starred_tracks.length)return null; // Fail closed for a destructive empty import.
+  return Object.fromEntries(keys.map(k=>[k,raw[k]])); // never import a caller-supplied force flag or unrelated config
+}
+function qhRestoreReceipt(raw){return raw?.status==='restored'&&['tracks','playlists','starred','history'].every(k=>qhCount(raw[k]));}
+function qhMaintenanceLock(){const locked=AuthSession.state!=='authenticated'||!!qhMaintenanceOp;for(const el of $$('#stab-maintenance button[data-qh-click="create-snapshot"], #stab-maintenance button[data-qh-click="restore-backup"], #backup-restore-file'))el.disabled=locked;}
+function qhResetMaintenance(){if(qhRestoreDialogCancel)qhRestoreDialogCancel();++qhMaintenanceRead;++qhJobRead;qhMaintenanceOp=null;qhJobOp=null;for(const id of ['#snapshot-result','#backup-restore-result','#qh-backup-feedback','#jobs-list','#diag-caps-list']){const el=$(id);if(el)el.textContent='';}for(const id of ['#diag-status','#diag-ffmpeg','#diag-transcodes','#diag-db-pool','#jobs-max-concurrent']){const el=$(id);if(el)el.textContent='—';}const input=$('#backup-restore-file');if(input)input.value='';qhMaintenanceLock();}
+async function createSnapshot(){
+  if(!canPerformProtectedAction()||qhMaintenanceOp)return;
+  const epoch=qhLibraryEpoch,op={};qhMaintenanceOp=op;const current=()=>qhLinkCurrent(epoch)&&qhMaintenanceOp===op;
+  qhMaintenanceLock();qhServiceMessage('#snapshot-result','common.loading');
+  try{const res=await MichiAPI.backupSnapshot();if(!current())return;const s=qhBackupStats(res);if(!s)throw Error('Unconfirmed snapshot');const el=$('#snapshot-result');if(el){qhLocaleBind(el,'textContent',()=>t('qh.maint.snapshot_result',{tracks:s.tracks,albums:s.albums,artists:s.artists,at:fmtDate(s.at)}));el.setAttribute('role','status');}}
+  catch(_){if(current())qhServiceMessage('#snapshot-result','qh.service.unconfirmed');}finally{if(current()){qhMaintenanceOp=null;qhMaintenanceLock();}}
+}
+function downloadBackup(){
+  if(!canPerformProtectedAction())return;
+  const a=document.createElement('a');a.href='/api/v1/backup/download';a.download='michi-backup.json';a.rel='noopener';document.body.append(a);a.click();a.remove();
+  qhServiceMessage('#qh-backup-feedback','qh.maint.download_requested');
+}
+function qhConfirmRestore(counts){
+  const dialog=document.createElement('dialog');
+  if(typeof dialog.showModal!=='function')return Promise.resolve(window.confirm((typeof counts==='function'?counts():counts)+'\n\n'+t('qh.maint.restore_warning')));
+  return new Promise(resolve=>{
+    dialog.className='qh-restore-dialog';dialog.setAttribute('aria-labelledby','qh-restore-title');
+    const title=document.createElement('h2');title.id='qh-restore-title';qhLocaleText(title,'qh.maint.restore_action');
+    const preview=document.createElement('p');qhLocaleValue(preview,counts);const warning=document.createElement('p');qhLocaleText(warning,'qh.maint.restore_warning');
+    const actions=document.createElement('div');actions.className='qh-restore-actions';
+    const button=(key,kind,fn)=>{const b=document.createElement('button');b.type='button';b.className='btn '+kind;qhLocaleText(b,key);b.addEventListener('click',fn);actions.append(b);return b;};
+    let settled=false;const finish=confirmed=>{if(settled)return;settled=true;qhRestoreDialogCancel=null;if(dialog.open)dialog.close();dialog.remove();resolve(confirmed);};
+    qhRestoreDialogCancel=()=>finish(false);dialog.addEventListener('cancel',e=>{e.preventDefault();finish(false);});dialog.addEventListener('close',()=>finish(false));
+    const cancel=button('common.cancel','btn-ghost',()=>finish(false));button('qh.maint.backup_action','btn-ghost',downloadBackup);button('qh.maint.restore_action','btn-danger',()=>finish(true));
+    dialog.append(title,preview,warning,actions);document.body.append(dialog);try{dialog.showModal();cancel.focus();}catch(_){finish(false);}
+  });
+}
+async function restoreBackup(){
+  if(!canPerformProtectedAction()||qhMaintenanceOp)return;
+  const input=$('#backup-restore-file'),file=input?.files?.[0],selector='#backup-restore-result';
+  if(!file){qhServiceMessage(selector,'qh.settings.invalid');return;}
+  const epoch=qhLibraryEpoch,op={};qhMaintenanceOp=op;const current=()=>qhLinkCurrent(epoch)&&qhMaintenanceOp===op;
+  qhMaintenanceLock();qhServiceMessage(selector,'common.loading');let sent=false;
+  try{
+    const raw=JSON.parse(await file.text());if(!current())return;const payload=qhBackupPayload(raw);if(!payload)throw Error('Invalid backup');
+    const counts=()=>t('qh.maint.restore_counts',{tracks:payload.tracks.length,playlists:payload.playlists.length,starred:payload.starred_tracks.length,history:payload.play_history.length});
+    const approved=await qhConfirmRestore(counts);if(!current())return;if(!approved){qhServiceMessage(selector,'qh.maint.cancelled');return;}
+    if(!current()||input.files?.[0]!==file)return;sent=true;
+    const res=await MichiAPI.restoreBackup({...payload,force:true});if(!current())return;
+    if(!qhRestoreReceipt(res))throw Error('Unconfirmed restore');input.value='';
+    // force=true clears backend auth sessions. Do not retain protected result counts.
+    AuthSession.setUnauthenticated();teardownProtected();
+    showToast(t('qh.maint.restore_reauth'),false,'qh.maint.restore_reauth');
+  }catch(_){if(current()){qhServiceMessage(selector,sent?'qh.service.unconfirmed':'qh.maint.invalid_backup');if(sent)showToast(t('qh.maint.restore_reauth'),true,'qh.maint.restore_reauth');}}
+  finally{if(current()){qhMaintenanceOp=null;qhMaintenanceLock();}}
+}
+
+function qhDiagnosticHealth(diag){return typeof diag?.healthy!=='boolean'||typeof diag?.degraded!=='boolean'?'unknown':diag.degraded?'degraded':diag.healthy?'healthy':'unhealthy';}
+async function loadDiagnostics(){
+  if(!canPerformProtectedAction())return;
+  const epoch=qhLibraryEpoch,read=++qhMaintenanceRead,current=()=>qhLinkCurrent(epoch)&&read===qhMaintenanceRead;
+  for(const id of ['#diag-status','#diag-ffmpeg','#diag-transcodes','#diag-db-pool','#diag-caps-list'])qhServiceMessage(id,'common.loading');
+  const results=await Promise.allSettled([MichiAPI.diagnostics(),MichiAPI.settings()]);if(!current())return;
+  const [diag,s]=results.map(r=>r.status==='fulfilled'?r.value:null),health=qhDiagnosticHealth(diag),badge=$('#diag-status');
+  if(badge){qhLocaleText(badge,'qh.maint.health_'+health);badge.className='badge '+(health==='healthy'?'format':health==='unknown'?'disabled':'warning');}
+  const tri=v=>v===true?t('qh.maint.yes'):v===false?t('qh.maint.no'):t('qh.service.unknown');
+  const value=(id,v)=>{const el=$(id);if(el)qhLocaleValue(el,v);};
+  value('#diag-ffmpeg',()=>tri(s?.ffmpeg_available));value('#diag-transcodes',()=>qhCount(s?.effective_transcode_workers)?String(s.effective_transcode_workers):t('qh.service.unknown'));value('#diag-db-pool',()=>qhCount(s?.effective_db_pool)?String(s.effective_db_pool):t('qh.service.unknown'));
+  const caps=$('#diag-caps-list'),pc=diag?.player_compatibility;
+  if(caps){caps.replaceChildren();for(const [label,val] of [['qh.legacy.contract',()=>typeof pc?.contract_status==='string'?pc.contract_status:t('qh.service.unknown')],['qh.legacy.queue_transfer',()=>tri(pc?.supports_queue_transfer)],['qh.legacy.import_preflight',()=>tri(pc?.supports_import_preflight)],['qh.legacy.receiver_e2e',()=>tri(pc?.receiver_e2e_ready)],['qh.ui.tracks',()=>qhCount(diag?.db?.total_tracks)?String(diag.db.total_tracks):t('qh.service.unknown')]]){const row=document.createElement('div');qhLocaleBind(row,'textContent',()=>t(label)+': '+val());caps.append(row);}}
+}
+function qhJobList(raw){if(!Array.isArray(raw?.jobs)||!raw.jobs.every(j=>typeof j?.id==='string'&&j.id.trim()&&typeof j.status==='string')||new Set(raw.jobs.map(j=>j.id)).size!==raw.jobs.length)return null;return raw.jobs;}
+function qhJobCancellable(job){return job?.status==='running'||job?.status==='pending';}
+async function loadJobs(){
+  if(!canPerformProtectedAction())return;
+  const epoch=qhLibraryEpoch,read=++qhJobRead,current=()=>qhLinkCurrent(epoch)&&read===qhJobRead,list=$('#jobs-list');
+  qhServiceMessage('#jobs-list','common.loading');qhServiceMessage('#jobs-max-concurrent','common.loading');
+  const results=await Promise.allSettled([MichiAPI.jobs(),MichiAPI.settings()]);if(!current())return;
+  const jobs=results[0].status==='fulfilled'?qhJobList(results[0].value):null,s=results[1].status==='fulfilled'?results[1].value:null,max=$('#jobs-max-concurrent');
+  if(max)max.textContent=qhCount(s?.job_max_concurrent)?String(s.job_max_concurrent):'—';
+  if(!list)return;list.replaceChildren();if(!jobs){qhServiceMessage('#jobs-list','qh.service.unknown');return;}if(!jobs.length){qhServiceMessage('#jobs-list','qh.maint.jobs_empty');return;}
+  for(const job of jobs){const row=document.createElement('div');row.className='qh-job-row';const label=document.createElement('strong');const kind=job.kind||job.type;const kinds={scan:'nav.scan',sync:'settings.sync',backup:'settings.backup',cleanup:'qh.job.cleanup'};if(Object.hasOwn(kinds,kind))qhLocaleText(label,kinds[kind]);else label.textContent=typeof kind==='string'?kind:'—';const status=document.createElement('span');qhLocaleText(status,qhEnumKey(job.status,{pending:'qh.job.pending',running:'qh.job.running',completed:'qh.job.completed',failed:'qh.diag.failed',cancelled:'qh.job.cancelled'}));const detail=document.createElement('details'),summary=document.createElement('summary'),id=document.createElement('code');qhLocaleText(summary,'qh.maint.details');id.textContent=job.id;detail.append(summary,id);row.append(label,status,detail);if(qhJobCancellable(job)){const button=document.createElement('button');button.type='button';button.className='btn btn-ghost btn-sm';qhLocaleText(button,'common.cancel');button.dataset.qhAction='jobs.cancel';button.disabled=!!qhJobOp;button.addEventListener('click',()=>{if(current()&&button.isConnected)cancelJobAction(job.id);});row.append(button);}list.append(row);}
+}
+async function cancelJobAction(id){
+  if(!canPerformProtectedAction()||qhJobOp||typeof id!=='string'||!id.trim()||!window.confirm(t('qh.maint.job_confirm')))return;
+  const epoch=qhLibraryEpoch,op={};qhJobOp=op;const current=()=>qhLinkCurrent(epoch)&&qhJobOp===op;for(const b of $$('#jobs-list button'))b.disabled=true;
+  try{const raw=await MichiAPI.jobs();if(!current())return;const job=qhJobList(raw)?.find(j=>j.id===id);if(!qhJobCancellable(job))throw Error('Not cancellable');const receipt=await MichiAPI.cancelJob(id);if(!current())return;if(receipt?.status!=='cancelled'||receipt.job_id!==id)throw Error('Unconfirmed cancellation');showToast(t('qh.maint.job_reported'),false,'qh.maint.job_reported');}
+  catch(_){if(current())showToast(t('qh.service.unconfirmed'),true,'qh.service.unconfirmed');}finally{if(current()){qhJobOp=null;await loadJobs();}}
+}
+
+function qhHomeAssistantState(ha){
+  if(!ha||typeof ha.enabled!=='boolean')return 'unknown';
+  if(!ha.enabled)return 'disabled';
+  if(typeof ha.configured!=='boolean')return 'unknown';
+  if(!ha.configured)return 'unconfigured';
+  if(typeof ha.connected!=='boolean')return 'unknown';
+  if(!ha.connected)return 'disconnected';
+  if(typeof ha.discovery_published!=='boolean')return 'unknown';
+  return ha.discovery_published?'published':'pending';
+}
+async function loadIntegrations(){
+  if(AuthSession.state!=='authenticated')return;
+  const epoch=qhLibraryEpoch,read=++qhHaRead,current=()=>qhLinkCurrent(epoch)&&read===qhHaRead;
+  qhServiceMessage('#ha-discovery-status','common.loading');
+  // Independent reads: an unavailable MQTT diagnostic must not hide scrobbling or webhook controls.
+  const diag=MichiAPI.diagnostics(),settings=MichiAPI.settings();
+  const services=Promise.allSettled([updateScrobbleStatusUI(),qhReadWebhook()]);
+  const results=await Promise.allSettled([diag,settings]);
+  if(current()){
+    const ha=results[0].status==='fulfilled'?results[0].value?.homeassistant:null,state=qhHomeAssistantState(ha),badge=$('#ha-discovery-status');
+    if(badge){badge.className='badge '+(state==='published'?'format':state==='unknown'?'disabled':'warning');qhLocaleText(badge,'qh.service.ha_'+state);}
+    const s=results[1].status==='fulfilled'?results[1].value:null,peers=$('#integ-sync-peers'),delay=$('#integ-reconnect-max');
+    if(peers)peers.textContent=Array.isArray(s?.sync_peers)?String(s.sync_peers.length):'—';
+    if(delay)delay.textContent=qhCount(s?.reconnect_delay_max)?String(s.reconnect_delay_max)+' s':'—';
+    await services;
   }
 }
 
-function downloadBackup() {
-  if (!canPerformProtectedAction()) {
-    return;
+// A positive result requires agreement of every field in the existing API contract.
+function classifyIntegrityResult(resp) {
+  if (!resp || typeof resp.quick_check !== 'string' || !resp.quick_check.trim() ||
+      !Number.isSafeInteger(resp.foreign_key_violations) || resp.foreign_key_violations < 0 ||
+      typeof resp.integrity_verified !== 'boolean') return { state: 'unknown' };
+  const clean = resp.quick_check === 'ok' && resp.foreign_key_violations === 0;
+  if (resp.status === 'ok' && resp.integrity_verified === true && clean) {
+    return { state: 'ok', count: 0 };
   }
-  window.open('/api/v1/backup/download', '_blank');
+  if (resp.status === 'corrupt' && resp.integrity_verified === false && !clean) {
+    return { state: 'corrupt', count: resp.foreign_key_violations };
+  }
+  return { state: 'unknown' };
 }
 
-async function restoreBackup() {
-  if (!canPerformProtectedAction()) {
-    return;
+var _integrityResult = null;
+var _integrityGeneration = 0;
+function renderIntegrityResult() {
+  const el = $('#integrity-result');
+  const button = $('#verify-integrity-btn');
+  if (button) button.disabled = _integrityResult?.state === 'checking';
+  if (!el) return;
+  el.textContent = '';
+  el.className = 'panel-result';
+  el.setAttribute('aria-busy', _integrityResult?.state === 'checking' ? 'true' : 'false');
+  if (!_integrityResult) return;
+  const state = _integrityResult.state;
+  el.classList.add('qh-integrity-' + state);
+  const symbol = {ok: 'check', corrupt: 'error', unknown: 'question', error: 'error', checking: 'clock'}[state];
+  const icon = document.createElement('span');
+  icon.className = 'ui-icon fluent-' + symbol;
+  icon.setAttribute('aria-hidden', 'true');
+  const copy = document.createElement('span');
+  const messageKey = {ok: 'qh.integrity.ok', corrupt: 'qh.integrity.corrupt', unknown: 'qh.integrity.unknown', error: 'qh.integrity.error', checking: 'qh.integrity.checking'}[state];
+  copy.textContent = t(messageKey);
+  if (Number.isSafeInteger(_integrityResult.count)) {
+    copy.textContent += ' ' + t('qh.integrity.violations', {count: _integrityResult.count});
   }
-  var fileInput = $('#backup-restore-file');
-  var resEl = $('#backup-restore-result');
-
-  if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
-    showToast('Please select a backup JSON file to restore', true);
-    return;
-  }
-  var file = fileInput.files[0];
-  if (resEl) resEl.innerHTML = '<span style="color:var(--text-dim)">Reading backup file ' + esc(file.name) + '...</span>';
-
-  try {
-    var text = await file.text();
-    var payload = JSON.parse(text);
-
-    if (!payload || typeof payload !== 'object') {
-      throw new Error('Invalid JSON structure in backup file');
-    }
-
-    var tracksCount = (payload.tracks || []).length;
-    var playlistsCount = (payload.playlists || []).length;
-    var starredCount = (payload.starred_tracks || []).length;
-    var historyCount = (payload.play_history || []).length;
-
-    var confirmed = window.confirm(
-      'Restore Database Backup Preflight:\n\n' +
-      '• Playlists: ' + playlistsCount + '\n' +
-      '• Starred Favorites: ' + starredCount + '\n' +
-      '• Play History: ' + historyCount + '\n' +
-      '• Track References: ' + tracksCount + '\n\n' +
-      'WARNING: Restoring will overwrite existing playlists and metadata on server.\n' +
-      'Do you wish to proceed with force restore?'
-    );
-
-    if (!confirmed) {
-      if (resEl) resEl.innerHTML = '<span style="color:var(--text-dim)">Restore cancelled by user</span>';
-      return;
-    }
-
-    // Explicitly send force=true so server does not reject with 409 RESTORE_REQUIRES_FORCE
-    payload.force = true;
-
-    if (resEl) resEl.innerHTML = '<span style="color:var(--text-dim)">Applying restore payload (force=true)...</span>';
-    var resp = await MichiAPI.restoreBackup(payload);
-
-    if (resEl) {
-      resEl.innerHTML = '<div style="color:var(--online)"><strong>✓ Restore completed successfully!</strong><br>' +
-        'Restored: ' + (resp.playlists || 0) + ' playlists, ' +
-        (resp.starred || 0) + ' favorites, ' +
-        (resp.history || 0) + ' history entries.</div>';
-    }
-    showToast('Backup restored successfully');
-    fileInput.value = '';
-    loadPlaylists();
-  } catch (e) {
-    if (resEl) resEl.innerHTML = '<span style="color:var(--error)">✗ Restore failed: ' + esc(e.message) + '</span>';
-    showToast('Restore failed: ' + e.message, true);
-  }
+  el.append(icon, copy);
 }
 
-async function loadDiagnostics() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  var statusEl = $('#diag-status');
-  var ffmpegEl = $('#diag-ffmpeg');
-  var transEl = $('#diag-transcodes');
-  var poolEl = $('#diag-db-pool');
-  var capsEl = $('#diag-caps-list');
-
-  try {
-    var diag = await MichiAPI.diagnostics();
-    var settings = await MichiAPI.settings();
-
-    if (statusEl) {
-      var isOk = diag.healthy && !diag.degraded;
-      statusEl.textContent = isOk ? 'Healthy' : (diag.degraded ? 'Degraded' : 'Unhealthy');
-      statusEl.className = isOk ? 'badge stable' : 'badge disabled';
-    }
-    if (ffmpegEl) {
-      if (typeof settings.ffmpeg_available !== 'boolean') {
-        ffmpegEl.textContent = 'Status Unavailable';
-      } else {
-        ffmpegEl.textContent = settings.ffmpeg_available ? 'Available (Transcoding ready)' : 'Unavailable (Direct play only)';
-      }
-    }
-    if (transEl) transEl.textContent = (settings.effective_transcode_workers !== undefined && settings.effective_transcode_workers !== null)
-      ? 'Capacity: ' + settings.effective_transcode_workers + ' worker slots'
-      : 'Capacity: Unavailable';
-    if (poolEl) {
-      var poolVal = (settings.effective_db_pool !== undefined && settings.effective_db_pool !== null)
-        ? settings.effective_db_pool + ' connections'
-        : 'Unavailable';
-      var trackCount = (diag.db && diag.db.total_tracks !== undefined && diag.db.total_tracks !== null)
-        ? diag.db.total_tracks
-        : 'Unavailable';
-      poolEl.textContent = poolVal + ' (Tracks: ' + trackCount + ')';
-    }
-
-    if (capsEl && diag.player_compatibility) {
-      var pc = diag.player_compatibility;
-      capsEl.innerHTML = '<div>Contract Status: <strong>' + esc(pc.contract_status) + '</strong></div>' +
-        '<div>Queue Transfer: <strong>' + (pc.supports_queue_transfer ? 'Yes' : 'No') + '</strong></div>' +
-        '<div>Import Preflight: <strong>' + (pc.supports_import_preflight ? 'Yes' : 'No') + '</strong></div>' +
-        '<div>Receiver E2E Ready: <strong>' + (pc.receiver_e2e_ready ? 'Yes' : 'No') + '</strong></div>';
-    }
-  } catch (e) {
-    console.warn('diagnostics failed:', e.message);
-  }
-}
-
-async function loadJobs() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  var maxEl = $('#jobs-max-concurrent');
-  var listEl = $('#jobs-list');
-
-  try {
-    var settings = await MichiAPI.settings();
-    var jobsData = await MichiAPI.jobs();
-
-    if (maxEl) maxEl.textContent = (settings.job_max_concurrent !== undefined && settings.job_max_concurrent !== null)
-      ? settings.job_max_concurrent + ' concurrent workers'
-      : 'Unavailable';
-    if (listEl) {
-      var jobs = jobsData.jobs || [];
-      if (jobs.length === 0) {
-        listEl.innerHTML = '<div class="empty-state" style="padding:16px"><p>No active or recent background jobs</p></div>';
-      } else {
-        listEl.innerHTML = jobs.map(function(j) {
-          var statusBadge = j.status === 'running'
-            ? '<span class="badge stable">Running</span>'
-            : (j.status === 'succeeded' ? '<span class="badge format">Completed</span>' : '<span class="badge disabled">' + esc(j.status) + '</span>');
-          var cancelBtn = (j.status === 'running' || j.status === 'pending')
-            ? '<button class="btn btn-ghost btn-sm" style="color:var(--error);margin-left:8px;" onclick="cancelJobAction(\'' + esc(j.id) + '\')">Cancel</button>'
-            : '';
-          var errDetail = j.error || j.last_error ? '<div style="color:var(--error);font-size:0.75rem;margin-top:2px;">' + esc(j.error || j.last_error) + '</div>' : '';
-          return '<div class="panel-row" style="border-bottom:1px solid var(--border);padding:8px 0;flex-direction:column;align-items:flex-start;">' +
-            '<div style="display:flex;width:100%;align-items:center;justify-content:space-between;">' +
-              '<span class="panel-label">' + esc(j.kind || j.type || 'Job') + ' <span class="panel-mono" style="font-size:0.75rem">(' + esc(j.id ? j.id.slice(0, 8) : '') + ')</span></span>' +
-              '<div>' + statusBadge + cancelBtn + '</div>' +
-            '</div>' +
-            errDetail +
-            '<span class="panel-mono" style="font-size:0.75rem;color:var(--text-dim);margin-top:2px;">' + esc(j.created_at || '') + '</span>' +
-            '</div>';
-        }).join('');
-      }
-    }
-  } catch (e) {
-    console.warn('jobs failed:', e.message);
-  }
-}
-
-async function cancelJobAction(id) {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  if (!confirm('Are you sure you want to cancel job ' + id + '?')) return;
-  try {
-    await MichiAPI.cancelJob(id);
-    showToast('Job cancelled');
-    loadJobs();
-  } catch (e) {
-    showToast('Failed to cancel job: ' + e.message, true);
-  }
-}
-
-async function loadIntegrations() {
-  var peersEl = $('#integ-sync-peers');
-  var delayEl = $('#integ-reconnect-max');
-  var haStatusEl = $('#ha-discovery-status');
-
-  try {
-    var settings = await MichiAPI.settings();
-    var diag = await MichiAPI.diagnostics();
-    var ha = diag.homeassistant || {};
-
-    if (haStatusEl) {
-      if (!diag.homeassistant || typeof ha.configured !== 'boolean') {
-        haStatusEl.textContent = 'Status Unavailable';
-        haStatusEl.className = 'badge disabled';
-      } else if (ha.enabled === false) {
-        haStatusEl.textContent = 'Disabled (Module deactivated)';
-        haStatusEl.className = 'badge disabled';
-      } else if (!ha.configured) {
-        haStatusEl.textContent = 'Not Configured (MICHI_MQTT_HOST unset)';
-        haStatusEl.className = 'badge format';
-      } else if (!ha.connected) {
-        haStatusEl.textContent = 'Disconnected (' + (ha.broker || 'broker') + ')';
-        haStatusEl.className = 'badge disabled';
-      } else if (ha.discovery_published) {
-        haStatusEl.textContent = 'Connected (' + (ha.broker || '') + ') — Discovery Active';
-        haStatusEl.className = 'badge stable';
-      } else {
-        haStatusEl.textContent = 'Connected (' + (ha.broker || '') + ') — Discovery Pending';
-        haStatusEl.className = 'badge stable';
-      }
-    }
-
-    if (peersEl) peersEl.textContent = (settings.sync_peers || []).join(', ') || 'No mesh peers configured';
-    if (delayEl) delayEl.textContent = (settings.reconnect_delay_max !== undefined && settings.reconnect_delay_max !== null)
-      ? settings.reconnect_delay_max + ' seconds backoff cap'
-      : 'Unavailable';
-  } catch (e) {
-    console.warn('integrations failed:', e.message);
-  }
+function resetIntegrityResult() {
+  ++_integrityGeneration;
+  _integrityResult = null;
+  renderIntegrityResult();
 }
 
 async function verifyIntegrity() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  var el = $('#integrity-result');
-  if (el) el.innerHTML = '<span style="color:var(--text-dim)">Checking file availability...</span>';
+  if (!canPerformProtectedAction() || _integrityResult?.state === 'checking') return;
+  const generation = ++_integrityGeneration;
+  _integrityResult = {state: 'checking'};
+  renderIntegrityResult();
   try {
-    var resp = await MichiAPI.backupVerify();
-    if (el) {
-      var ok = resp.status === 'ok' || resp.missing === 0;
-      el.innerHTML = '<span style="color:' + (ok ? 'var(--online)' : 'var(--error)') + '">' +
-        (ok ? '✓ Files verified' : '⚠ Missing files') + ' — ' +
-        resp.available + ' available, ' + resp.missing + ' missing (Total: ' + resp.total + ')</span>';
-    }
-  } catch (e) {
-    if (el) el.innerHTML = '<span style="color:var(--error)">Check failed: ' + esc(e.message) + '</span>';
-    showToast(e.message, true);
+    const resp = await MichiAPI.backupVerify();
+    if (generation !== _integrityGeneration || AuthSession.state !== 'authenticated') return;
+    _integrityResult = classifyIntegrityResult(resp);
+  } catch (_) {
+    if (generation !== _integrityGeneration || AuthSession.state !== 'authenticated') return;
+    _integrityResult = {state: 'error'};
   }
+  renderIntegrityResult();
 }
 
 // ── Chains ───────────────────────────────────────────────────────
 var _currentChainId = null;
-
-async function loadChains() {
-  if (AuthSession.state !== 'authenticated') return;
-  var container = $('#chains-list');
-  if (!container) return;
-  if (!hasServerFeature('receivers')) {
-    container.innerHTML = '<div class="empty-state"><div class="icon">📡</div><p><strong>Receivers & Chains are disabled in Micro Server profile</strong></p><p style="font-size:.78rem;margin-top:4px">This deployment runs standalone audio output. Multi-room receiver playback is unsupported.</p></div>';
-    return;
-  }
-  try {
-    var raw = await MichiAPI.chains();
-    var chains = raw.chains || [];
-    if (chains.length === 0) {
-      container.innerHTML = '<div class="empty-state"><p><strong>' + t('empty.no_chains') + '</strong></p></div>';
-      return;
-    }
-    container.innerHTML = chains.map(function (c) {
-      var playing = c.playing ? '▶' : '⏹';
-      var trackInfo = c.track_id ? c.track_id.slice(0, 8) + '..' : 'no track';
-      return '<div class="chain-item" onclick="openChain(\'' + c.id + '\')">' +
-        '<div class="info"><div class="name">' + esc(c.name) + '</div>' +
-        '<div class="meta">' + trackInfo + ' — ' + c.position_ms + 'ms</div></div>' +
-        '<div class="status">' + playing + '</div></div>';
-    }).join('');
-  } catch (e) { console.warn('chains failed:', e.message); }
+let qhChainRead=0,qhChainListRead=0,qhChainCreateBusy=false,qhChainSnapshot=null,qhChainTrackRead=0;
+const qhChainWrites=new Map();
+function qhChainContext(id,epoch,read){return qhLinkCurrent(epoch)&&currentSection==='chains'&&_currentChainId===id&&qhChainRead===read;}
+function qhChainValid(raw,id){
+  return raw?.chain?.id===id&&Array.isArray(raw.links)&&raw.links.every(l=>qhValidTrackId(l?.id)&&l.chain_id===id&&typeof l.receiver_id==='string'&&l.receiver_id.trim())&&new Set(raw.links.map(l=>l.id)).size===raw.links.length;
 }
-
-function showCreateChain() {
-  var el = $('#chain-create-form');
-  if (el) el.classList.remove('hidden');
+function qhChainPercent(value){return typeof value==='number'||(typeof value==='string'&&/^\d+$/.test(value))?Number.isInteger(Number(value))&&Number(value)>=0&&Number(value)<=100?Number(value):null:null;}
+function qhChainCommonVolume(links){if(!links.length)return null;const first=qhChainPercent(links[0].volume);return first!==null&&links.every(l=>qhChainPercent(l.volume)===first)?first:null;}
+function qhChainNotice(key,vars){
+  const el=$('#qh-chain-result');if(el)qhLocaleText(el,key,vars);
 }
-
-function hideCreateChain() {
-  var el = $('#chain-create-form');
-  if (el) el.classList.add('hidden');
+function qhChainLockUI(locked){
+  const detail=$('#chain-detail');if(!detail)return;
+  detail.querySelectorAll('button,input,select').forEach(el=>{if(el.getAttribute('data-qh-click')==='close-chain-detail')return;if(locked){if(!el.disabled){el.disabled=true;el.dataset.qhChainLock='1';}}else if(el.dataset.qhChainLock==='1'){delete el.dataset.qhChainLock;el.disabled=false;}});
 }
-
-async function createChain() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  var name = $('#new-chain-name')?.value.trim();
-  if (!name) { showToast(t('error.please_enter_name'), true); return; }
-  try {
-    await MichiAPI.createChain(name);
-    $('#new-chain-name').value = '';
-    hideCreateChain();
-    loadChains();
-    showToast(t('toast.created'));
-  } catch (e) { showToast(e.message, true); }
+function qhResetChains(){
+  ++qhChainRead;++qhChainListRead;++qhChainTrackRead;cancelChainVolume();qhChainSnapshot=null;_currentChainId=null;qhChainWrites.clear();qhChainCreateBusy=false;
+  $('#chain-detail')?.classList.add('hidden');$('#chain-create-form')?.classList.add('hidden');
+  for(const id of ['#chains-list','#chain-detail-name','#chain-links','#qh-chain-result','#qh-chain-track-results','#qh-chain-track-selected','#chain-master-vol-label']){const el=$(id);if(el)el.textContent='';}
+  for(const id of ['#new-chain-name','#chain-track-id','#qh-chain-track-query']){const el=$(id);if(el)el.value='';}
+  $('#chain-add-receiver')?.replaceChildren();qhChainLockUI(false);
+  const create=$('#qh-chain-create');if(create)create.disabled=false;
 }
-
-async function openChain(id) {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  _currentChainId = id;
-  try {
-    var raw = await MichiAPI.chain(id);
-    var chain = raw.chain || {};
-    var links = raw.links || [];
-
-    $('#chain-detail').classList.remove('hidden');
-    $('#chain-detail-name').textContent = chain.name;
-    $('#chain-track-id').value = chain.track_id || '';
-    $('#chain-master-vol').value = 80;
-    $('#chain-master-vol-label').textContent = '80';
-
-    renderChainLinks(links);
-
-    var recvResp = await MichiAPI.receivers();
-    var recvs = recvResp.receivers || [];
-    var sel = $('#chain-add-receiver');
-    if (sel) {
-      sel.innerHTML = '<option value="">-- select --</option>' +
-        recvs.map(function (r) {
-          return '<option value="' + esc(r.id) + '">' + esc(r.name || r.id) + '</option>';
-        }).join('');
-    }
-  } catch (e) { showToast(e.message, true); }
+function qhEnterChains(){_currentChainId=null;return loadChains();}
+async function loadChains(){
+  if(AuthSession.state!=='authenticated')return;
+  const box=$('#chains-list');if(!box)return;const epoch=qhLibraryEpoch,read=++qhChainListRead,current=()=>qhLinkCurrent(epoch)&&read===qhChainListRead&&currentSection==='chains';
+  const feature=hasServerFeature('receivers');if(feature!==true){renderEmpty(box,fluentIcon('devices'),t(feature===false?'qh.chain.unavailable':'qh.link.device.unknown'),'',feature===false?'qh.chain.unavailable':'qh.link.device.unknown');return;}
+  qhReadNotice(box,'loading');
+  try{const raw=await MichiAPI.chains();if(!current())return;
+    if(!Array.isArray(raw?.chains)||raw.chains.some(c=>!qhValidTrackId(c?.id))||new Set(raw.chains.map(c=>c.id)).size!==raw.chains.length)throw Error('Unconfirmed routes');
+    box.replaceChildren();if(!raw.chains.length){renderEmpty(box,fluentIcon('flow'),t('empty.no_chains'),'','empty.no_chains');return;}
+    for(const c of raw.chains){const button=document.createElement('button');button.type='button';button.className='chain-item qh-playlist-open';const info=document.createElement('span'),name=document.createElement('strong'),state=document.createElement('span');name.textContent=c.name||'—';qhLocaleText(state,c.playing===true?'qh.chain.reported_playing':c.playing===false?'qh.chain.reported_idle':'qh.link.device.unknown');info.append(name,state);button.append(info);button.addEventListener('click',()=>{if(current()&&button.isConnected)openChain(c.id);});box.append(button);}
+  }catch(_){if(current())qhReadNotice(box,'error',loadChains);}
 }
-
-function closeChainDetail() {
-  _currentChainId = null;
-  $('#chain-detail').classList.add('hidden');
-  loadChains();
+function showCreateChain(){if(!canPerformProtectedAction()||!hasServerFeature('receivers'))return;$('#chain-create-form')?.classList.remove('hidden');$('#new-chain-name')?.focus();}
+function hideCreateChain(){if(!qhChainCreateBusy)$('#chain-create-form')?.classList.add('hidden');}
+async function createChain(){
+  if(!canPerformProtectedAction()||!hasServerFeature('receivers')||qhChainCreateBusy)return;
+  const input=$('#new-chain-name'),name=input?.value.trim();if(!name){showToast(t('error.please_enter_name'),true,'error.please_enter_name');return;}
+  const epoch=qhLibraryEpoch,current=()=>qhLinkCurrent(epoch),button=$('#qh-chain-create');qhChainCreateBusy=true;if(button)button.disabled=true;qhChainNotice('common.loading');
+  try{const raw=await MichiAPI.createChain(name);if(!current())return;if(!qhValidTrackId(raw?.chain?.id)||raw.chain.name!==name)throw Error('Unconfirmed creation');const observed=await MichiAPI.chain(raw.chain.id);if(!current())return;if(!qhChainValid(observed,raw.chain.id)||observed.chain.name!==name)throw Error('Unconfirmed route');if(input.value.trim()===name)input.value='';qhChainNotice('toast.created');$('#chain-create-form')?.classList.add('hidden');if(currentSection==='chains')await loadChains();}
+  catch(_){if(current())qhChainNotice('qh.room.unconfirmed');}finally{if(current()){qhChainCreateBusy=false;if(button)button.disabled=false;}}
 }
-
-function renderChainLinks(links) {
-  var container = $('#chain-links');
-  if (!container) return;
-  if (links.length === 0) {
-    container.innerHTML = '<p style="color:var(--text-dim);font-size:.82rem;padding:12px 0">' + t('empty.no_links') + '</p>';
-    return;
-  }
-  container.innerHTML = links.map(function (l, i) {
-    var arrow = i > 0 ? '<div class="chain-arrow">↓</div>' : '';
-    return arrow +
-      '<div class="chain-link-card" data-link-id="' + l.id + '">' +
-      '<div class="link-info">' +
-      '<div class="name">' + esc(l.receiver_name || l.receiver_id) + '</div>' +
-      '<div class="detail">Delay: ' + l.delay_ms + 'ms</div></div>' +
-      '<div class="link-volume">' +
-      '<input type="range" min="0" max="100" value="' + l.volume + '" ' +
-      'onchange="saveLinkVolume(\'' + l.id + '\', \'' + l.chain_id + '\', this.value)">' +
-      '<span>' + l.volume + '</span></div>' +
-      '<button class="link-remove" onclick="removeLink(\'' + l.id + '\', \'' + l.chain_id + '\')">✕</button>' +
-      '</div>';
-  }).join('');
+async function openChain(id,notice=null){
+  if(!canPerformProtectedAction()||!hasServerFeature('receivers')||!qhValidTrackId(id)||currentSection!=='chains'||qhChainWrites.has(id))return;
+  cancelChainVolume();++qhChainTrackRead;const read=++qhChainRead,epoch=qhLibraryEpoch,current=()=>qhChainContext(id,epoch,read);_currentChainId=id;qhChainSnapshot=null;
+  const detail=$('#chain-detail');detail?.classList.remove('hidden');qhChainLockUI(true);qhChainNotice('common.loading');
+  for(const sel of ['#chain-detail-name','#chain-links','#qh-chain-track-results','#qh-chain-track-selected','#chain-master-vol-label']){const el=$(sel);if(el)el.textContent='—';}
+  for(const sel of ['#chain-track-id','#qh-chain-track-query']){const el=$(sel);if(el)el.value='';}$('#chain-add-receiver')?.replaceChildren();
+  try{const raw=await MichiAPI.chain(id);if(!current())return;if(!qhChainValid(raw,id))throw Error('Unconfirmed route');
+    const links=raw.links,chain=raw.chain;qhChainSnapshot=raw;$('#chain-detail-name').textContent=chain.name||'—';$('#chain-track-id').value=qhValidTrackId(chain.track_id)?chain.track_id:'';
+    const vol=qhChainCommonVolume(links),range=$('#chain-master-vol');range.value=vol===null?'50':String(vol);$('#chain-master-vol-label').textContent=vol===null?'—':String(vol)+'%';if(vol===null)qhLocaleBind(range,'aria-valuetext',()=>t('qh.chain.mixed_volume'));else{qhLocaleBindings.get(range)?.delete('aria-valuetext');range.setAttribute('aria-valuetext',String(vol)+'%');}
+    renderChainLinks(links);qhChainLockUI(true);const selector=$('#chain-add-receiver');selector.replaceChildren();const option=document.createElement('option');option.value='';option.dataset.i18n='qh.room.receivers';option.textContent=t('qh.room.receivers');selector.append(option);
+    try{const recvs=await qhRoomChoices();if(!current())return;for(const r of recvs){if(links.some(l=>l.receiver_id===r.receiver_id))continue;const opt=document.createElement('option');opt.value=r.receiver_id;qhLocaleBind(opt,'textContent',()=> (r.name||r.receiver_id)+' · '+t(r.presence==='verified_online'?'qh.room.present':'qh.room.unverified'));selector.append(opt);}qhChainNotice(notice||'qh.chain.details');}
+    catch(_){if(current()){const warning=document.createElement('option');warning.value='';qhLocaleText(warning,'qh.room.selection_changed');selector.replaceChildren(warning);qhChainNotice(notice||'qh.room.selection_changed');}}
+    if(current()){qhChainLockUI(false);range.disabled=!links.length;const selected=$('#qh-chain-track-selected');if(qhValidTrackId(chain.track_id)&&selected){try{const song=await MichiAPI.track(chain.track_id);if(current()&&$('#chain-track-id').value===chain.track_id&&song?.id===chain.track_id)selected.textContent=[song.title,song.artist].filter(Boolean).join(' · ')||'—';}catch(_){}}}
+  }catch(_){if(current()){qhChainSnapshot=null;qhChainNotice('common.error');}}
 }
-
-async function addLink() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  if (!_currentChainId) return;
-  var sel = $('#chain-add-receiver');
-  var recvId = sel?.value;
-  if (!recvId) { showToast(t('error.please_select_receiver'), true); return; }
-  try {
-    await MichiAPI.addChainLink(_currentChainId, { receiver_id: recvId });
-    openChain(_currentChainId);
-    showToast(t('toast.created'));
-  } catch (e) { showToast(e.message, true); }
+function qhLeaveChains(){cancelChainVolume();++qhChainRead;++qhChainListRead;++qhChainTrackRead;qhChainSnapshot=null;_currentChainId=null;$('#chain-detail')?.classList.add('hidden');qhChainLockUI(false);}
+function closeChainDetail(){qhLeaveChains();loadChains();}
+function renderChainLinks(links){
+  const container=$('#chain-links');if(!container)return;container.replaceChildren();if(!links.length){renderEmpty(container,fluentIcon('devices'),t('empty.no_links'),'','empty.no_links');return;}
+  const id=_currentChainId,epoch=qhLibraryEpoch,read=qhChainRead;
+  for(const l of links){const row=document.createElement('div');row.className='chain-link-card';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('span');info.className='link-info';name.textContent=l.receiver_name||l.receiver_id;meta.className='detail';meta.textContent=Number.isFinite(l.delay_ms)?String(l.delay_ms)+' ms':'—';info.append(name,meta);row.append(info);
+    const group=document.createElement('div');group.className='link-volume';const range=document.createElement('input'),label=document.createElement('span'),vol=qhChainPercent(l.volume);range.type='range';range.min='0';range.max='100';range.value=vol===null?'50':String(vol);label.textContent=vol===null?'—':String(vol)+'%';qhLocaleBind(range,'aria-label',()=>t('qh.chain.volume')+' · '+name.textContent);range.setAttribute('aria-valuetext',label.textContent);range.addEventListener('change',()=>{if(qhChainContext(id,epoch,read)&&row.isConnected)saveLinkVolume(l.id,id,range.value);});group.append(range,label);row.append(group);
+    const remove=document.createElement('button');remove.type='button';remove.dataset.qhAction='chains.remove_link';remove.className='btn btn-ghost';remove.innerHTML=fluentIcon('dismiss');qhLocaleLabel(remove,'common.delete',' '+name.textContent);remove.addEventListener('click',()=>{if(qhChainContext(id,epoch,read)&&row.isConnected)removeLink(l.id,id,name.textContent);});row.append(remove);container.append(row);}
 }
-
-async function removeLink(linkId, chainId) {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  try {
-    await MichiAPI.removeChainLink(chainId, linkId);
-    openChain(_currentChainId);
-    showToast(t('toast.deleted'));
-  } catch (e) { showToast(e.message, true); }
+async function qhLoadChainTracks(){
+  if(!canPerformProtectedAction()||!qhChainSnapshot)return;const id=_currentChainId,epoch=qhLibraryEpoch,read=qhChainRead,g=++qhChainTrackRead,current=()=>qhChainContext(id,epoch,read)&&g===qhChainTrackRead;
+  const input=$('#qh-chain-track-query'),query=input?.value.trim()||'',box=$('#qh-chain-track-results');if(!box)return;qhReadNotice(box,'loading');
+  try{const raw=await(query?MichiAPI.search(query):MichiAPI.tracks({limit:100}));if(!current())return;if(input?.value.trim()!==query){box.replaceChildren();return;}if(!qhTracksValid(raw))throw Error('Unconfirmed tracks');box.replaceChildren();const counts=new Map();for(const track of raw.tracks)counts.set(track.id,(counts.get(track.id)||0)+1);for(const track of raw.tracks.slice(0,100)){if(counts.get(track.id)!==1)continue;const b=document.createElement('button');b.type='button';b.className='btn btn-ghost';b.textContent=[track.title,track.artist,track.album].filter(Boolean).join(' · ')||'—';b.addEventListener('click',()=>{if(current()&&b.isConnected&&!qhChainWrites.has(id)){$('#chain-track-id').value=track.id;$('#qh-chain-track-selected').textContent=b.textContent;qhChainNotice('qh.chain.track_selected');}});box.append(b);}if(!box.children.length)renderEmpty(box,fluentIcon('streaming'),t('qh.music.no_results'),'','qh.music.no_results');}
+  catch(_){if(current())qhReadNotice(box,'error',qhLoadChainTracks);}
 }
-
-async function saveLinkVolume(linkId, chainId, val) {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  try {
-    await MichiAPI.updateChainLink(chainId, linkId, { volume: parseInt(val) });
-  } catch (e) { showToast(e.message, true); }
+async function qhChainWrite(id,operation){
+  if(!canPerformProtectedAction()||!hasServerFeature('receivers')||!qhValidTrackId(id)||_currentChainId!==id||currentSection!=='chains'||qhChainSnapshot?.chain?.id!==id)return;
+  if(qhChainWrites.size){qhChainNotice('common.loading');return;}
+  const epoch=qhLibraryEpoch,read=qhChainRead,token={},current=()=>qhChainContext(id,epoch,read)&&qhChainWrites.get(id)===token;qhChainWrites.set(id,token);cancelChainVolume();qhChainLockUI(true);qhChainNotice('common.loading');
+  let notice='qh.room.unconfirmed';try{const before=await MichiAPI.chain(id);if(!current())return;if(!qhChainValid(before,id))throw Error('Route changed');notice=await operation(before,current);if(!current())return;}
+  catch(_){}finally{if(qhChainWrites.get(id)===token)qhChainWrites.delete(id);if(qhChainContext(id,epoch,read)){qhChainLockUI(false);await openChain(id,notice);if(qhLinkCurrent(epoch)&&currentSection==='chains')loadChains();}}
 }
-
-async function setChainTrack() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  if (!_currentChainId) return;
-  var trackId = $('#chain-track-id')?.value.trim();
-  try {
-    await MichiAPI.request('/api/v1/chains/' + _currentChainId, {
-      method: 'PUT',
-      body: { track_id: trackId },
-    });
-    showToast(t('toast.updated'));
-  } catch (e) { showToast(e.message, true); }
+async function addLink(){if(!canPerformProtectedAction())return;const id=_currentChainId,receiver=$('#chain-add-receiver')?.value;if(!receiver)return;
+  return qhChainWrite(id,async(before,current)=>{const options=await qhRoomChoices();if(!current()||$('#chain-add-receiver')?.value!==receiver||before.links.some(l=>l.receiver_id===receiver)||!options.some(r=>r.receiver_id===receiver))return 'qh.room.selection_changed';const receipt=await MichiAPI.addChainLink(id,{receiver_id:receiver});if(!current()||!qhValidTrackId(receipt?.link?.id)||receipt.link.chain_id!==id||receipt.link.receiver_id!==receiver)return 'qh.room.unconfirmed';const after=await MichiAPI.chain(id);return qhChainValid(after,id)&&after.links.some(l=>l.id===receipt.link.id&&l.receiver_id===receiver)?'toast.created':'qh.room.unconfirmed';});
 }
-
-async function playChain() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  if (!_currentChainId) return;
-  try {
-    var resp = await MichiAPI.playChain(_currentChainId);
-    if (resp && resp.active_links > 0) {
-      ServerPlayback.remoteTargetName = 'Chain: ' + ($('#chain-detail-name')?.textContent || _currentChainId);
-      updateOutputRoutingBadge();
-      showToast('Chain playing on ' + resp.active_links + ' active receiver(s)');
-    } else {
-      showToast('Chain started without active receiver links', true);
-    }
-    loadChains();
-  } catch (e) {
-    showToast(t('error.could_not_play', {msg: e.message}), true);
-    loadChains();
-  }
-}
-
-async function stopChain() {
-  if (!canPerformProtectedAction()) {
-    return;
-  }
-  if (!_currentChainId) return;
-  try {
-    await MichiAPI.stopChain(_currentChainId);
-    ServerPlayback.remoteTargetName = null;
-    updateOutputRoutingBadge();
-    showToast(t('toast.deactivated'));
-    loadChains();
-  } catch (e) { showToast(e.message, true); }
-}
-
+async function removeLink(linkId,chainId,name){if(!canPerformProtectedAction()||!qhValidTrackId(linkId)||_currentChainId!==chainId)return;const epoch=qhLibraryEpoch,read=qhChainRead;showModal(()=>t('common.delete'),()=>t('qh.chain.remove_help')+' '+(name||''),()=>t('common.delete'),()=>{if(qhChainContext(chainId,epoch,read))return qhChainWrite(chainId,async(before,current)=>{if(!before.links.some(l=>l.id===linkId))return 'qh.room.selection_changed';const receipt=await MichiAPI.removeChainLink(chainId,linkId);if(!current()||receipt?.status!=='deleted')return 'qh.room.unconfirmed';const after=await MichiAPI.chain(chainId);return qhChainValid(after,chainId)&&!after.links.some(l=>l.id===linkId)?'toast.deleted':'qh.room.unconfirmed';});});}
+async function saveLinkVolume(linkId,chainId,val){const volume=qhChainPercent(val);if(volume===null||!qhValidTrackId(linkId))return;return qhChainWrite(chainId,async(before,current)=>{if(!before.links.some(l=>l.id===linkId))return 'qh.room.selection_changed';const receipt=await MichiAPI.updateChainLink(chainId,linkId,{volume});if(!current()||receipt?.status!=='updated')return 'qh.room.unconfirmed';const after=await MichiAPI.chain(chainId);return qhChainValid(after,chainId)&&after.links.some(l=>l.id===linkId&&l.volume===volume)?'qh.chain.volume_saved':'qh.room.unconfirmed';});}
+async function setChainTrack(){if(!canPerformProtectedAction())return;const id=_currentChainId,trackId=$('#chain-track-id')?.value.trim();if(!qhValidTrackId(trackId)){qhChainNotice('qh.chain.track_required');return;}return qhChainWrite(id,async(before,current)=>{const track=await MichiAPI.track(trackId);if(!current()||track?.id!==trackId||$('#chain-track-id')?.value.trim()!==trackId)return 'qh.room.selection_changed';const receipt=await MichiAPI.request('/api/v1/chains/'+id,{method:'PUT',body:{track_id:trackId}});if(!current()||receipt?.status!=='updated')return 'qh.room.unconfirmed';const after=await MichiAPI.chain(id);return qhChainValid(after,id)&&after.chain.track_id===trackId?'toast.updated':'qh.room.unconfirmed';});}
+function qhChainPlayResult(r,id){if(r?.chain_id!==id||r.status!=='accepted'||r.lifecycle!=='preparing'||!Number.isSafeInteger(r.active_links)||!Number.isSafeInteger(r.configured_links)||r.active_links<0||r.configured_links<1||r.active_links>r.configured_links)return 'qh.room.unconfirmed';return r.active_links===0?'qh.chain.no_active':r.active_links<r.configured_links?'qh.chain.preparing_partial':'qh.chain.preparing';}
+async function playChain(){if(!canPerformProtectedAction())return;const id=_currentChainId;return qhChainWrite(id,async(before,current)=>{if(!before.links.length)return 'empty.no_links';if(!qhValidTrackId(before.chain.track_id))return 'qh.chain.track_required';const response=await MichiAPI.playChain(id);return current()?qhChainPlayResult(response,id):'qh.room.unconfirmed';});}
+async function stopChain(){const id=_currentChainId,epoch=qhLibraryEpoch,read=qhChainRead;if(!canPerformProtectedAction()||!qhValidTrackId(id))return;showModal(()=>t('qh.chain.stop'),()=>t('qh.chain.stop_help'),()=>t('qh.chain.stop'),()=>{if(qhChainContext(id,epoch,read))return qhChainWrite(id,async(before,current)=>{const output=await MichiAPI.getPlaybackOutput();if(!current()||!qhOutputMatches(output?.output,'chain',id))return 'qh.chain.stop_other';const reply=await MichiAPI.stopChain(id);if(!current()||reply?.chain_id!==id||!Number.isSafeInteger(reply.stopped_count)||reply.stopped_count<0||!Number.isSafeInteger(reply.failed_count)||reply.failed_count<0)return 'qh.room.unconfirmed';return reply.status==='partial'||reply.failed_count>0?'qh.room.partial':reply.status==='stopped'&&reply.failed_count===0&&reply.stopped_count===before.links.length?'qh.room.stop_reported':'qh.room.unconfirmed';});});}
 var _chainVolTimeout = null;
-function setChainVolume(val) {
-  var label = $('#chain-master-vol-label');
-  if (label) label.textContent = val;
-  if (!_currentChainId) return;
+var _chainVolumeGeneration = 0;
+function cancelChainVolume(){++_chainVolumeGeneration;if(_chainVolTimeout!==null)clearTimeout(_chainVolTimeout);_chainVolTimeout=null;}
+function qhChainVolumeResult(reply,volume,before,after,id){
+  if(reply?.requested_volume!==volume||!Array.isArray(reply.links)||!qhChainValid(after,id)||!before.links.length)return 'qh.room.unconfirmed';
+  const ids=before.links.map(l=>l.receiver_id);if(new Set(ids).size!==ids.length||reply.links.length!==ids.length||ids.some(rid=>reply.links.filter(l=>l.receiver_id===rid).length!==1))return 'qh.room.unconfirmed';
+  if(reply.status==='partial'||reply.status==='failed')return 'qh.chain.volume_partial';
+  if(reply.status!=='success'||!reply.links.every(l=>l.status==='updated'&&l.effective_volume===volume)||after.links.length!==before.links.length||!before.links.every(l=>after.links.some(a=>a.id===l.id&&a.receiver_id===l.receiver_id&&a.volume===volume)))return 'qh.room.unconfirmed';return 'qh.chain.volume_reported';
+}
+function setChainVolume(val){
+  const chainId=_currentChainId,volume=qhChainPercent(val),epoch=qhLibraryEpoch,read=qhChainRead;if(volume===null||!qhChainSnapshot||!qhChainContext(chainId,epoch,read)||!canPerformProtectedAction()||qhChainWrites.has(chainId))return;
+  const label=$('#chain-master-vol-label');if(label)qhLocaleBind(label,'textContent',()=>String(volume)+'% · '+t('common.loading'));cancelChainVolume();const generation=_chainVolumeGeneration;
+  _chainVolTimeout=setTimeout(async()=>{_chainVolTimeout=null;if(generation!==_chainVolumeGeneration||!qhChainContext(chainId,epoch,read))return;await qhChainWrite(chainId,async(before,current)=>{if(!before.links.length)return 'empty.no_links';const reply=await MichiAPI.setChainVolume(chainId,volume);if(!current())return 'qh.room.unconfirmed';const after=await MichiAPI.chain(chainId);return qhChainVolumeResult(reply,volume,before,after,chainId);});},200);
+}
 
-  if (_chainVolTimeout) clearTimeout(_chainVolTimeout);
-  _chainVolTimeout = setTimeout(async function () {
-    if (!canPerformProtectedAction()) {
-      return;
-    }
-    try {
-      await MichiAPI.setChainVolume(_currentChainId, parseInt(val));
-    } catch (e) {
-      showToast('Failed to set chain volume: ' + e.message, true);
-    }
-  }, 200);
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetChainSession(){
+  cancelChainVolume();
+  _currentChainId = null;
 }
 
 // ── Keyboard shortcuts ─────────────────────────────────────────
 document.addEventListener('keydown', function (e) {
-  if (e.ctrlKey && e.key === 'k') {
+  if(e.defaultPrevented||e.altKey||e.repeat||e.isComposing)return;
+  if ((e.ctrlKey||e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     var si = $('#search-input');
     if (si) { si.focus(); si.select(); }
   }
-  if (e.key === ' ' && !e.target.closest('input, textarea, select, button, a, [role="button"], [contenteditable="true"]')) {
+  if (e.key === ' ' && !e.ctrlKey&&!e.metaKey&&!e.target.closest('input, textarea, select, button, a, summary, [role="button"], [contenteditable="true"]')) {
+    if(AuthSession.state!=='authenticated')return;
     e.preventDefault();
     playPause();
   }
@@ -6077,149 +6513,44 @@ document.addEventListener('keydown', function (e) {
 // ── Update Subsystem ───────────────────────────────────────────
 function renderUpdateStatus(info) {
   if (!info) return;
-
-  var currentVerEl = $('#update-current-version');
-  if (currentVerEl && info.current_version) {
-    currentVerEl.textContent = info.current_version;
-  }
-
-  var sel = $('#update-channel-select');
-  if (sel && info.channel && !sel.dataset.userChanged) {
-    sel.value = info.channel;
-  }
-
-  var badgeEl = $('#update-status-badge');
-  if (badgeEl) {
-    if (info.status === 'check_failed') {
-      badgeEl.className = 'badge disabled';
-      badgeEl.textContent = '✕ ' + (t('update.check_failed') || 'Check failed: upstream unavailable');
-    } else if (info.status === 'stale_cache') {
-      badgeEl.className = 'badge warning';
-      badgeEl.textContent = '▲ ' + (t('update.stale_cache') || 'Stale cache (upstream unreachable)');
-    } else if (info.update_available || info.status === 'update_available') {
-      badgeEl.className = 'badge warning';
-      badgeEl.textContent = '● ' + (t('update.available') || 'Update Available') + ': ' + (info.latest_version || 'New version');
-    } else {
-      badgeEl.className = 'badge stable';
-      badgeEl.textContent = '✓ ' + (t('update.up_to_date') || 'Up to date');
-    }
-  }
-
-  var detailsEl = $('#update-details');
-  var latestVerEl = $('#update-latest-version');
-  var publishedEl = $('#update-published-date');
-  var linkEl = $('#update-release-link');
-
-  if (detailsEl && latestVerEl) {
-    if (info.latest_version && info.status !== 'check_failed') {
-      detailsEl.style.display = 'flex';
-      var suffix = info.status === 'stale_cache' ? ' (cached)' : (info.channel === 'preview' ? ' (Preview)' : '');
-      latestVerEl.textContent = (info.release_name || info.latest_version) + suffix;
-      if (publishedEl) {
-        var dateStr = info.published_at ? new Date(info.published_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
-        publishedEl.textContent = dateStr ? 'Published: ' + dateStr : '';
-      }
-    } else {
-      detailsEl.style.display = 'none';
-    }
-  }
-
-  if (linkEl) {
-    if (info.release_url && info.status !== 'check_failed') {
-      linkEl.href = info.release_url;
-      linkEl.style.display = 'inline-flex';
-    } else {
-      linkEl.style.display = 'none';
-    }
-  }
-
-  var guidanceRow = $('#update-guidance-row');
-  var guidanceEl = $('#update-guidance');
-  if (guidanceRow && guidanceEl) {
-    if (info.instructions) {
-      guidanceRow.style.display = 'flex';
-      guidanceEl.textContent = info.instructions;
-    } else {
-      guidanceRow.style.display = 'none';
-    }
-  }
+  const state=qhUpdateState(info),badge=$('#update-status-badge'),current=$('#update-current-version'),sel=$('#update-channel-select');
+  if(current)current.textContent=typeof info.current_version==='string'&&info.current_version.trim()?info.current_version:'—';
+  if(sel&&['stable','preview'].includes(info.channel)&&!sel.dataset.userChanged)sel.value=info.channel;
+  if(badge){badge.className='badge '+(state==='up_to_date'?'format':state==='unknown'||state==='check_failed'?'disabled':'warning');qhLocaleText(badge,state==='unknown'?'qh.service.unknown':'update.'+(state==='update_available'?'available':state));}
+  const details=$('#update-details'),latest=$('#update-latest-version'),published=$('#update-published-date'),link=$('#update-release-link');
+  const show=['up_to_date','update_available','stale_cache'].includes(state)&&typeof info.latest_version==='string'&&!!info.latest_version;
+  if(details)details.style.display=show?'flex':'none';if(latest)latest.textContent=show?info.latest_version:'';
+  if(published)qhLocaleBind(published,'textContent',()=>show&&typeof info.published_at==='string'&&Number.isFinite(Date.parse(info.published_at))?new Date(info.published_at).toLocaleDateString(document.documentElement?.lang||'en'):'');
+  const url=show?qhReleaseURL(info.release_url):null;if(link){link.removeAttribute('href');if(url)link.href=url;link.style.display=url?'inline-flex':'none';}
+  const row=$('#update-guidance-row'),guidance=$('#update-guidance');
+  const platform=typeof info.deployment_platform==='string'?info.deployment_platform.toLowerCase():null;
+  const guides={zimaos:'qh.update.guide_zimaos',casaos:'qh.update.guide_casaos',docker:'qh.update.guide_docker'};
+  const instructionKey=platform!==null&&typeof info.instructions==='string'&&info.instructions.trim()&&state!=='unknown'?(Object.hasOwn(guides,platform)?guides[platform]:'qh.update.guide_generic'):null;
+  if(row)row.style.display=instructionKey?'flex':'none';if(guidance){if(instructionKey)qhLocaleText(guidance,instructionKey);else qhLocaleValue(guidance,'');}
+  const last=$('#qh-update-last');if(last)qhLocaleBind(last,'textContent',()=>typeof info.last_checked_at==='string'&&Number.isFinite(Date.parse(info.last_checked_at))?fmtDate(info.last_checked_at):'—');
 }
-
-async function checkUpdateStatus(channel) {
-  var sel = $('#update-channel-select');
-  var btn = $('#update-check-btn');
-  if (channel && sel) {
-    sel.dataset.userChanged = 'true';
-  }
-  var ch = channel || (sel && sel.dataset.userChanged ? sel.value : undefined);
-  var badgeEl = $('#update-status-badge');
-  if (badgeEl) {
-    badgeEl.className = 'badge';
-    badgeEl.textContent = 'Checking...';
-  }
-
-  try {
-    var res = await MichiAPI.updateStatus(ch);
-    if (sel) {
-      sel.disabled = false;
-      var loadingOpt = sel.querySelector('option[value=""]');
-      if (loadingOpt) loadingOpt.remove();
-      if (res.channel && !sel.dataset.userChanged) {
-        sel.value = res.channel;
-      }
-    }
-    if (btn) btn.disabled = false;
-    renderUpdateStatus(res);
-  } catch (e) {
-    if (sel) sel.disabled = false;
-    if (btn) btn.disabled = false;
-    if (badgeEl) {
-      badgeEl.className = 'badge disabled';
-      badgeEl.textContent = 'Check failed: ' + (e.message || 'Error');
-    }
-  }
+let qhUpdateRead=0,qhUpdateOp=null;
+function qhUpdateState(info){
+  if(!['stable','preview'].includes(info?.channel))return 'unknown';
+  if(info.status==='check_failed'||info.status==='stale_cache')return info.status;
+  if(typeof info.latest_version!=='string'||!info.latest_version.trim())return 'unknown';
+  if(info.status==='update_available'&&info.update_available===true)return 'update_available';
+  if(info.status==='up_to_date'&&info.update_available===false)return 'up_to_date';return 'unknown';
 }
-
-async function checkForUpdates() {
-  var sel = $('#update-channel-select');
-  var ch = sel ? sel.value : 'stable';
-  var btn = $('#update-check-btn');
-  var badgeEl = $('#update-status-badge');
-
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = 'Checking...';
-  }
-  if (badgeEl) {
-    badgeEl.className = 'badge';
-    badgeEl.textContent = t('update.checking') || 'Checking for updates...';
-  }
-
-  try {
-    var res = await MichiAPI.updateCheck({ channel: ch });
-    renderUpdateStatus(res);
-    if (res.status === 'update_available' || res.update_available) {
-      showToast(t('update.toast_available', { ver: res.latest_version || 'New version' }));
-    } else if (res.status === 'stale_cache') {
-      showToast(t('update.toast_stale_cache') || 'Could not contact the update service. Showing last known update information.');
-    } else if (res.status === 'check_failed') {
-      showToast(t('update.toast_check_failed') || 'Could not check for updates.', true);
-    } else {
-      showToast(t('update.toast_up_to_date') || 'Michi Micro Server is up to date.');
-    }
-  } catch (e) {
-    if (badgeEl) {
-      badgeEl.className = 'badge disabled';
-      badgeEl.textContent = 'Check failed: ' + (e.message || 'Error');
-    }
-    showToast('Failed to check for updates: ' + e.message, true);
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = t('settings.check_updates') || 'Check for Updates';
-    }
-  }
+function qhReleaseURL(raw){try{const u=new URL(raw);return u.protocol==='https:'&&u.hostname==='github.com'&&!u.username&&!u.password&&!u.port&&u.pathname.startsWith('/pitydah/michi-micro-server/releases/')?u.href:null;}catch(_){return null;}}
+function qhResetUpdate(){++qhUpdateRead;qhUpdateOp=null;renderUpdateStatus({});const sel=$('#update-channel-select'),btn=$('#update-check-btn');if(sel){sel.disabled=true;delete sel.dataset.userChanged;}if(btn){btn.disabled=true;btn.textContent=t('settings.check_updates');}}
+async function qhQueryUpdate(channel,explicit){
+  if(AuthSession.state!=='authenticated'||qhUpdateOp)return;
+  const sel=$('#update-channel-select'),btn=$('#update-check-btn');if(channel&&!['stable','preview'].includes(channel))return;
+  if(channel&&sel)sel.dataset.userChanged='true';const chosen=channel||(sel?.dataset.userChanged?sel.value:undefined);if(chosen&&!['stable','preview'].includes(chosen))return;
+  const epoch=qhLibraryEpoch,read=++qhUpdateRead,op={};qhUpdateOp=op;const current=()=>qhLinkCurrent(epoch)&&read===qhUpdateRead&&qhUpdateOp===op;
+  if(btn)btn.disabled=true;if(sel)sel.disabled=true;renderUpdateStatus({});qhServiceMessage('#update-status-badge','update.checking');
+  try{const info=explicit?await MichiAPI.updateCheck({channel:chosen||'stable'}):await MichiAPI.updateStatus(chosen);if(!current())return;if(!info||chosen&&info.channel!==chosen)throw Error('Mismatched channel');renderUpdateStatus(info);}
+  catch(_){if(current())renderUpdateStatus({status:'check_failed',channel:chosen||'stable'});}
+  finally{if(current()){qhUpdateOp=null;if(sel){sel.disabled=false;sel.querySelector('option[value=""]')?.remove();if(!['stable','preview'].includes(sel.value))sel.value='stable';}if(btn){btn.disabled=false;btn.textContent=t('settings.check_updates');}}}
 }
+function checkUpdateStatus(channel){qhMaintenanceLock();return qhQueryUpdate(channel,false);}
+function checkForUpdates(){const sel=$('#update-channel-select');return qhQueryUpdate(sel?.value||'stable',true);}
 
 // Window exports for HTML event handlers and testing
 window.MichiAPI = MichiAPI;
@@ -6234,3 +6565,140 @@ window.showOutputSelectorModal = showOutputSelectorModal;
 window.toggleOutputTarget = toggleOutputTarget;
 window.closeOutputSelectorModal = closeOutputSelectorModal;
 window.rateTrack = rateTrack;
+
+// K18: static UI actions, no eval or executable markup for migrated controls.
+const QH_STATIC_ACTIONS=Object.freeze({
+  'toggle-navigation-false': function(event) { toggleNavigation(false); },
+  'show-section-dashboard': function(event) { showSection('dashboard'); },
+  'show-section-library': function(event) { showSection('library'); },
+  'show-section-playlists': function(event) { showSection('playlists'); },
+  'show-section-broadcast': function(event) { showSection('broadcast'); },
+  'show-section-scan': function(event) { showSection('scan'); },
+  'show-section-michilink': function(event) { showSection('michilink'); },
+  'show-section-status': function(event) { showSection('status'); },
+  'show-section-settings': function(event) { showSection('settings'); },
+  'show-section-history': function(event) { showSection('history'); },
+  'show-section-chains': function(event) { showSection('chains'); },
+  'toggle-navigation': function(event) { toggleNavigation(); },
+  'toggle-theme': function(event) { toggleTheme(); },
+  'handle-scan': function(event) { handleScan(); },
+  'discover-devices-false': function(event) { discoverDevices(false); },
+  'test-michi-link': function(event) { testMichiLink(); },
+  'play-pause': function(event) { playPause(); },
+  'show-section-settings-qh-find-navigate-library-settings-file-input': function(event) { showSection('settings');qhFindNavigate('library','#settings-file-input'); },
+  'generate-home-enrollment-qr': function(event) { generateHomeEnrollmentQr(); },
+  'refresh-home-enrollment-requests': function(event) { refreshHomeEnrollmentRequests(); },
+  'load-pairing-sessions': function(event) { loadPairingSessions(); },
+  'generate-qr': function(event) { generateQR(); },
+  'copy-server-url': function(event) { copyServerUrl(); },
+  'load-air-cat-status': function(event) { loadAirCatStatus(); },
+  'load-discovery-diagnostics': function(event) { loadDiscoveryDiagnostics(); },
+  'show-section-settings-qh-find-navigate-library-sync-playlist-name': function(event) { showSection('settings');qhFindNavigate('library','#sync-playlist-name'); },
+  'create-smart-playlist': function(event) { createSmartPlaylist(); },
+  'download-backup': function(event) { downloadBackup(); },
+  'add-source': function(event) { addSource(); },
+  'set-theme-dark-true': function(event) { setTheme('dark', true); },
+  'set-theme-light-true': function(event) { setTheme('light', true); },
+  'set-theme-system-true': function(event) { setTheme('system', true); },
+  'upload-file': function(event) { uploadFile(); },
+  'qh-load-playlist-picker': function(event) { qhLoadPlaylistPicker(); },
+  'sync-playlist': function(event) { syncPlaylist(); },
+  'qh-fill-handoff': function(event) { qhFillHandoff(); },
+  'show-output-selector-modal-true': function(event) { showOutputSelectorModal(true); },
+  'qh-confirm-handoff': function(event) { qhConfirmHandoff(); },
+  'transfer-handoff': function(event) { transferHandoff(); },
+  'qh-load-room-picker': function(event) { qhLoadRoomPicker(); },
+  'create-room-group': function(event) { createRoomGroup(); },
+  'load-integrations': function(event) { loadIntegrations(); },
+  'save-listen-brainz-token': function(event) { saveListenBrainzToken(); },
+  'test-listen-brainz': function(event) { testListenBrainz(); },
+  'disconnect-listen-brainz': function(event) { disconnectListenBrainz(); },
+  'save-last-fm-token': function(event) { saveLastFmToken(); },
+  'test-last-fm': function(event) { testLastFm(); },
+  'disconnect-last-fm': function(event) { disconnectLastFm(); },
+  'set-webhook': function(event) { setWebhook(); },
+  'test-webhook': function(event) { testWebhook(); },
+  'delete-webhook': function(event) { deleteWebhook(); },
+  'create-snapshot': function(event) { createSnapshot(); },
+  'restore-backup': function(event) { restoreBackup(); },
+  'verify-integrity': function(event) { verifyIntegrity(); },
+  'add-sync-peer': function(event) { addSyncPeer(); },
+  'load-diagnostics': function(event) { loadDiagnostics(); },
+  'load-jobs': function(event) { loadJobs(); },
+  'export-history': function(event) { exportHistory(); },
+  'clear-history': function(event) { clearHistory(); },
+  'create-chain': function(event) { createChain(); },
+  'play-chain': function(event) { playChain(); },
+  'stop-chain': function(event) { stopChain(); },
+  'qh-load-chain-tracks': function(event) { qhLoadChainTracks(); },
+  'set-chain-track': function(event) { setChainTrack(); },
+  'add-link': function(event) { addLink(); },
+  'toggle-output-target': function(event) { toggleOutputTarget(); },
+  'toggle-shuffle': function(event) { toggleShuffle(); },
+  'toggle-repeat': function(event) { toggleRepeat(); },
+  'submit-auth': function(event) { submitAuth(); },
+  'handle-logout': function(event) { handleLogout(); },
+  'close-receiver-diagnostics-modal': function(event) { closeReceiverDiagnosticsModal(); },
+
+  'open-auth-modal': function(event) { openAuthModal(); },
+  'qh-return-catalog': function(event) { qhReturnCatalog(); },
+  'refresh-home-roster': function(event) { refreshHomeRoster(); },
+  'load-ecosystem-devices': function(event) { loadEcosystemDevices(); },
+  'switch-playlist-tab-browse': function(event) { switchPlaylistTab('browse'); },
+  'switch-playlist-tab-smart': function(event) { switchPlaylistTab('smart'); },
+  'switch-playlist-tab-backup': function(event) { switchPlaylistTab('backup'); },
+  'qh-close-episodes': function(event) { qhCloseEpisodes(); },
+  'switch-settings-tab-this-value': function(event) { switchSettingsTab(this.value); },
+  'switch-settings-tab-overview': function(event) { switchSettingsTab('overview'); },
+  'switch-settings-tab-general': function(event) { switchSettingsTab('general'); },
+  'switch-settings-tab-library': function(event) { switchSettingsTab('library'); },
+  'switch-settings-tab-streaming': function(event) { switchSettingsTab('streaming'); },
+  'switch-settings-tab-devices': function(event) { switchSettingsTab('devices'); },
+  'switch-settings-tab-integrations': function(event) { switchSettingsTab('integrations'); },
+  'switch-settings-tab-maintenance': function(event) { switchSettingsTab('maintenance'); },
+  'switch-settings-tab-advanced': function(event) { switchSettingsTab('advanced'); },
+  'set-language-this-value': function(event) { setLanguage(this.value); },
+  'save-setting-cover-art-enabled-this-value-true': function(event) { saveSetting('cover_art_enabled', this.value === 'true'); },
+  'save-setting-sidebar-collapsed-this-value-true': function(event) { saveSetting('sidebar_collapsed', this.value === 'true'); },
+  'if-event-key-enter-event-prevent-default-qh-load-playlist-picker': function(event) { if(event.key==='Enter'){event.preventDefault();qhLoadPlaylistPicker()}; },
+  'qh-reset-picker': function(event) { qhResetPicker(); },
+  'save-setting-stream-profile-this-value': function(event) { saveSetting('stream_profile', this.value); },
+  'save-setting-format-policy-this-value': function(event) { saveSetting('format_policy', this.value); },
+  'save-setting-max-remote-bitrate-parse-int-this-value-10': function(event) { saveSetting('max_remote_bitrate', parseInt(this.value, 10)); },
+  'qh-request-setting-change-scrobble-enabled-this-value-true': function(event) { qhRequestSettingChange('scrobble_enabled', this.value === 'true'); },
+  'check-update-status-this-value': function(event) { checkUpdateStatus(this.value); },
+  'check-for-updates': function(event) { checkForUpdates(); },
+  'qh-request-setting-change-auto-backup-enabled-this-value-true': function(event) { qhRequestSettingChange('auto_backup_enabled', this.value === 'true'); },
+  'save-setting-backup-max-keep-this-value-na-n-number-this-value': function(event) { saveSetting('backup_max_keep', this.value === '' ? NaN : Number(this.value)); },
+  'save-setting-resource-profile-this-value': function(event) { saveSetting('resource_profile', this.value); },
+  'save-setting-job-max-concurrent-this-value-na-n-number-this-value': function(event) { saveSetting('job_max_concurrent', this.value === '' ? NaN : Number(this.value)); },
+  'qh-request-setting-change-remote-sync-this-value-true': function(event) { qhRequestSettingChange('remote_sync', this.value === 'true'); },
+  'qh-request-setting-change-dev-mode-this-value-true': function(event) { qhRequestSettingChange('dev_mode', this.value === 'true'); },
+  'save-setting-sync-name-this-value-trim': function(event) { saveSetting('sync_name', this.value.trim()); },
+  'save-setting-reconnect-delay-max-this-value-na-n-number-this-value': function(event) { saveSetting('reconnect_delay_max', this.value === '' ? NaN : Number(this.value)); },
+  'show-create-chain': function(event) { showCreateChain(); },
+  'hide-create-chain': function(event) { hideCreateChain(); },
+  'close-chain-detail': function(event) { closeChainDetail(); },
+  'set-chain-volume-this-value': function(event) { setChainVolume(this.value); },
+  'qh-chain-track-selected-text-content': function(event) { $('#qh-chain-track-selected').textContent='—'; },
+  'qh-toggle-player-false': function(event) { qhTogglePlayer(false); },
+  'qh-toggle-player-true': function(event) { qhTogglePlayer(true); },
+  'close-modal': function(event) { closeModal(); },
+  'event-stop-propagation': function(event) { event.stopPropagation(); },
+  'close-auth-modal': function(event) { closeAuthModal(); },
+  'switch-auth-tab-login': function(event) { switchAuthTab('login'); },
+  'switch-auth-tab-register': function(event) { switchAuthTab('register'); },
+  'close-track-detail-modal': function(event) { closeTrackDetailModal(); },
+});
+const qhStaticBound=new WeakMap();
+function qhBindStaticActions(){
+  for(const eventName of ['click','change','input','keydown']){
+    for(const node of document.querySelectorAll('[data-qh-'+eventName+']')){
+      const bound=qhStaticBound.get(node)||new Set();if(bound.has(eventName))continue;
+      const key=node.getAttribute('data-qh-'+eventName);
+      if(!Object.hasOwn(QH_STATIC_ACTIONS,key))continue;
+      node.addEventListener(eventName,QH_STATIC_ACTIONS[key]);bound.add(eventName);qhStaticBound.set(node,bound);
+    }
+  }
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',qhBindStaticActions,{once:true});else qhBindStaticActions();

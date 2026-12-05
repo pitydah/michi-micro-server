@@ -6,7 +6,7 @@
     {
       "id": "auth.login",
       "surface": "modal.auth",
-      "element": "button[onclick='submitAuth()']",
+      "element": "button[data-qh-click='submit-auth']",
       "frontend_handler": "submitAuth",
       "authority": "server",
       "endpoint": {
@@ -20,7 +20,7 @@
     {
       "id": "auth.register",
       "surface": "modal.auth",
-      "element": "button[onclick='submitAuth()']",
+      "element": "button[data-qh-click='submit-auth']",
       "frontend_handler": "submitAuth",
       "authority": "server",
       "endpoint": {
@@ -34,7 +34,7 @@
     {
       "id": "auth.logout",
       "surface": "modal.auth",
-      "element": "button[onclick='handleLogout()']",
+      "element": "button[data-qh-click='handle-logout']",
       "frontend_handler": "handleLogout",
       "authority": "server",
       "endpoint": {
@@ -48,7 +48,7 @@
     {
       "id": "navigation.section",
       "surface": "sidebar",
-      "element": "button[onclick*='showSection']",
+      "element": "button[data-qh-click^='show-section-']",
       "frontend_handler": "showSection",
       "authority": "local",
       "effect": "Active view switches in DOM, nav button highlights, corresponding data loads",
@@ -58,7 +58,7 @@
     {
       "id": "navigation.toggle",
       "surface": "topbar",
-      "element": "button[onclick*='toggleNavigation']",
+      "element": "button[data-qh-click^='toggle-navigation']",
       "frontend_handler": "toggleNavigation",
       "authority": "local",
       "effect": "Sidebar drawer opens or closes with aria-expanded updated",
@@ -68,7 +68,7 @@
     {
       "id": "navigation.theme",
       "surface": "topbar",
-      "element": "button[onclick='toggleTheme()']",
+      "element": "button[data-qh-click='toggle-theme']",
       "frontend_handler": "toggleTheme",
       "authority": "local",
       "effect": "Document element data-theme toggles between light and dark, persisted to localStorage",
@@ -78,7 +78,7 @@
     {
       "id": "library.scan",
       "surface": "topbar",
-      "element": "button[onclick='handleScan()']",
+      "element": "button[data-qh-click='handle-scan']",
       "frontend_handler": "handleScan",
       "authority": "server",
       "endpoint": {
@@ -106,8 +106,8 @@
     {
       "id": "library.play",
       "surface": "library",
-      "element": "button[onclick*='playTrack']",
-      "frontend_handler": "playTrack",
+      "element": "button[data-qh-track-action='play']",
+      "frontend_handler": "qhPlayTrack",
       "authority": "active_target",
       "effect": "Plays track on currently selected output authority (Browser or Server)",
       "test": "WEBUI-ACT-PB-001",
@@ -117,8 +117,8 @@
     {
       "id": "library.add_to_queue",
       "surface": "library",
-      "element": "button[onclick*='addToQueue']",
-      "frontend_handler": "addToQueue",
+      "element": "button[data-qh-track-action='queue']",
+      "frontend_handler": "qhAddToQueue",
       "authority": "active_target",
       "effect": "Appends track to the active playback authority queue without mutating other authorities",
       "test": "WEBUI-ACT-PB-002",
@@ -128,8 +128,8 @@
     {
       "id": "library.star",
       "surface": "library",
-      "element": "button[onclick*='toggleStar']",
-      "frontend_handler": "toggleStar",
+      "element": "button[data-qh-track-action='favorite']",
+      "frontend_handler": "qhToggleStar",
       "authority": "server",
       "endpoint": {
         "method": "POST",
@@ -142,7 +142,7 @@
     {
       "id": "library.rate",
       "surface": "modal.track_detail",
-      "element": "button[onclick*='rateTrack']",
+      "element": "button.star-btn",
       "frontend_handler": "rateTrack",
       "authority": "server",
       "endpoint": {
@@ -156,7 +156,7 @@
     {
       "id": "playback.play_pause",
       "surface": "player",
-      "element": "button[onclick='playPause()']",
+      "element": "button[data-qh-click='play-pause']",
       "frontend_handler": "playPause",
       "authority": "active_target",
       "effect": "Toggles play/pause on currently active output authority",
@@ -167,7 +167,7 @@
     {
       "id": "playback.shuffle",
       "surface": "player",
-      "element": "button[onclick='toggleShuffle()']",
+      "element": "button[data-qh-click='toggle-shuffle']",
       "frontend_handler": "toggleShuffle",
       "authority": "active_target",
       "effect": "Toggles shuffle mode on active authority; reorders remaining playback items",
@@ -178,7 +178,7 @@
     {
       "id": "playback.repeat",
       "surface": "player",
-      "element": "button[onclick='toggleRepeat()']",
+      "element": "button[data-qh-click='toggle-repeat']",
       "frontend_handler": "toggleRepeat",
       "authority": "active_target",
       "effect": "Cycles repeat mode off->all->one->off on active authority and updates ended behavior",
@@ -189,7 +189,7 @@
     {
       "id": "playback.jump_queue",
       "surface": "queue_drawer",
-      "element": "button[onclick*='jumpToQueueItem']",
+      "element": "button.qh-queue-jump",
       "frontend_handler": "jumpToQueueItem",
       "authority": "active_target",
       "effect": "Jumps active playback to selected queue index on current authority",
@@ -200,7 +200,7 @@
     {
       "id": "playback.output_target",
       "surface": "player",
-      "element": "button[onclick='toggleOutputTarget()']",
+      "element": "button[data-qh-click='toggle-output-target']",
       "frontend_handler": "toggleOutputTarget",
       "authority": "local",
       "effect": "Opens output routing modal or switches routing target",
@@ -210,7 +210,7 @@
     {
       "id": "playback.handoff",
       "surface": "modal.handoff",
-      "element": "button[onclick='transferHandoff()']",
+      "element": "button[data-qh-click='transfer-handoff']",
       "frontend_handler": "transferHandoff",
       "authority": "shared",
       "endpoint": {
@@ -224,7 +224,7 @@
     {
       "id": "playlists.create",
       "surface": "playlists",
-      "element": "button[onclick*='createPlaylist']",
+      "element": "button[data-qh-action='playlists.create']",
       "frontend_handler": "createPlaylist",
       "authority": "server",
       "endpoint": {
@@ -238,7 +238,7 @@
     {
       "id": "playlists.update",
       "surface": "playlists",
-      "element": "button[onclick*='updatePlaylist']",
+      "element": "button[data-qh-action='playlists.update']",
       "frontend_handler": "updatePlaylist",
       "authority": "server",
       "endpoint": {
@@ -252,7 +252,7 @@
     {
       "id": "playlists.delete",
       "surface": "playlists",
-      "element": "button[onclick*='confirmDeletePlaylist']",
+      "element": "button[data-qh-action='playlists.delete']",
       "frontend_handler": "confirmDeletePlaylist",
       "authority": "server",
       "endpoint": {
@@ -266,7 +266,7 @@
     {
       "id": "playlists.smart_create",
       "surface": "playlists.smart",
-      "element": "button[onclick='createSmartPlaylist()']",
+      "element": "button[data-qh-click='create-smart-playlist']",
       "frontend_handler": "createSmartPlaylist",
       "authority": "server",
       "endpoint": {
@@ -280,7 +280,7 @@
     {
       "id": "playlists.export",
       "surface": "playlists",
-      "element": "button[onclick*='exportPlaylistM3U']",
+      "element": "button[data-qh-action='playlists.export']",
       "frontend_handler": "exportPlaylistM3U",
       "authority": "server",
       "endpoint": {
@@ -294,7 +294,7 @@
     {
       "id": "broadcast.source_add",
       "surface": "broadcast",
-      "element": "button[onclick='addSource()']",
+      "element": "button[data-qh-click='add-source']",
       "frontend_handler": "addSource",
       "authority": "server",
       "endpoint": {
@@ -308,7 +308,7 @@
     {
       "id": "broadcast.source_delete",
       "surface": "broadcast",
-      "element": "button[onclick*='deleteSource']",
+      "element": "button[data-qh-action='broadcast.source_delete']",
       "frontend_handler": "deleteSource",
       "authority": "server",
       "endpoint": {
@@ -322,7 +322,7 @@
     {
       "id": "broadcast.play_source",
       "surface": "broadcast",
-      "element": "button[onclick*='playSource']",
+      "element": "button[data-qh-action='broadcast.play_source']",
       "frontend_handler": "playSource",
       "authority": "browser",
       "effect": "Streams broadcast source directly in local browser audio player",
@@ -332,7 +332,7 @@
     {
       "id": "broadcast.play_episode",
       "surface": "broadcast",
-      "element": "button[onclick*='playEpisode']",
+      "element": "button[data-qh-action='broadcast.play_episode']",
       "frontend_handler": "playEpisode",
       "authority": "browser",
       "effect": "Loads podcast episode, restores saved position_ms and begins streaming",
@@ -342,7 +342,7 @@
     {
       "id": "broadcast.episode_progress",
       "surface": "broadcast",
-      "element": "audio.timeupdate",
+      "element": "audio#audio-player",
       "frontend_handler": "updateEpisode",
       "authority": "server",
       "endpoint": {
@@ -356,7 +356,7 @@
     {
       "id": "michilink.qr_generate",
       "surface": "michilink",
-      "element": "button[onclick='generateQR()']",
+      "element": "button[data-qh-click='generate-qr']",
       "frontend_handler": "generateQR",
       "authority": "server",
       "endpoint": {
@@ -370,7 +370,7 @@
     {
       "id": "michilink.self_test",
       "surface": "michilink",
-      "element": "button[onclick='testMichiLink()']",
+      "element": "button[data-qh-click='test-michi-link']",
       "frontend_handler": "testMichiLink",
       "authority": "server",
       "endpoint": {
@@ -384,7 +384,7 @@
     {
       "id": "michilink.device_revoke",
       "surface": "michilink",
-      "element": "button[onclick*='revokeDevice']",
+      "element": "button[data-qh-action='michilink.device_revoke']",
       "frontend_handler": "revokeDevice",
       "authority": "server",
       "endpoint": {
@@ -398,7 +398,7 @@
     {
       "id": "michilink.aircat_status",
       "surface": "michilink",
-      "element": "button[onclick='loadAirCatStatus()']",
+      "element": "button[data-qh-click='load-air-cat-status']",
       "frontend_handler": "loadAirCatStatus",
       "authority": "server",
       "endpoint": {
@@ -412,7 +412,7 @@
     {
       "id": "michilink.home_qr_generate",
       "surface": "michilink",
-      "element": "button[onclick='generateHomeEnrollmentQr()']",
+      "element": "button[data-qh-click='generate-home-enrollment-qr']",
       "frontend_handler": "generateHomeEnrollmentQr",
       "authority": "server",
       "endpoint": {
@@ -426,7 +426,7 @@
     {
       "id": "michilink.home_pending_refresh",
       "surface": "michilink",
-      "element": "button[onclick='refreshHomeEnrollmentRequests()']",
+      "element": "button[data-qh-click='refresh-home-enrollment-requests']",
       "frontend_handler": "refreshHomeEnrollmentRequests",
       "authority": "server",
       "endpoint": {
@@ -440,7 +440,7 @@
     {
       "id": "michilink.pin_sessions_refresh",
       "surface": "michilink",
-      "element": "button[onclick='loadPairingSessions()']",
+      "element": "button[data-qh-click='load-pairing-sessions']",
       "frontend_handler": "loadPairingSessions",
       "authority": "server",
       "endpoint": {
@@ -454,7 +454,7 @@
     {
       "id": "receivers.discover",
       "surface": "settings.receivers",
-      "element": "button[onclick='discoverDevices()']",
+      "element": "button[data-qh-action='receivers.discover']",
       "frontend_handler": "discoverDevices",
       "authority": "server",
       "endpoint": {
@@ -496,7 +496,7 @@
     {
       "id": "rooms.create",
       "surface": "settings.rooms",
-      "element": "button[onclick='createRoomGroup()']",
+      "element": "button[data-qh-click='create-room-group']",
       "frontend_handler": "createRoomGroup",
       "authority": "server",
       "endpoint": {
@@ -510,7 +510,7 @@
     {
       "id": "rooms.activate",
       "surface": "settings.rooms",
-      "element": "button[onclick*='activateRoomGroup']",
+      "element": "button[data-qh-action='rooms.activate']",
       "frontend_handler": "activateRoomGroup",
       "authority": "server",
       "endpoint": {
@@ -524,7 +524,7 @@
     {
       "id": "rooms.deactivate",
       "surface": "settings.rooms",
-      "element": "button[onclick*='deactivateRoomGroup']",
+      "element": "button[data-qh-action='rooms.deactivate']",
       "frontend_handler": "deactivateRoomGroup",
       "authority": "server",
       "endpoint": {
@@ -538,7 +538,7 @@
     {
       "id": "rooms.delete",
       "surface": "settings.rooms",
-      "element": "button[onclick*='deleteRoomGroup']",
+      "element": "button[data-qh-action='rooms.delete']",
       "frontend_handler": "deleteRoomGroup",
       "authority": "server",
       "endpoint": {
@@ -552,7 +552,7 @@
     {
       "id": "chains.create",
       "surface": "chains",
-      "element": "button[onclick='createChain()']",
+      "element": "button[data-qh-click='create-chain']",
       "frontend_handler": "createChain",
       "authority": "server",
       "endpoint": {
@@ -566,7 +566,7 @@
     {
       "id": "chains.set_track",
       "surface": "chains",
-      "element": "button[onclick='setChainTrack()']",
+      "element": "button[data-qh-click='set-chain-track']",
       "frontend_handler": "setChainTrack",
       "authority": "server",
       "endpoint": {
@@ -580,7 +580,7 @@
     {
       "id": "chains.add_link",
       "surface": "chains",
-      "element": "button[onclick='addLink()']",
+      "element": "button[data-qh-click='add-link']",
       "frontend_handler": "addLink",
       "authority": "server",
       "endpoint": {
@@ -594,7 +594,7 @@
     {
       "id": "chains.remove_link",
       "surface": "chains",
-      "element": "button[onclick*='removeLink']",
+      "element": "button[data-qh-action='chains.remove_link']",
       "frontend_handler": "removeLink",
       "authority": "server",
       "endpoint": {
@@ -608,7 +608,7 @@
     {
       "id": "chains.play",
       "surface": "chains",
-      "element": "button[onclick='playChain()']",
+      "element": "button[data-qh-click='play-chain']",
       "frontend_handler": "playChain",
       "authority": "server",
       "endpoint": {
@@ -622,7 +622,7 @@
     {
       "id": "chains.stop",
       "surface": "chains",
-      "element": "button[onclick='stopChain()']",
+      "element": "button[data-qh-click='stop-chain']",
       "frontend_handler": "stopChain",
       "authority": "server",
       "endpoint": {
@@ -636,7 +636,7 @@
     {
       "id": "chains.volume",
       "surface": "chains",
-      "element": "input#chain-volume",
+      "element": "input#chain-master-vol",
       "frontend_handler": "setChainVolume",
       "authority": "server",
       "endpoint": {
@@ -650,7 +650,7 @@
     {
       "id": "sync.file_upload",
       "surface": "sync",
-      "element": "button[onclick='uploadFile()']",
+      "element": "button[data-qh-click='upload-file']",
       "frontend_handler": "uploadFile",
       "authority": "server",
       "endpoint": {
@@ -664,7 +664,7 @@
     {
       "id": "sync.playlist_sync",
       "surface": "sync",
-      "element": "button[onclick='syncPlaylist()']",
+      "element": "button[data-qh-click='sync-playlist']",
       "frontend_handler": "syncPlaylist",
       "authority": "server",
       "endpoint": {
@@ -678,7 +678,7 @@
     {
       "id": "sync.peer_add",
       "surface": "sync",
-      "element": "button[onclick='addSyncPeer()']",
+      "element": "button[data-qh-click='add-sync-peer']",
       "frontend_handler": "addSyncPeer",
       "authority": "server",
       "endpoint": {
@@ -692,7 +692,7 @@
     {
       "id": "sync.peer_remove",
       "surface": "sync",
-      "element": "button[onclick*='removeSyncPeer']",
+      "element": "button[data-qh-action='sync.peer_remove']",
       "frontend_handler": "removeSyncPeer",
       "authority": "server",
       "endpoint": {
@@ -706,7 +706,7 @@
     {
       "id": "settings.resource_profile",
       "surface": "settings.general",
-      "element": "select#setting-resource_profile",
+      "element": "select#settings-resource-profile",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -721,7 +721,7 @@
     {
       "id": "settings.job_workers",
       "surface": "settings.general",
-      "element": "input#setting-job_max_concurrent",
+      "element": "input#settings-job-max-concurrent",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -736,7 +736,7 @@
     {
       "id": "settings.language",
       "surface": "settings.general",
-      "element": "select#setting-language",
+      "element": "select#lang-select",
       "frontend_handler": "setLanguage",
       "authority": "local",
       "apply_mode": "live",
@@ -747,7 +747,7 @@
     {
       "id": "settings.theme",
       "surface": "settings.general",
-      "element": "button[onclick*='setTheme']",
+      "element": "button[data-qh-click^='set-theme-']",
       "frontend_handler": "setTheme",
       "authority": "local",
       "apply_mode": "live",
@@ -758,7 +758,7 @@
     {
       "id": "settings.cover_art",
       "surface": "settings.general",
-      "element": "select#setting-cover_art_enabled",
+      "element": "select#settings-cover-art",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -773,7 +773,7 @@
     {
       "id": "settings.sidebar",
       "surface": "settings.general",
-      "element": "select#setting-sidebar_collapsed",
+      "element": "select#settings-sidebar-collapsed",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -788,7 +788,7 @@
     {
       "id": "settings.stream_profile",
       "surface": "settings.streaming",
-      "element": "select#setting-stream_profile",
+      "element": "select#settings-stream-profile",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -803,7 +803,7 @@
     {
       "id": "settings.format_policy",
       "surface": "settings.streaming",
-      "element": "select#setting-format_policy",
+      "element": "select#settings-format-policy",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -818,7 +818,7 @@
     {
       "id": "settings.remote_bitrate",
       "surface": "settings.streaming",
-      "element": "select#setting-max_remote_bitrate",
+      "element": "select#settings-max-remote-bitrate",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -833,7 +833,7 @@
     {
       "id": "settings.scrobbling",
       "surface": "settings.audio",
-      "element": "select#setting-scrobble_enabled",
+      "element": "select#settings-scrobble-toggle",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -848,7 +848,7 @@
     {
       "id": "settings.sync_name",
       "surface": "settings.sync",
-      "element": "input#setting-sync_name",
+      "element": "input#settings-sync-name-input",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -863,7 +863,7 @@
     {
       "id": "settings.remote_sync",
       "surface": "settings.sync",
-      "element": "select#setting-remote_sync",
+      "element": "select#settings-remote-sync",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -878,7 +878,7 @@
     {
       "id": "settings.dev_cors",
       "surface": "settings.network",
-      "element": "select#setting-dev_mode",
+      "element": "select#settings-dev-mode-select",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -893,7 +893,7 @@
     {
       "id": "settings.auto_backup",
       "surface": "settings.backup",
-      "element": "select#setting-auto_backup_enabled",
+      "element": "select#settings-auto-backup",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -908,7 +908,7 @@
     {
       "id": "settings.backup_retention",
       "surface": "settings.backup",
-      "element": "input#setting-backup_max_keep",
+      "element": "input#settings-backup-max-keep",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -923,7 +923,7 @@
     {
       "id": "settings.reconnect_max",
       "surface": "settings.integrations",
-      "element": "input#setting-reconnect_delay_max",
+      "element": "input#settings-reconnect-delay-max",
       "frontend_handler": "saveSetting",
       "authority": "server",
       "endpoint": {
@@ -938,7 +938,7 @@
     {
       "id": "webhook.set",
       "surface": "settings.webhook",
-      "element": "button[onclick='setWebhook()']",
+      "element": "button[data-qh-click='set-webhook']",
       "frontend_handler": "setWebhook",
       "authority": "server",
       "endpoint": {
@@ -952,7 +952,7 @@
     {
       "id": "webhook.test",
       "surface": "settings.webhook",
-      "element": "button[onclick='testWebhook()']",
+      "element": "button[data-qh-click='test-webhook']",
       "frontend_handler": "testWebhook",
       "authority": "server",
       "endpoint": {
@@ -966,7 +966,7 @@
     {
       "id": "webhook.clear",
       "surface": "settings.webhook",
-      "element": "button[onclick='deleteWebhook()']",
+      "element": "button[data-qh-click='delete-webhook']",
       "frontend_handler": "deleteWebhook",
       "authority": "server",
       "endpoint": {
@@ -980,7 +980,7 @@
     {
       "id": "backup.snapshot",
       "surface": "settings.backup",
-      "element": "button[onclick='createSnapshot()']",
+      "element": "button[data-qh-click='create-snapshot']",
       "frontend_handler": "createSnapshot",
       "authority": "server",
       "endpoint": {
@@ -994,7 +994,7 @@
     {
       "id": "backup.download",
       "surface": "playlists.backup",
-      "element": "button[onclick='downloadBackup()']",
+      "element": "button[data-qh-click='download-backup']",
       "frontend_handler": "downloadBackup",
       "authority": "server",
       "endpoint": {
@@ -1008,7 +1008,7 @@
     {
       "id": "backup.restore",
       "surface": "playlists.backup",
-      "element": "button[onclick='restoreBackup()']",
+      "element": "button[data-qh-click='restore-backup']",
       "frontend_handler": "restoreBackup",
       "authority": "server",
       "endpoint": {
@@ -1022,7 +1022,7 @@
     {
       "id": "backup.verify",
       "surface": "settings.backup",
-      "element": "button[onclick='verifyIntegrity()']",
+      "element": "button[data-qh-click='verify-integrity']",
       "frontend_handler": "verifyIntegrity",
       "authority": "server",
       "endpoint": {
@@ -1036,7 +1036,7 @@
     {
       "id": "diagnostics.refresh",
       "surface": "settings.diagnostics",
-      "element": "button[onclick='loadDiagnostics()']",
+      "element": "button[data-qh-click='load-diagnostics']",
       "frontend_handler": "loadDiagnostics",
       "authority": "server",
       "endpoint": {
@@ -1050,7 +1050,7 @@
     {
       "id": "diagnostics.discovery_refresh",
       "surface": "settings.diagnostics",
-      "element": "button[onclick='loadDiscoveryDiagnostics()']",
+      "element": "button[data-qh-click='load-discovery-diagnostics']",
       "frontend_handler": "loadDiscoveryDiagnostics",
       "authority": "server",
       "endpoint": {
@@ -1064,7 +1064,7 @@
     {
       "id": "jobs.refresh",
       "surface": "settings.jobs",
-      "element": "button[onclick='loadJobs()']",
+      "element": "button[data-qh-click='load-jobs']",
       "frontend_handler": "loadJobs",
       "authority": "server",
       "endpoint": {
@@ -1078,7 +1078,7 @@
     {
       "id": "jobs.cancel",
       "surface": "settings.jobs",
-      "element": "button[onclick*='cancelJobAction']",
+      "element": "button[data-qh-action='jobs.cancel']",
       "frontend_handler": "cancelJobAction",
       "authority": "server",
       "endpoint": {
@@ -1092,7 +1092,7 @@
     {
       "id": "history.export",
       "surface": "history",
-      "element": "button[onclick='exportHistory()']",
+      "element": "button[data-qh-click='export-history']",
       "frontend_handler": "exportHistory",
       "authority": "server",
       "endpoint": {
@@ -1106,7 +1106,7 @@
     {
       "id": "history.clear",
       "surface": "history",
-      "element": "button[onclick='clearHistory()']",
+      "element": "button[data-qh-click='clear-history']",
       "frontend_handler": "clearHistory",
       "authority": "server",
       "endpoint": {
@@ -1120,7 +1120,7 @@
     {
       "id": "integrations.listenbrainz.connect",
       "surface": "settings.integrations",
-      "element": "button[onclick='saveListenBrainzToken()']",
+      "element": "button[data-qh-click='save-listen-brainz-token']",
       "frontend_handler": "saveListenBrainzToken",
       "authority": "server",
       "endpoint": {
@@ -1134,7 +1134,7 @@
     {
       "id": "integrations.listenbrainz.test",
       "surface": "settings.integrations",
-      "element": "button[onclick='testListenBrainz()']",
+      "element": "button[data-qh-click='test-listen-brainz']",
       "frontend_handler": "testListenBrainz",
       "authority": "server",
       "endpoint": {
@@ -1148,7 +1148,7 @@
     {
       "id": "integrations.listenbrainz.disconnect",
       "surface": "settings.integrations",
-      "element": "button[onclick='disconnectListenBrainz()']",
+      "element": "button[data-qh-click='disconnect-listen-brainz']",
       "frontend_handler": "disconnectListenBrainz",
       "authority": "server",
       "endpoint": {
@@ -1162,7 +1162,7 @@
     {
       "id": "integrations.lastfm.connect",
       "surface": "settings.integrations",
-      "element": "button[onclick='saveLastFmToken()']",
+      "element": "button[data-qh-click='save-last-fm-token']",
       "frontend_handler": "saveLastFmToken",
       "authority": "server",
       "endpoint": {
@@ -1176,7 +1176,7 @@
     {
       "id": "integrations.lastfm.test",
       "surface": "settings.integrations",
-      "element": "button[onclick='testLastFm()']",
+      "element": "button[data-qh-click='test-last-fm']",
       "frontend_handler": "testLastFm",
       "authority": "server",
       "endpoint": {
@@ -1190,7 +1190,7 @@
     {
       "id": "integrations.lastfm.disconnect",
       "surface": "settings.integrations",
-      "element": "button[onclick='disconnectLastFm()']",
+      "element": "button[data-qh-click='disconnect-last-fm']",
       "frontend_handler": "disconnectLastFm",
       "authority": "server",
       "endpoint": {
@@ -1199,6 +1199,66 @@
       },
       "effect": "Removes Last.fm session key from config and disables Last.fm scrobbling",
       "test": "WEBUI-ACT-INT-006",
+      "auth": "protected"
+    },
+    {
+      "id": "playback.previous",
+      "surface": "player",
+      "element": "button[data-qh-step=\"-1\"]",
+      "frontend_handler": "qhTransportStep",
+      "authority": "active_target",
+      "effect": "Select preceding item only from confirmed active queue",
+      "test": "K18-FF-TRANSPORT-001",
+      "auth": "protected"
+    },
+    {
+      "id": "playback.next",
+      "surface": "player",
+      "element": "button[data-qh-step=\"1\"]",
+      "frontend_handler": "qhTransportStep",
+      "authority": "active_target",
+      "effect": "Select next item only from confirmed active queue",
+      "test": "K18-FF-TRANSPORT-002",
+      "auth": "protected"
+    },
+    {
+      "id": "playback.browser_seek",
+      "surface": "player",
+      "element": "input#qh-player-seek",
+      "frontend_handler": "qhCommitTransportValue",
+      "authority": "browser",
+      "effect": "Commit seek only on current seekable browser media; no remote write",
+      "test": "K18-FF-TRANSPORT-003",
+      "auth": "protected"
+    },
+    {
+      "id": "playback.browser_volume",
+      "surface": "player",
+      "element": "input#qh-player-volume",
+      "frontend_handler": "qhCommitTransportValue",
+      "authority": "browser",
+      "effect": "Commit volume only on current browser media; no remote write",
+      "test": "K18-FF-TRANSPORT-004",
+      "auth": "protected"
+    },
+    {
+      "id": "library.page_previous",
+      "surface": "library",
+      "element": "button[id^=\"qh-library-prev\"]",
+      "frontend_handler": "qhPageLibrary",
+      "authority": "shared",
+      "effect": "Previous catalog page or local search/playlist page; preserve confirmed page on failure",
+      "test": "K18-FF-PAGE-001",
+      "auth": "protected"
+    },
+    {
+      "id": "library.page_next",
+      "surface": "library",
+      "element": "button[id^=\"qh-library-next\"]",
+      "frontend_handler": "qhPageLibrary",
+      "authority": "shared",
+      "effect": "Next catalog page or local search/playlist page; preserve confirmed page on failure",
+      "test": "K18-FF-PAGE-002",
       "auth": "protected"
     }
   ]

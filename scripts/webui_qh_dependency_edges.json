@@ -1,0 +1,460 @@
+{
+  "baseline": "DEV10 v0.33.9 authenticated sources",
+  "edges": [
+    "01-api.js -> 02-session-locale.js",
+    "01-api.js -> 04-shell-lifecycle.js",
+    "02-session-locale.js -> 01-api.js",
+    "02-session-locale.js -> 03-state-ui.js",
+    "02-session-locale.js -> 04-shell-lifecycle.js",
+    "02-session-locale.js -> 05-live-status.js",
+    "02-session-locale.js -> 06-library.js",
+    "02-session-locale.js -> 07-playback.js",
+    "02-session-locale.js -> 08-link.js",
+    "02-session-locale.js -> 09-playlists-history.js",
+    "02-session-locale.js -> 11-sync-handoff.js",
+    "02-session-locale.js -> 12-settings.js",
+    "02-session-locale.js -> 13-services.js",
+    "03-state-ui.js -> 01-api.js",
+    "03-state-ui.js -> 02-session-locale.js",
+    "03-state-ui.js -> 04-shell-lifecycle.js",
+    "03-state-ui.js -> 06-library.js",
+    "03-state-ui.js -> 07-playback.js",
+    "03-state-ui.js -> 11-sync-handoff.js",
+    "04-shell-lifecycle.js -> 02-session-locale.js",
+    "04-shell-lifecycle.js -> 03-state-ui.js",
+    "04-shell-lifecycle.js -> 05-live-status.js",
+    "04-shell-lifecycle.js -> 06-library.js",
+    "04-shell-lifecycle.js -> 07-playback.js",
+    "04-shell-lifecycle.js -> 08-link.js",
+    "04-shell-lifecycle.js -> 09-playlists-history.js",
+    "04-shell-lifecycle.js -> 10-rooms-sources.js",
+    "04-shell-lifecycle.js -> 11-sync-handoff.js",
+    "04-shell-lifecycle.js -> 12-settings.js",
+    "04-shell-lifecycle.js -> 13-services.js",
+    "04-shell-lifecycle.js -> 14-chains.js",
+    "04-shell-lifecycle.js -> 15-startup-actions.js",
+    "05-live-status.js -> 01-api.js",
+    "05-live-status.js -> 02-session-locale.js",
+    "05-live-status.js -> 03-state-ui.js",
+    "05-live-status.js -> 06-library.js",
+    "05-live-status.js -> 07-playback.js",
+    "05-live-status.js -> 08-link.js",
+    "05-live-status.js -> 09-playlists-history.js",
+    "05-live-status.js -> 11-sync-handoff.js",
+    "06-library.js -> 01-api.js",
+    "06-library.js -> 02-session-locale.js",
+    "06-library.js -> 03-state-ui.js",
+    "06-library.js -> 04-shell-lifecycle.js",
+    "06-library.js -> 07-playback.js",
+    "06-library.js -> 09-playlists-history.js",
+    "06-library.js -> 12-settings.js",
+    "07-playback.js -> 01-api.js",
+    "07-playback.js -> 02-session-locale.js",
+    "07-playback.js -> 03-state-ui.js",
+    "07-playback.js -> 04-shell-lifecycle.js",
+    "07-playback.js -> 06-library.js",
+    "07-playback.js -> 08-link.js",
+    "07-playback.js -> 10-rooms-sources.js",
+    "07-playback.js -> 11-sync-handoff.js",
+    "08-link.js -> 01-api.js",
+    "08-link.js -> 02-session-locale.js",
+    "08-link.js -> 03-state-ui.js",
+    "08-link.js -> 05-live-status.js",
+    "08-link.js -> 06-library.js",
+    "08-link.js -> 11-sync-handoff.js",
+    "09-playlists-history.js -> 01-api.js",
+    "09-playlists-history.js -> 02-session-locale.js",
+    "09-playlists-history.js -> 03-state-ui.js",
+    "09-playlists-history.js -> 06-library.js",
+    "09-playlists-history.js -> 08-link.js",
+    "10-rooms-sources.js -> 01-api.js",
+    "10-rooms-sources.js -> 02-session-locale.js",
+    "10-rooms-sources.js -> 03-state-ui.js",
+    "10-rooms-sources.js -> 06-library.js",
+    "10-rooms-sources.js -> 07-playback.js",
+    "10-rooms-sources.js -> 08-link.js",
+    "10-rooms-sources.js -> 09-playlists-history.js",
+    "11-sync-handoff.js -> 01-api.js",
+    "11-sync-handoff.js -> 02-session-locale.js",
+    "11-sync-handoff.js -> 03-state-ui.js",
+    "11-sync-handoff.js -> 04-shell-lifecycle.js",
+    "11-sync-handoff.js -> 06-library.js",
+    "11-sync-handoff.js -> 07-playback.js",
+    "11-sync-handoff.js -> 08-link.js",
+    "11-sync-handoff.js -> 09-playlists-history.js",
+    "11-sync-handoff.js -> 10-rooms-sources.js",
+    "12-settings.js -> 01-api.js",
+    "12-settings.js -> 02-session-locale.js",
+    "12-settings.js -> 03-state-ui.js",
+    "12-settings.js -> 04-shell-lifecycle.js",
+    "12-settings.js -> 05-live-status.js",
+    "12-settings.js -> 06-library.js",
+    "12-settings.js -> 08-link.js",
+    "12-settings.js -> 10-rooms-sources.js",
+    "12-settings.js -> 11-sync-handoff.js",
+    "12-settings.js -> 13-services.js",
+    "12-settings.js -> 15-startup-actions.js",
+    "13-services.js -> 01-api.js",
+    "13-services.js -> 02-session-locale.js",
+    "13-services.js -> 03-state-ui.js",
+    "13-services.js -> 04-shell-lifecycle.js",
+    "13-services.js -> 06-library.js",
+    "13-services.js -> 08-link.js",
+    "13-services.js -> 12-settings.js",
+    "14-chains.js -> 01-api.js",
+    "14-chains.js -> 02-session-locale.js",
+    "14-chains.js -> 03-state-ui.js",
+    "14-chains.js -> 04-shell-lifecycle.js",
+    "14-chains.js -> 05-live-status.js",
+    "14-chains.js -> 06-library.js",
+    "14-chains.js -> 07-playback.js",
+    "14-chains.js -> 08-link.js",
+    "14-chains.js -> 09-playlists-history.js",
+    "14-chains.js -> 10-rooms-sources.js",
+    "15-startup-actions.js -> 01-api.js",
+    "15-startup-actions.js -> 02-session-locale.js",
+    "15-startup-actions.js -> 03-state-ui.js",
+    "15-startup-actions.js -> 04-shell-lifecycle.js",
+    "15-startup-actions.js -> 06-library.js",
+    "15-startup-actions.js -> 07-playback.js",
+    "15-startup-actions.js -> 08-link.js",
+    "15-startup-actions.js -> 09-playlists-history.js",
+    "15-startup-actions.js -> 10-rooms-sources.js",
+    "15-startup-actions.js -> 11-sync-handoff.js",
+    "15-startup-actions.js -> 12-settings.js",
+    "15-startup-actions.js -> 13-services.js",
+    "15-startup-actions.js -> 14-chains.js"
+  ],
+  "exports": [
+    {
+      "file": "03-state-ui.js",
+      "root": "State"
+    },
+    {
+      "file": "07-playback.js",
+      "root": "BrowserPlayback"
+    },
+    {
+      "file": "15-startup-actions.js",
+      "root": "AuthSession"
+    }
+  ],
+  "effects": {
+    "01-api.js new AbortController": 1,
+    "01-api.js fetch": 1,
+    "02-session-locale.js new AbortController": 1,
+    "02-session-locale.js setTimeout": 1,
+    "02-session-locale.js fetch": 1,
+    "03-state-ui.js setTimeout": 2,
+    "03-state-ui.js requestAnimationFrame": 1,
+    "03-state-ui.js document.addEventListener": 6,
+    "03-state-ui.js new MutationObserver": 1,
+    "04-shell-lifecycle.js document.addEventListener": 2,
+    "04-shell-lifecycle.js setTimeout": 1,
+    "05-live-status.js new WebSocket": 1,
+    "05-live-status.js setTimeout": 1,
+    "06-library.js document.addEventListener": 2,
+    "07-playback.js document.addEventListener": 1,
+    "07-playback.js setTimeout": 1,
+    "08-link.js requestAnimationFrame": 1,
+    "08-link.js setTimeout": 1,
+    "08-link.js setInterval": 2,
+    "09-playlists-history.js document.addEventListener": 3,
+    "11-sync-handoff.js setTimeout": 2,
+    "11-sync-handoff.js document.addEventListener": 1,
+    "14-chains.js setTimeout": 1,
+    "15-startup-actions.js document.addEventListener": 2
+  },
+  "windowWrites": [
+    {
+      "file": "01-api.js",
+      "name": "generateUUID",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "State",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "renderTruthfulBadge",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "renderTruthfulNumber",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "renderTruthfulText",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "setTruthfulBooleanSelect",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "setTruthfulSelect",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "setTruthfulNumberInput",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "setTruthfulTextInput",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "canPerformProtectedAction",
+      "operator": "="
+    },
+    {
+      "file": "03-state-ui.js",
+      "name": "withAuthenticatedAction",
+      "operator": "="
+    },
+    {
+      "file": "05-live-status.js",
+      "name": "__MichiCreateLiveRefreshCoordinator",
+      "operator": "="
+    },
+    {
+      "file": "05-live-status.js",
+      "name": "featureBadge",
+      "operator": "="
+    },
+    {
+      "file": "07-playback.js",
+      "name": "BrowserPlayback",
+      "operator": "="
+    },
+    {
+      "file": "08-link.js",
+      "name": "closeHomeEnrollmentQr",
+      "operator": "="
+    },
+    {
+      "file": "08-link.js",
+      "name": "generateHomeEnrollmentQr",
+      "operator": "="
+    },
+    {
+      "file": "08-link.js",
+      "name": "refreshHomeEnrollmentRequests",
+      "operator": "="
+    },
+    {
+      "file": "08-link.js",
+      "name": "loadPairingSessions",
+      "operator": "="
+    },
+    {
+      "file": "08-link.js",
+      "name": "cancelPairingSession",
+      "operator": "="
+    },
+    {
+      "file": "08-link.js",
+      "name": "loadAirCatStatus",
+      "operator": "="
+    },
+    {
+      "file": "09-playlists-history.js",
+      "name": "createPlaylist",
+      "operator": "="
+    },
+    {
+      "file": "09-playlists-history.js",
+      "name": "updatePlaylist",
+      "operator": "="
+    },
+    {
+      "file": "10-rooms-sources.js",
+      "name": "updateEpisode",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "startDevicePolling",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "stopDevicePolling",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "formatRelativeTime",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "discoverDevices",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "unpairReceiver",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "forgetReceiver",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "selectOutputTarget",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "authenticateReceiver",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "revokeDevicePrompt",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "openReceiverDiagnostics",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "closeReceiverDiagnosticsModal",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "loadHomeTrustInfo",
+      "operator": "="
+    },
+    {
+      "file": "11-sync-handoff.js",
+      "name": "refreshHomeRoster",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "getCanonicalServerVersion",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "applyCoverArtPreference",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "applySidebarPreference",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "updateScrobbleStatusUI",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "saveListenBrainzToken",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "disconnectListenBrainz",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "testListenBrainz",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "saveLastFmToken",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "disconnectLastFm",
+      "operator": "="
+    },
+    {
+      "file": "12-settings.js",
+      "name": "testLastFm",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "MichiAPI",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "AuthSession",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "ConnectionStatus",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "loadSettings",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "switchSettingsTab",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "checkUpdateStatus",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "checkForUpdates",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "renderUpdateStatus",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "showOutputSelectorModal",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "toggleOutputTarget",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "closeOutputSelectorModal",
+      "operator": "="
+    },
+    {
+      "file": "15-startup-actions.js",
+      "name": "rateTrack",
+      "operator": "="
+    }
+  ]
+}
