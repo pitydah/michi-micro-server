@@ -3144,13 +3144,31 @@ function updatePlayButtons() {
   const isPlaying = ServerPlayback.outputTarget === 'server'
     ? ServerPlayback.playing
     : State.audio?.paused===false;
+  const canToggle = (() => {
+    if (AuthSession.state !== 'authenticated') return false;
+    if (ServerPlayback.outputTarget === 'server') {
+      if (ServerPlayback.playing === null) return false;
+      if (ServerPlayback.playing) return true;
+      if (ServerPlayback.track_id || ServerPlayback.current_track) return true;
+      if (qhQueueSnapshot && Array.isArray(qhQueueSnapshot.items)) return qhQueueSnapshot.items.length > 0;
+      return true;
+    }
+    const a = State.audio;
+    if (a && a.paused === false) return true;
+    if (a && (a.getAttribute?.('src') || a.src)) return true;
+    if (State.currentTrack && qhValidTrackId(State.currentTrack.id)) return true;
+    return false;
+  })();
 
   const playBtns = $$('[data-play-icon]');
   playBtns.forEach(btn => {
     btn.innerHTML = isPlaying===null?fluentIcon('question'):isPlaying?fluentIcon('pause'):fluentIcon('play');
     const key=isPlaying===null?'qh.service.unknown':isPlaying?'qh.player.pause':'common.play';
     const label=t(key);btn.setAttribute('aria-label',label);btn.dataset.i18nLabel=key;btn.title=label;
-    btn.disabled=isPlaying===null||AuthSession.state!=='authenticated';
+    btn.disabled=!canToggle;
+  });
+  $$('#page-dashboard [data-qh-click="play-pause"]').forEach(btn => {
+    btn.disabled = !canToggle;
   });
 }
 

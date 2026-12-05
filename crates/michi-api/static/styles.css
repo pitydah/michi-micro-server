@@ -1148,7 +1148,7 @@ body.sidebar-collapsed {
   place-items: center; border-radius: var(--qh-radius-group, 14px);
   background: var(--qh-raised, var(--surface-2));
   border: 1px solid var(--qh-divider, var(--border));
-  box-shadow: none; color: var(--qh-muted, var(--text-3)); font-size: 32px;
+  box-shadow: none; color: var(--qh-muted, var(--text-3)); font-size: var(--qh-type-hero, 1.875rem);
 }
 .empty-state.mascot .icon:has(.ui-icon)::before,
 .empty-state.mascot .icon:has(.ui-icon)::after { content: none; }
@@ -1327,6 +1327,7 @@ body[data-qh-section="settings"] .section-page { max-width:1200px; }
 .panel-label { font-size:var(--qh-type-body,.9375rem); }
 .panel-input, .topbar-search, .settings-mobile-select { min-width:0; min-height:var(--qh-touch); border-color:var(--qh-control-border); }
 .btn, .icon-btn, .btn-circle { min-height:var(--qh-touch); }
+.btn:disabled, .icon-btn:disabled, .btn-circle:disabled { opacity:.48; cursor:not-allowed; }
 .icon-btn { min-width:var(--qh-touch); }
 .btn { white-space:normal; box-shadow:none; transition:background-color var(--qh-duration-fast) var(--qh-ease); }
 .btn:hover, .btn:active, .btn-circle:hover, .btn-circle:active { transform:none; }

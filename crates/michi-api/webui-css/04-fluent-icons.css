@@ -14,7 +14,7 @@
   place-items: center; border-radius: var(--qh-radius-group, 14px);
   background: var(--qh-raised, var(--surface-2));
   border: 1px solid var(--qh-divider, var(--border));
-  box-shadow: none; color: var(--qh-muted, var(--text-3)); font-size: 32px;
+  box-shadow: none; color: var(--qh-muted, var(--text-3)); font-size: var(--qh-type-hero, 1.875rem);
 }
 .empty-state.mascot .icon:has(.ui-icon)::before,
 .empty-state.mascot .icon:has(.ui-icon)::after { content: none; }
