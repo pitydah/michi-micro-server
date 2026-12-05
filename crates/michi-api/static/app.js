@@ -5593,7 +5593,9 @@ function qhFindNavigate(tab, selector) {
   // Focus a read-only row for disabled/locked controls, never activate an operation.
   const focus=target.matches('input,select,textarea,button')&&!target.disabled?target:target.closest('.panel-row')||target;
   if (!focus.matches('input,select,textarea,button,a[href]')) focus.tabIndex=-1;
-  focus.focus({preventScroll:true}); focus.scrollIntoView({block:'nearest'});
+  focus.focus({preventScroll:true});
+  const scrollTarget=target.closest('.panel-row')||focus;
+  scrollTarget.scrollIntoView?.({block:'center',inline:'nearest'});
 }
 function qhFindRender() {
   const input=$('#qh-settings-query'), results=$('#qh-settings-results'), count=$('#qh-settings-result-count'), index=$('#qh-settings-index');
@@ -5675,6 +5677,8 @@ function switchSettingsTab(tab) {
   if (pane) {
     pane.classList.remove('hidden');
     pane.setAttribute('aria-hidden', 'false');
+    const main = $('#main-content');
+    if (main && main.scrollTop > 0) main.scrollTop = 0;
   }
 
   // 4. Trigger target-specific loaders
@@ -5776,6 +5780,7 @@ async function qhApplySavedPreference(key,value,current) {
 function qhValueText(key, value, el) {
   if (!qhValidSetting(key,value)) return '—';
   if (key === 'sync_peers') return String(value.length);
+  if (key === 'theme') return value === 'dark' ? t('qh.ui.dark') : value === 'light' ? t('qh.ui.light') : t('qh.ui.system');
   if (el?.options) {
     const option = Array.from(el.options).find(o => o.value === String(value));
     if (option) return option.textContent;

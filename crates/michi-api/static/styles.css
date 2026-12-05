@@ -866,7 +866,8 @@ body.sidebar-collapsed {
   padding: 0.3rem 0.5rem;
   border-radius: 4px;
   margin-top: 0.25rem;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 /* ── R1.7.3 Michi Home & PIN Pairing Panels ── */
@@ -946,7 +947,8 @@ body.sidebar-collapsed {
   min-width: 0;
 }
 .home-qr-meta .panel-mono {
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
   font-size: var(--qh-type-xs,.75rem);
 }
 .pairing-subpanel {
@@ -1457,11 +1459,11 @@ body[data-qh-player="detail"] .np-cover { max-width:280px; align-self:center; }
 .qh-find-copy small { font-size:var(--qh-type-sm); color:var(--qh-muted); }
 #qh-settings-back { margin:0 0 12px; }
 .qh-settings-heading { font-size:var(--qh-type-section,1.375rem); font-weight:600; margin:0 0 16px; }
-#page-settings .qh-setting-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0, min(46%,240px)); grid-template-areas:"label control" "help control" "status status"; gap:4px 16px; padding:14px 0; align-items:start; }
-.qh-setting-row .panel-label { grid-area:label; min-width:0; max-width:none; width:auto; font-weight:600; }
-.qh-setting-help { grid-area:help; color:var(--qh-muted); font-size:var(--qh-type-sm); line-height:1.5; overflow-wrap:anywhere; }
+#page-settings .qh-setting-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0, min(46%,260px)); grid-template-areas:"label control" "help control" "status status"; gap:var(--qh-space-1,4px) var(--qh-space-4,16px); padding:var(--qh-space-3,12px) 0; align-items:start; }
+.qh-setting-row .panel-label, #page-settings .panel-label { grid-area:label; min-width:0; max-width:none; width:auto; font-weight:600; word-break:normal; overflow-wrap:break-word; }
+.qh-setting-help { grid-area:help; color:var(--qh-muted); font-size:var(--qh-type-sm); line-height:1.5; word-break:normal; overflow-wrap:break-word; }
 .qh-setting-row > :is(input,select,.theme-options,#settings-peers-list) { grid-area:control; width:100%!important; min-width:0; max-width:none!important; }
-.qh-setting-row > .qh-setting-state { grid-area:status; }
+.qh-setting-row > .qh-setting-state { grid-area:status; margin-top:2px; word-break:normal; overflow-wrap:break-word; }
 .qh-setting-row .theme-options { display:flex; flex-wrap:wrap; gap:var(--qh-space-1,4px); }
 .qh-setting-row .theme-options button { min-height:44px; flex:1 1 auto; }
 @container (max-width:703px) { #page-settings .qh-setting-row { grid-template-columns:minmax(0,1fr); grid-template-areas:"label" "help" "control" "status"; gap:var(--qh-space-2,8px); } }

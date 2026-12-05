@@ -423,7 +423,8 @@ body.sidebar-collapsed {
   padding: 0.3rem 0.5rem;
   border-radius: 4px;
   margin-top: 0.25rem;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 /* ── R1.7.3 Michi Home & PIN Pairing Panels ── */
@@ -503,7 +504,8 @@ body.sidebar-collapsed {
   min-width: 0;
 }
 .home-qr-meta .panel-mono {
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
   font-size: var(--qh-type-xs,.75rem);
 }
 .pairing-subpanel {
