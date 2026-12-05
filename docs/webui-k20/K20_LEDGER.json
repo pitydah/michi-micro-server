@@ -1,0 +1,212 @@
+{
+  "schema": "michi.webui.k20.ledger.v1",
+  "base_sha": "fc9a0ed2d029fc91b6df0b8b2d2855b37147b2bb",
+  "base_tree": "07ec6d4f37eddf7b6e3889ac23c4d7df4862c3c5",
+  "tickets": [
+    {
+      "id": "P01",
+      "unit": "K20.02",
+      "status": "PASS",
+      "commits": [
+        "378c989",
+        "73bf603"
+      ],
+      "gates": [
+        "G20-02",
+        "shell_accessibility"
+      ],
+      "before": "clientWidth=10px truncated:true on sidebar-server-id/uptime/db-status",
+      "after": "clientWidth=65/36/14px truncated:false + aria-expanded full UUID button"
+    },
+    {
+      "id": "P02",
+      "unit": "K20.05",
+      "status": "PASS",
+      "commits": [
+        "d0e4d38"
+      ],
+      "gates": [
+        "G20-06",
+        "node",
+        "shell"
+      ],
+      "before": "heroPlayDisabled:false, miniPlayDisabled:false on empty library",
+      "after": "heroPlayDisabled:true, miniPlayDisabled:true on empty library; enabled with track/authority"
+    },
+    {
+      "id": "P03",
+      "unit": "K20.04",
+      "status": "PASS",
+      "commits": [
+        "91c2bc9"
+      ],
+      "gates": [
+        "G20-05",
+        "music"
+      ],
+      "before": "duplicate scan CTA inside library-table & tracks-table empty states",
+      "after": "strictly 1 scan CTA in library, 0 duplicate scan buttons in empty states"
+    },
+    {
+      "id": "P04",
+      "unit": "K20.04",
+      "status": "PASS",
+      "commits": [
+        "91c2bc9",
+        "d0e4d38"
+      ],
+      "gates": [
+        "G20-04",
+        "icons_browser",
+        "static_actions"
+      ],
+      "before": "wrapFontSize=0px, iconW=0, iconH=0, color=rgba(0,0,0,0) due to frozen hero-cat.css",
+      "after": "wrapW=64, iconW=32, iconH=32 visible Fluent SVG mask in dark/light without touching hero-cat.css"
+    },
+    {
+      "id": "P05",
+      "unit": "K20.02",
+      "status": "PASS",
+      "commits": [
+        "378c989"
+      ],
+      "gates": [
+        "G20-02",
+        "shell",
+        "reflow"
+      ],
+      "before": "100px horizontal misalignment (276px vs 376px at 1440px)",
+      "after": "0px spread (276px across all 7 standard sections; settings rail 1200px preserved)"
+    },
+    {
+      "id": "P06",
+      "unit": "K20.04",
+      "status": "PASS",
+      "commits": [
+        "91c2bc9"
+      ],
+      "gates": [
+        "G20-05",
+        "shell"
+      ],
+      "before": "0/0 scan message lacked configured path context",
+      "after": "0/0 scan appends confirmed server music path (/music) without inventing host paths"
+    },
+    {
+      "id": "P07",
+      "unit": "K20.07",
+      "status": "PASS",
+      "commits": [
+        "378c989",
+        "d4b4336"
+      ],
+      "gates": [
+        "G20-10",
+        "link"
+      ],
+      "before": "Michi Link constrained to 920px",
+      "after": "1120px width + balanced 2-col desktop QR layout preserving quiet zone & payload"
+    },
+    {
+      "id": "P08",
+      "unit": "K20.07",
+      "status": "PASS",
+      "commits": [
+        "378c989",
+        "d4b4336"
+      ],
+      "gates": [
+        "G20-10",
+        "status_continuity"
+      ],
+      "before": "Status constrained to 920px with flat small value typography",
+      "after": "1120px grid, heading-scale tabular values & aligned toolbar"
+    },
+    {
+      "id": "P09",
+      "unit": "K20.06",
+      "status": "PASS",
+      "commits": [
+        "e1bf4b1"
+      ],
+      "gates": [
+        "G20-07",
+        "preferences_browser"
+      ],
+      "before": "switching settings tabs preserved stale scrollTop hiding heading",
+      "after": "explicit tab switch resets #main-content.scrollTop=0; finder centers row+label"
+    },
+    {
+      "id": "P10",
+      "unit": "K20.06",
+      "status": "PASS",
+      "commits": [
+        "e1bf4b1"
+      ],
+      "gates": [
+        "G20-08",
+        "locale_inventory",
+        "preferences"
+      ],
+      "before": "Spanish status leaked raw 'dark'/'light'",
+      "after": "localized 'Oscuro'/'Claro' across all 9 locales while keeping canonical payload"
+    },
+    {
+      "id": "P11",
+      "unit": "K20.06",
+      "status": "PASS",
+      "commits": [
+        "e1bf4b1"
+      ],
+      "gates": [
+        "G20-09",
+        "reflow"
+      ],
+      "before": "tight settings row spacing & 240px control column",
+      "after": "token-aligned spacing & 260px control column preserving 17 truthState controls"
+    },
+    {
+      "id": "P12",
+      "unit": "K20.06",
+      "status": "PASS",
+      "commits": [
+        "e1bf4b1"
+      ],
+      "gates": [
+        "G20-09",
+        "reflow"
+      ],
+      "before": "word-break:break-all split human words mid-syllable",
+      "after": "word-break:normal + overflow-wrap:break-word on labels, anywhere on technical values"
+    },
+    {
+      "id": "P13",
+      "unit": "K20.07",
+      "status": "PASS",
+      "commits": [
+        "d4b4336"
+      ],
+      "gates": [
+        "G20-10",
+        "chains_browser",
+        "locale_inventory"
+      ],
+      "before": "duplicate h2/h3 'Rutas de reproducci\u00f3n' in #page-chains",
+      "after": "h2='Rutas de reproducci\u00f3n', h3='Cadenas' (nav.chains, 9 locales)"
+    },
+    {
+      "id": "P14",
+      "unit": "K20.09",
+      "status": "PASS",
+      "commits": [
+        "73bf603"
+      ],
+      "gates": [
+        "G20-11",
+        "modal_browser"
+      ],
+      "before": "toast top=16px overlapped topbar (bottom=60px)",
+      "after": "toast top=72px safely below topbar and clear of mini-player/edges"
+    }
+  ]
+}
