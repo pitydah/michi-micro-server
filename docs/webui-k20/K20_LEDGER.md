@@ -1,6 +1,7 @@
 # Michi Micro Server — WUI-K20 Ledger (P01–P14)
 
-**Base:** `fc9a0ed2d029fc91b6df0b8b2d2855b37147b2bb` (tree `07ec6d4f37eddf7b6e3889ac23c4d7df4862c3c5`)  
+**Base:** `fc9a0ed2d029fc91b6df0b8b2d2855b37147b2bb` (tree `07ec6d4f37eddf7b6e3889ac23c4d7df4862c3c5`)
+
 **Rama:** `feat/webui-k20-signature-polish`
 
 | ID | Estado | Evidencia BEFORE | Causa verificada | Archivos / Selectores | Cambio exacto | Prueba | Evidencia AFTER | Invariantes | Regresiones | Commit | Limitación | Resultado |
