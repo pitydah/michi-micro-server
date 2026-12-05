@@ -222,7 +222,8 @@ async function loadStatus(){
 }
 function renderStatus(){
   const s=State.status;if(!s){renderOfflineStatus();return;}
-  const v=qhStatusSummary(s),sid=$('#sidebar-server-id'),sidFull=$('#sidebar-server-id-full'),uptime=$('#sidebar-uptime'),db=$('#sidebar-db-status'),paths=$('#scan-paths');
+  const v=qhStatusSummary(s),sid=$('#sidebar-server-id'),sidFull=$('#sidebar-server-id-full'),sidBtn=$('#sidebar-server-id-toggle'),uptime=$('#sidebar-uptime'),db=$('#sidebar-db-status'),paths=$('#scan-paths');
+  if(sidBtn&&!sidBtn.dataset.bound){sidBtn.dataset.bound='true';sidBtn.addEventListener('click',()=>{const box=$('#sidebar-server-id-full');if(!box)return;const open=box.hidden;box.hidden=!open;sidBtn.setAttribute('aria-expanded',String(open));});}
   if(sid)sid.textContent=typeof s.server_id==='string'&&s.server_id?s.server_id.slice(0,8)+'…':'—';
   if(sidFull)sidFull.textContent=typeof s.server_id==='string'&&s.server_id?s.server_id:'—';
   if(uptime)uptime.textContent=v.uptime_seconds===null?'—':Math.floor(v.uptime_seconds/3600)+'h '+Math.floor(v.uptime_seconds%3600/60)+'m';
