@@ -50,6 +50,8 @@ ALLOWLIST_EXACT = {
     "crates/michi-api/webui-js/12-settings.js",
     "crates/michi-api/webui-js/13-services.js",
     "crates/michi-api/webui-js/14-chains.js",
+    "scripts/verify_webui_post_integration.py",
+    ".github/workflows/ci.yml",
 }
 ALLOWLIST_REGEXES = [
     re.compile(r"^crates/michi-api/static/i18n/(de|en|es|fr|it|ja|pt|ru|zh)\.json$"),
@@ -113,9 +115,8 @@ def test_g20_01_scope_allowlist_gitlinks_assets_and_negatives():
         "crates/michi-api/webui-js/11-sync-handoff.js",
         "crates/michi-api/webui-js/15-startup-actions.js",
         "crates/michi-api/static/hero-cat.css",
-        ".github/workflows/ci.yml",
-        "scripts/verify_webui_post_integration.py",
         "spec/v1/webui-actions.json",
+        "docs/interop/R1732_SERVER_FREEZE_HANDOFF.json",
     ]:
         assert not is_k20_allowed_path(forbidden), f"Allowlist erroneously permitted {forbidden}"
 

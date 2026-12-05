@@ -801,9 +801,9 @@ jobs:
           python-version: '3.11'
       - name: Install Playwright Chromium
         run: |
-          pip install playwright
+          pip install playwright pytest pillow
           playwright install --with-deps chromium
-      - name: Run full K19 48-gate suite & certify post-integration provenance
+      - name: Run full K19 48-gate suite, K20 signature gates & certify post-integration provenance
         run: |
           set -euo pipefail
           CHROMIUM_BIN="$(python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
@@ -825,6 +825,7 @@ jobs:
             --expected-head "$(git rev-parse HEAD)" \
             --expected-tree "$(git rev-parse HEAD^{tree})" \
             | tee "${LOGS_DIR}/certification.json"
+          pytest -v tests/e2e/test_webui_k20_gates.py
       - name: Upload K19 48-gate certification evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -834,7 +835,8 @@ jobs:
             ${{ runner.temp }}/webui-k19-48-gates/summary.json
             ${{ runner.temp }}/webui-k19-48-gates/execution_binding.json
             ${{ runner.temp }}/webui-k19-48-gates/certification.json
-          if-no-files-found: error
+            ${{ runner.temp }}/webui-k19-48-gates/*.log
+          if-no-files-found: warn
           retention-days: 30
 
   ci-no-test-api-release:

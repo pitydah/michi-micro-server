@@ -56,12 +56,23 @@ AUTHORIZED_POST_PATCH_PATHS = frozenset({
     # H05 / WUI-02 Rust WebUI tests
     'crates/michi-api/tests/api.rs',
     'crates/michi-api/tests/web_ui_integrity_tests.rs',
-    # H06 / FC02 / FG04 WebUI JS fixes + deterministically assembled bundle
+    # H06 / FC02 / FG04 / K20 WebUI HTML/CSS/JS fixes + deterministically assembled bundles
+    'crates/michi-api/static/index.html',
+    'crates/michi-api/static/styles.css',
+    'crates/michi-api/webui-css/01-foundation.css',
+    'crates/michi-api/webui-css/02-settings-devices.css',
+    'crates/michi-api/webui-css/04-fluent-icons.css',
+    'crates/michi-api/webui-css/06-quiet-hifi-shell.css',
+    'crates/michi-api/webui-css/07-music-settings-index.css',
+    'crates/michi-api/webui-css/08-device-service-panels.css',
     'crates/michi-api/webui-js/03-state-ui.js',
     'crates/michi-api/webui-js/04-shell-lifecycle.js',
+    'crates/michi-api/webui-js/05-live-status.js',
+    'crates/michi-api/webui-js/06-library.js',
+    'crates/michi-api/webui-js/07-playback.js',
     'crates/michi-api/webui-js/12-settings.js',
     'crates/michi-api/static/app.js',
-    # WebUI E2E, historical parity, init recovery, and independent rate-limit tests
+    # WebUI E2E, historical parity, init recovery, independent rate-limit & K20 tests/docs
     'tests/e2e/test_r173_pairing_browser_e2e.py',
     'tests/e2e/test_webui_browser_e2e.py',
     'tests/e2e/test_webui_early_login_and_guards.py',
@@ -69,6 +80,11 @@ AUTHORIZED_POST_PATCH_PATHS = frozenset({
     'tests/e2e/test_webui_historical_parity.mjs',
     'tests/e2e/test_webui_init_recovery.mjs',
     'tests/e2e/test_webui_login_rate_limit.py',
+    'tests/e2e/test_webui_k20_gates.py',
+    'scripts/test_webui_k20_visual.py',
+    'docs/webui-k20/K20_LEDGER.json',
+    'docs/webui-k20/K20_LEDGER.md',
+    'docs/webui-k20/OUT_OF_SCOPE.md',
     # Post-integration certifier & CI workflow integration
     'scripts/verify_webui_post_integration.py',
     '.github/workflows/ci.yml',
@@ -258,7 +274,20 @@ def certify(
     else:
         if expected_main or expected_main_tree:
             require(False, 'expected_main specified on a non-merge commit')
-        cert_mode = 'historical_exact_patch' if (head_commit == patch_commit and head_tree == patch_tree) else 'corrected_candidate'
+        if is_ancestor(repo, PINNED_MAIN, head_commit):
+            require(rev(repo, PINNED_MAIN + '^{tree}') == PINNED_MAIN_TREE, 'Pinned main commit/tree mismatch')
+            require(is_ancestor(repo, base, PINNED_MAIN), 'Pinned base is not an ancestor of pinned main')
+            main_entries = tree_entries(repo, PINNED_MAIN_TREE)
+            require(gitlinks(main_entries) == base_links, 'Pinned main gitlinks differ from pinned base')
+            main_delta_paths = {
+                p for p in set(base_entries) | set(main_entries) if base_entries.get(p) != main_entries.get(p)
+            }
+            for p in sorted(main_delta_paths):
+                require(head_entries.get(p) == main_entries.get(p), 'Pinned main change not preserved verbatim: ' + p)
+            main_verified = {'commit': PINNED_MAIN, 'tree': PINNED_MAIN_TREE, 'inherited_paths': sorted(main_delta_paths)}
+            cert_mode = 'post_convergence_candidate'
+        else:
+            cert_mode = 'historical_exact_patch' if (head_commit == patch_commit and head_tree == patch_tree) else 'corrected_candidate'
 
     # Full-tree worktree verification (verifies EVERY blob + gitlink in HEAD^{tree}, not only snapshot ROOTS)
     verify_worktree(repo, head_entries)
