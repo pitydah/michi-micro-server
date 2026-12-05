@@ -8,7 +8,16 @@
   -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
 }
 .star-rating.is-starred { color: var(--primary); }
-.empty-state .icon .ui-icon { width: 1em; height: 1em; }
+.empty-state .icon .ui-icon { width: 32px; height: 32px; color: var(--qh-muted, var(--text-3)); }
+.empty-state.mascot .icon:has(.ui-icon) {
+  width: 64px; height: 64px; margin: 0 auto var(--qh-space-3, 12px);
+  place-items: center; border-radius: var(--qh-radius-group, 14px);
+  background: var(--qh-raised, var(--surface-2));
+  border: 1px solid var(--qh-divider, var(--border));
+  box-shadow: none; color: var(--qh-muted, var(--text-3)); font-size: 32px;
+}
+.empty-state.mascot .icon:has(.ui-icon)::before,
+.empty-state.mascot .icon:has(.ui-icon)::after { content: none; }
 .settings-rail-item .rail-icon.fluent-icon {
   display: inline-block; width: 20px; height: 20px; flex: 0 0 20px;
   background-color: currentColor; -webkit-mask-position: center; mask-position: center;
