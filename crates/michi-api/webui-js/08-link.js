@@ -355,7 +355,7 @@ async function refreshHomeEnrollmentRequests() {
   bindMichiHomeQrControls();
   var reqSeq = ++_homeEnrollmentsReqSeq;
   var authEpoch = _authEpoch;
-  var authGen = AuthSession.generation;
+  var authGen = typeof AuthSession !== 'undefined' && AuthSession ? AuthSession.generation : 0;
   var listEl = $('#home-pending-enrollments-list');
   if (!qhHomeAdmin() || !canPerformProtectedAction()) {
     if (listEl) qhLocaleText(listEl,'qh.compat.admin_help');
@@ -367,7 +367,7 @@ async function refreshHomeEnrollmentRequests() {
 
   try {
     var st = await MichiAPI.aircatStatus();
-    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || (typeof AuthSession !== 'undefined' && AuthSession && authGen !== AuthSession.generation) || !qhHomeAdmin()) return;
     if (st?.tls_configured!==true||st.tls_listener_ready!==true) {
       setHomePairingDiagnostic('warn', qhLocaleKey('qh.compat.home_tls_setup'));
       if (listEl) qhLocaleText(listEl,'qh.compat.home_tls_setup');
@@ -375,7 +375,7 @@ async function refreshHomeEnrollmentRequests() {
     }
 
     var pendRes = await MichiAPI.homePendingEnrollments();
-    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || (typeof AuthSession !== 'undefined' && AuthSession && authGen !== AuthSession.generation) || !qhHomeAdmin()) return;
     var requests = qhDeviceRows(pendRes,'requests');
     var seenValidation = new Set();
     for (var vi = 0; vi < requests.length; vi++) {
@@ -537,7 +537,7 @@ async function refreshHomeEnrollmentRequests() {
       }
     }
   } catch (err) {
-    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || (typeof AuthSession !== 'undefined' && AuthSession && authGen !== AuthSession.generation) || !qhHomeAdmin()) return;
     var pinnedHint = (State.serverInfo && State.serverInfo.tls_ready && State.serverInfo.tls_port)
       ? ('https://' + window.location.hostname + ':' + State.serverInfo.tls_port + '/')
       : null;
@@ -626,7 +626,7 @@ function qhSchedulePinExpirySweep(authEpoch, authGen) {
   var delayMs = Math.max(50, Math.min(soonestMs - now + 150, 600000));
   _pinExpiryTimer = qhLinkLater(function () {
     _pinExpiryTimer = null;
-    if (authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) {
+    if (authEpoch !== _authEpoch || (typeof AuthSession !== 'undefined' && AuthSession && authGen !== AuthSession.generation) || !qhHomeAdmin()) {
       qhClearPinExpiryTracking();
       return;
     }
@@ -655,7 +655,7 @@ function qhSchedulePinExpirySweep(authEpoch, authGen) {
 async function loadPairingSessions() {
   var reqSeq = ++_pairingSessionsReqSeq;
   var authEpoch = _authEpoch;
-  var authGen = AuthSession.generation;
+  var authGen = typeof AuthSession !== 'undefined' && AuthSession ? AuthSession.generation : 0;
   var listEl = $('#pin-sessions-list');
   if (!qhHomeAdmin() || !canPerformProtectedAction()) {
     qhClearPinExpiryTracking();
@@ -668,7 +668,7 @@ async function loadPairingSessions() {
 
   try {
     var data = await MichiAPI.pairingSessions();
-    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || (typeof AuthSession !== 'undefined' && AuthSession && authGen !== AuthSession.generation) || !qhHomeAdmin()) return;
     var sessions = qhDeviceRows(data,'sessions');
     var seenPinValidation = new Set();
     for (var pi = 0; pi < sessions.length; pi++) {
@@ -872,7 +872,7 @@ async function loadPairingSessions() {
     _pinExpiryBySession = nextExpiryMap;
     qhSchedulePinExpirySweep(authEpoch, authGen);
   } catch (err) {
-    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || (typeof AuthSession !== 'undefined' && AuthSession && authGen !== AuthSession.generation) || !qhHomeAdmin()) return;
     qhClearPinExpiryTracking();
     if (!listEl) return;
     qhLocaleValue(listEl,'');
