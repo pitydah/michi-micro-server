@@ -676,16 +676,25 @@ async function loadPairingSessions() {
       if (!vsid || seenPinValidation.has(vsid)) throw Error('Invalid or duplicate PIN session_id');
       seenPinValidation.add(vsid);
     }
-    if (typeof _qhLinkPendingCounts !== 'undefined' && typeof qhUpdateLinkPendingSummary === 'function') {
-      _qhLinkPendingCounts.pin = sessions.filter(function (s) { return s && s.status === 'pending'; }).length;
-      qhUpdateLinkPendingSummary();
+    if (!listEl) {
+      if (typeof _qhLinkPendingCounts !== 'undefined' && typeof qhUpdateLinkPendingSummary === 'function') {
+        _qhLinkPendingCounts.pin = sessions.filter(function (s) { return s && s.status === 'pending'; }).length;
+        qhUpdateLinkPendingSummary();
+      }
+      return;
     }
-    if (!listEl) return;
 
     var hasDom = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined';
     var hadFocus = hasDom && typeof document.activeElement !== 'undefined' && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
     var canReconcile = hasDom;
     var activeFocus = hadFocus ? document.activeElement : null;
+    if (hadFocus && sessions.length === 0 && typeof qhSelectLinkMethod === 'function') {
+      qhSelectLinkMethod('pin');
+    }
+    if (typeof _qhLinkPendingCounts !== 'undefined' && typeof qhUpdateLinkPendingSummary === 'function') {
+      _qhLinkPendingCounts.pin = sessions.filter(function (s) { return s && s.status === 'pending'; }).length;
+      qhUpdateLinkPendingSummary();
+    }
 
     if (sessions.length === 0) {
       qhClearPinExpiryTracking();
