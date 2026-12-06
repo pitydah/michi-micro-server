@@ -325,8 +325,9 @@ async function refreshHomeEnrollmentRequests() {
     }
 
     if (!listEl) return;
-    var canReconcile = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined' && typeof document.activeElement !== 'undefined';
-    var hadFocus = canReconcile && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
+    var hasDom = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined' && typeof document.activeElement !== 'undefined';
+    var hadFocus = hasDom && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
+    var canReconcile = hasDom && hadFocus;
     var activeFocus = hadFocus ? document.activeElement : null;
 
     if (requests.length === 0) {
@@ -529,8 +530,9 @@ async function loadPairingSessions() {
     var sessions = qhDeviceRows(data,'sessions');
     if (!listEl) return;
 
-    var canReconcile = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined' && typeof document.activeElement !== 'undefined';
-    var hadFocus = canReconcile && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
+    var hasDom = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined' && typeof document.activeElement !== 'undefined';
+    var hadFocus = hasDom && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
+    var canReconcile = hasDom && hadFocus;
     var activeFocus = hadFocus ? document.activeElement : null;
 
     if (sessions.length === 0) {
