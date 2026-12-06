@@ -3361,9 +3361,70 @@ var _homeQrCopyTimer = null;
 var _homeQrLastCopyMsg = '';
 var _homeQrControlsBound = false;
 
+var _qhLinkPendingCounts = { home: 0, pin: 0 };
+
+function qhSelectLinkMethod(method, focusTab) {
+  var next = method === 'pin' ? 'pin' : 'home';
+  var area = $('[data-qh-link-area="connect"]');
+  if (area && typeof area.setAttribute === 'function') area.setAttribute('data-qh-link-method', next);
+  var homeTab = $('#qh-link-method-home'), pinTab = $('#qh-link-method-pin');
+  if (homeTab) { if (homeTab.classList) homeTab.classList.toggle('active', next === 'home'); if (typeof homeTab.setAttribute === 'function') homeTab.setAttribute('aria-selected', String(next === 'home')); homeTab.tabIndex = next === 'home' ? 0 : -1; }
+  if (pinTab) { if (pinTab.classList) pinTab.classList.toggle('active', next === 'pin'); if (typeof pinTab.setAttribute === 'function') pinTab.setAttribute('aria-selected', String(next === 'pin')); pinTab.tabIndex = next === 'pin' ? 0 : -1; }
+  if (focusTab) { var active = next === 'pin' ? pinTab : homeTab; if (active && typeof active.focus === 'function') active.focus(); }
+}
+
+function qhUpdateLinkPendingSummary() {
+  var summary = $('#qh-link-pending-summary');
+  var homePanel = $('#home-pairing-panel'), pinPanel = $('#pin-pairing-panel');
+  if (homePanel) {
+    if (_qhLinkPendingCounts.home > 0) { if (typeof homePanel.setAttribute === 'function') homePanel.setAttribute('data-qh-has-active', 'true'); }
+    else if (typeof homePanel.removeAttribute === 'function') homePanel.removeAttribute('data-qh-has-active');
+  }
+  if (pinPanel) {
+    if (_qhLinkPendingCounts.pin > 0) { if (typeof pinPanel.setAttribute === 'function') pinPanel.setAttribute('data-qh-has-active', 'true'); }
+    else if (typeof pinPanel.removeAttribute === 'function') pinPanel.removeAttribute('data-qh-has-active');
+  }
+  if (!summary) return;
+  var total = _qhLinkPendingCounts.home + _qhLinkPendingCounts.pin;
+  if (total <= 0) {
+    qhLocaleValue(summary, '');
+    if (summary.classList) summary.classList.add('hidden');
+    return;
+  }
+  if (summary.classList) summary.classList.remove('hidden');
+  qhLocaleBind(summary, 'textContent', function () {
+    var parts = [];
+    if (_qhLinkPendingCounts.home > 0) parts.push(t('qh.compat.pending_title') + ': ' + _qhLinkPendingCounts.home);
+    if (_qhLinkPendingCounts.pin > 0) parts.push(t('qh.compat.pin_title') + ': ' + _qhLinkPendingCounts.pin);
+    return parts.join(' · ');
+  });
+}
+
 function bindMichiHomeQrControls() {
   if (_homeQrControlsBound) return;
   _homeQrControlsBound = true;
+  var homeTab = $('#qh-link-method-home');
+  if (homeTab) homeTab.addEventListener('click', function () { qhSelectLinkMethod('home'); });
+  var pinTab = $('#qh-link-method-pin');
+  if (pinTab) pinTab.addEventListener('click', function () { qhSelectLinkMethod('pin'); });
+  var tablist = $('#qh-link-method-tabs');
+  if (tablist) {
+    tablist.addEventListener('keydown', function (e) {
+      if (!e) return;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        var area = $('[data-qh-link-area="connect"]');
+        var cur = area && area.getAttribute('data-qh-link-method') === 'pin' ? 'pin' : 'home';
+        qhSelectLinkMethod(cur === 'home' ? 'pin' : 'home', true);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        qhSelectLinkMethod('home', true);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        qhSelectLinkMethod('pin', true);
+      }
+    });
+  }
   var regenBtn = $('#btn-home-qr-regenerate');
   if (regenBtn) {
     regenBtn.addEventListener('click', function () {
@@ -3654,12 +3715,20 @@ async function refreshHomeEnrollmentRequests() {
     var pendRes = await MichiAPI.homePendingEnrollments();
     if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
     var requests = qhDeviceRows(pendRes,'requests');
+    if (typeof _qhLinkPendingCounts !== 'undefined' && typeof qhUpdateLinkPendingSummary === 'function') {
+      _qhLinkPendingCounts.home = requests.length;
+      qhUpdateLinkPendingSummary();
+    }
     if (!_homeQrPayload) {
       var profile = st.certificate_profile || 'unknown';
       if (profile === 'self_signed_verified' || profile === 'self_issued_unverified' || profile === 'incomplete_chain') {
-        setHomePairingDiagnostic('warn', ()=>t('qh.compat.tls_ready')+' '+String(st.pinned_base_url||'')+' '+t('qh.compat.home_android_warn'));
+        setHomePairingDiagnostic('warn', qhLocaleKey('qh.compat.home_android_warn'));
+      } else if (st.android_trust_verification_status === 'verified_with_explicit_trust_roots') {
+        setHomePairingDiagnostic('ok', () => t('qh.compat.tls_ready') + ' · ' + t('qh.compat.aircat.trust_explicit'));
+      } else if (st.android_trust_verification_status === 'verification_failed') {
+        setHomePairingDiagnostic('error', () => t('qh.compat.tls_ready') + ' · ' + t('qh.compat.aircat.trust_failed'));
       } else {
-        setHomePairingDiagnostic('ok', ()=>t('qh.compat.tls_ready')+' '+String(st.pinned_base_url||'')+' '+t('qh.compat.home_help'));
+        setHomePairingDiagnostic('warn', () => t('qh.compat.tls_ready') + ' · ' + t('qh.trust.unknown'));
       }
     }
 
@@ -3867,6 +3936,10 @@ async function loadPairingSessions() {
     var data = await MichiAPI.pairingSessions();
     if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
     var sessions = qhDeviceRows(data,'sessions');
+    if (typeof _qhLinkPendingCounts !== 'undefined' && typeof qhUpdateLinkPendingSummary === 'function') {
+      _qhLinkPendingCounts.pin = sessions.filter(function (s) { return s && s.status === 'pending'; }).length;
+      qhUpdateLinkPendingSummary();
+    }
     if (!listEl) return;
 
     var hasDom = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined' && typeof document.activeElement !== 'undefined';
@@ -4288,6 +4361,7 @@ function qhQrState(state){
 }
 async function generateQR(){
   if(!canPerformProtectedAction()||['GENERATING','WAITING_FOR_SCAN'].includes(_qrState))return;
+  const legacyDetails=$('#qh-legacy-compat-details');if(legacyDetails)legacyDetails.open=true;
   const g=++qhQrGeneration;qhQrPolling=false;qhQrState('GENERATING');
   try{
     const resp=await MichiAPI.qrPair(window.location.origin);if(!qhQrCurrent(g))return;
@@ -4369,6 +4443,8 @@ function qhResetLinkPresentation(){
 
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhResetHomePresentation(){
+  _qhLinkPendingCounts.home = 0; _qhLinkPendingCounts.pin = 0;
+  qhUpdateLinkPendingSummary();
   if (typeof _pinExpiryTimer !== 'undefined' && _pinExpiryTimer) {
     clearTimeout(_pinExpiryTimer); _pinExpiryTimer = null;
   }

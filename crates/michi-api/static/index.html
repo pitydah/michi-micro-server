@@ -210,15 +210,19 @@
         <section class="section-page hidden" id="page-michilink">
             <div class="hero"><h2 data-i18n="hero.michilink">Michi Link</h2><p data-i18n="qh.link.intro">Connect and manage devices.</p></div>
 
-            <!-- Area 1: Connect a device (Primary recommended Home QR + Mobile-initiated PIN) -->
-            <div class="qh-link-area qh-link-area-connect" data-qh-link-area="connect">
+            <!-- Area 1: Guided Connection Assistant (K20.2 A01: P35/P37/P38) -->
+            <div class="qh-link-area qh-link-area-connect" data-qh-link-area="connect" data-qh-link-method="home">
                 <div class="section-header qh-link-area-header">
                     <h3><span class="ui-icon fluent-link" aria-hidden="true"></span><span data-i18n="qh.compat.home_title">Michi Home — Connect a device</span></h3>
                 </div>
-                <div class="qh-link-connect-grid">
+                <div id="qh-link-pending-summary" class="pairing-banner pairing-banner--warn hidden" role="status" aria-live="polite"></div>
+                <div class="tabs qh-link-method-tabs" id="qh-link-method-tabs" role="tablist" aria-label="Connection method">
+                    <button type="button" class="tab active" id="qh-link-method-home" role="tab" aria-selected="true" tabindex="0" aria-controls="home-pairing-panel" data-qh-link-tab="home" data-i18n="qh.compat.home_generate">Generate Home QR</button>
+                    <button type="button" class="tab" id="qh-link-method-pin" role="tab" aria-selected="false" tabindex="-1" aria-controls="pin-pairing-panel" data-qh-link-tab="pin" data-i18n="qh.compat.pin_title">Numeric PIN pairing</button>
+                </div>
+                <div class="qh-link-connect-grid qh-link-wizard-stage">
                     <!-- Recommended method: Michi Home Administrative Enrollment QR & Pending Approvals -->
-                    <div class="panel qh-link-card-primary" id="home-pairing-panel">
-                        <div class="panel-header" data-i18n="qh.compat.home_title">Michi Home — Connect a device</div>
+                    <div class="panel qh-link-card-primary" id="home-pairing-panel" role="tabpanel" aria-labelledby="qh-link-method-home">
                         <p class="qh-link-help" data-i18n="qh.compat.home_help">Authorize a device with the administrative Home QR over HTTPS. Discovery alone does not grant access.</p>
                         <div id="home-pairing-diagnostic" class="pairing-banner hidden" role="status" aria-live="polite"></div>
 
@@ -278,8 +282,7 @@
                     </div>
 
                     <!-- Alternative method: Mobile-initiated Numeric PIN (SERVER_CODE, secondary refresh) -->
-                    <div class="panel qh-link-card-secondary" id="pin-pairing-panel">
-                        <div class="panel-header" data-i18n="qh.compat.pin_title">Numeric PIN pairing</div>
+                    <div class="panel qh-link-card-secondary" id="pin-pairing-panel" role="tabpanel" aria-labelledby="qh-link-method-pin">
                         <p class="qh-link-help" data-i18n="qh.compat.pin_help">In Michi Music Mobile, choose this server and start PIN pairing. The six-digit one-use code appears here once requested (never in the client start response, and never grants Home or AirCat membership).</p>
                         <div class="pairing-actions">
                             <button type="button" class="btn btn-ghost" id="btn-pin-sessions-refresh" data-qh-click="load-pairing-sessions" data-i18n="qh.compat.pin_refresh">Check PIN requests</button>
@@ -291,10 +294,10 @@
                 </div>
             </div>
 
-            <!-- Area 2: My devices (Home members vs Conventional/Legacy devices — distinct authorities preserved) -->
+            <!-- Area 2: My devices (Home members vs Conventional/Legacy devices — distinct authorities preserved, P35/P52/P54) -->
             <div class="qh-link-area qh-link-area-devices" data-qh-link-area="devices">
                 <div class="section-header qh-link-area-header">
-                    <h3><span class="ui-icon fluent-devices" aria-hidden="true"></span><span data-i18n="qh.compat.roster_title">Michi Home devices</span></h3>
+                    <h3><span class="ui-icon fluent-devices" aria-hidden="true"></span><span data-i18n="qh.link.devices">Authorized devices</span></h3>
                 </div>
                 <div class="qh-link-devices-grid">
                     <div class="panel" id="michilink-home-roster-section">
@@ -303,7 +306,7 @@
                             <button type="button" class="btn btn-sm btn-ghost" id="btn-michilink-roster-refresh" data-qh-click="refresh-home-roster" data-i18n="qh.compat.roster_refresh">Refresh Home devices</button>
                         </div>
                         <p class="qh-link-help" data-i18n="qh.compat.roster_help">Discovered, pending, authorized, authenticated and revoked are different states.</p>
-                        <div id="michilink-home-roster-list">
+                        <div id="michilink-home-roster-list" class="qh-roster-list">
                             <p class="qh-muted-help" data-i18n="qh.compat.admin_help">Sign in as an administrator over HTTPS to manage Home and PIN requests.</p>
                         </div>
                     </div>
@@ -318,7 +321,7 @@
                 </div>
             </div>
 
-            <!-- Area 3: Diagnostics, security & legacy compatibility (progressive disclosure) -->
+            <!-- Area 3: Diagnostics, security & collapsed legacy compatibility (P41/P42/P50) -->
             <div class="qh-link-area qh-link-area-diagnostics" data-qh-link-area="diagnostics">
                 <div class="section-header qh-link-area-header">
                     <h3><span class="ui-icon fluent-lock" aria-hidden="true"></span><span data-i18n="qh.link.diagnostics">Connection diagnostics</span></h3>
@@ -351,23 +354,26 @@
                     </div>
                     <div class="panel">
                         <div class="pairing-subpanel-header">
-                            <div class="panel-header" data-i18n="qh.link.diagnostics">Connection diagnostics</div>
+                            <div class="panel-header" data-i18n="qh.link.test">Check server</div>
                             <button class="btn btn-sm btn-ghost" data-qh-click="test-michi-link" data-i18n="qh.link.test">Check server</button>
                         </div>
                         <p id="qh-link-test-summary" role="status" class="panel-result"></p>
                         <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="michilink-self-test-results" class="panel-result"></div></details>
                     </div>
                 </div>
-                <div class="panel qh-link-pair qh-link-legacy-compat" id="qr-pairing-panel">
-                    <div class="panel-header" data-i18n="qh.compat.legacy_qr">LEGACY · NO HOME / NO AIRCAT</div>
-                    <p class="qh-link-help" data-i18n="qh.compat.legacy_help">Legacy pairing does not grant Home membership or AirCat access.</p>
-                    <div id="qr-empty" class="qr-empty"><button type="button" class="btn btn-ghost" id="qh-qr-generate" data-qh-click="generate-qr" data-i18n="qh.compat.legacy_generate">Generate Legacy QR Code</button></div>
-                    <div id="qr-code-container" class="qr-container">
-                        <div class="qr-svg" id="qr-svg"></div>
-                        <div class="qr-countdown" id="qr-countdown" role="status" aria-live="polite">—</div>
-                        <div class="qr-connected hidden" id="qr-connected"><span class="ui-icon fluent-check" aria-hidden="true"></span></div>
+                <details class="qh-link-details qh-legacy-disclosure" id="qh-legacy-compat-details">
+                    <summary data-i18n="qh.compat.legacy_devices">Legacy paired devices</summary>
+                    <div class="panel qh-link-pair qh-link-legacy-compat" id="qr-pairing-panel">
+                        <div class="panel-header" data-i18n="qh.compat.legacy_qr">LEGACY · NO HOME / NO AIRCAT</div>
+                        <p class="qh-link-help" data-i18n="qh.compat.legacy_help">Legacy pairing does not grant Home membership or AirCat access.</p>
+                        <div id="qr-empty" class="qr-empty"><button type="button" class="btn btn-ghost" id="qh-qr-generate" data-qh-click="generate-qr" data-i18n="qh.compat.legacy_generate">Generate Legacy QR Code</button></div>
+                        <div id="qr-code-container" class="qr-container">
+                            <div class="qr-svg" id="qr-svg"></div>
+                            <div class="qr-countdown" id="qr-countdown" role="status" aria-live="polite">—</div>
+                            <div class="qr-connected hidden" id="qr-connected"><span class="ui-icon fluent-check" aria-hidden="true"></span></div>
+                        </div>
                     </div>
-                </div>
+                </details>
             </div>
         </section>
 
@@ -756,7 +762,7 @@
                                 <span data-i18n="qh.legacy.roster">Home Device Roster & Revocations</span>
                                 <button class="btn btn-ghost btn-sm" id="btn-refresh-roster" data-qh-click="refresh-home-roster" data-i18n="qh.legacy.refresh_roster">Refresh Roster</button>
                             </div>
-                            <div id="home-roster-list" class="panel-result"></div>
+                            <div id="home-roster-list" class="panel-result qh-roster-list"></div>
                         </div>
 
                         <div class="panel">
