@@ -54,7 +54,7 @@ async function loadSources(){
   const container=$('#sources-list'),count=$('#sources-count');if(count)count.textContent='—';qhReadNotice(container,'loading');
   try{const raw=await MichiAPI.sources();if(!current())return;if(!Array.isArray(raw?.sources)||raw.sources.some(x=>!qhValidTrackId(x?.id)))throw Error('Unconfirmed sources');
     const sources=raw.sources;if(count)count.textContent=String(sources.length);if(!container)return;
-    if(!sources.length){renderEmpty(container,fluentIcon('cast'),t('empty.no_sources'),'','empty.no_sources');const add=document.createElement('button');add.type='button';add.className='btn btn-ghost';add.dataset.i18n='common.add';add.textContent=t('common.add');add.addEventListener('click',()=>$('#source-url-input')?.focus());container.append(add);return;}
+    if(!sources.length){renderEmpty(container,fluentIcon('cast'),t('empty.no_sources'),'','empty.no_sources');return;}
     container.replaceChildren();for(const source of sources){
       const card=document.createElement('div');card.className='chain-item qh-source-card';const kind={radio:'cast',podcast:'mic',directfile:'streaming'}[source.stream_type]||'question';
       const title=document.createElement('div');title.className='qh-source-title';title.innerHTML=fluentIcon(kind)+'<span class="qh-song-copy"><strong>'+esc(source.name||source.url||'—')+'</strong><span></span></span>';const typeLine=title.querySelector('.qh-song-copy > span');qhLocaleBind(typeLine,'textContent',()=>[source.stream_type==='radio'?t('qh.source.radio_artist'):source.stream_type==='podcast'?t('qh.source.podcast_artist'):source.stream_type==='directfile'?t('qh.music.song'):'—',source.codec,source.genre].filter(Boolean).join(' · '));card.append(title);

@@ -142,8 +142,14 @@ function reevaluateCurrentSectionAccess() {
   var isAuthRequired = policy === 'protected' && AuthSession.state !== 'authenticated';
 
   if (isAuthRequired) {
+    var isChecking = AuthSession.state === 'checking';
     var isDisabled = AuthSession.state === 'disabled';
-    var gateHtml = isDisabled
+    var gateHtml = isChecking
+      ? '<div class="empty-state mascot qh-auth-gate-copy" aria-busy="true">' +
+        '<div class="icon qh-auth-gate-icon">' + fluentIcon('clock') + '</div>' +
+        '<p><strong class="qh-auth-gate-title" data-i18n="common.loading">' + (t('common.loading')) + '</strong></p>' +
+        '</div>'
+      : isDisabled
       ? '<div class="empty-state mascot qh-auth-gate-copy">' +
         '<div class="icon qh-auth-gate-icon">' + fluentIcon('lock') + '</div>' +
         '<p><strong class="qh-auth-gate-title" data-i18n="auth.disabled_title">' + (t('auth.disabled_title')) + '</strong></p>' +
@@ -161,7 +167,7 @@ function reevaluateCurrentSectionAccess() {
       existingAuthGate.className = 'auth-required-gate';
       page.prepend(existingAuthGate);
     }
-    const gateState=isDisabled?'disabled':'signin';
+    const gateState=isChecking?'checking':isDisabled?'disabled':'signin';
     if(existingAuthGate.dataset.qhAccess!==gateState){
       existingAuthGate.innerHTML=gateHtml;
       existingAuthGate.dataset.qhAccess=gateState;

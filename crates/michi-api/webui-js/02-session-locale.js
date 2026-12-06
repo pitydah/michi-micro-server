@@ -116,6 +116,11 @@ const AuthSession = {
       if (formContainer) formContainer.style.display = 'none';
       if (sessionContainer) sessionContainer.style.display = 'block';
       if (currentUserEl) currentUserEl.textContent = t('auth.disabled_explanation');
+    } else if (this.state === 'checking') {
+      if (label) label.textContent = t('common.loading');
+      if (formContainer) formContainer.style.display = 'none';
+      if (sessionContainer) sessionContainer.style.display = 'none';
+      if (currentUserEl) currentUserEl.textContent = '';
     } else {
       if (label) label.textContent = t('qh.ui.sign_in');
       if (formContainer) formContainer.style.display = 'block';

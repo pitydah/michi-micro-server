@@ -196,6 +196,7 @@ const QH_STATIC_ACTIONS=Object.freeze({
 });
 const qhStaticBound=new WeakMap();
 function qhBindStaticActions(){
+  bindMichiHomeQrControls();
   for(const eventName of ['click','change','input','keydown']){
     for(const node of document.querySelectorAll('[data-qh-'+eventName+']')){
       const bound=qhStaticBound.get(node)||new Set();if(bound.has(eventName))continue;

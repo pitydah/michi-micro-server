@@ -607,7 +607,7 @@
   "qh.legacy.commit": "Commit",
   "qh.legacy.platform": "Plataforma",
   "qh.legacy.upload": "Subir archivo",
-  "qh.legacy.formats_excluded": "AIFF, DSF y DFF no se admiten. Usa Michi Big Server para esos formatos.",
+  "qh.legacy.formats_excluded": "AIFF, DSF y DFF no se admiten. Usa Michi Music Server para esos formatos.",
   "qh.legacy.track_ids": "ID de canciones",
   "qh.legacy.track_ids_advanced": "ID de canciones (avanzado)",
   "qh.legacy.current_state": "Estado actual",
