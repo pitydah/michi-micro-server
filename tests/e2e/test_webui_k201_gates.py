@@ -536,6 +536,7 @@ def test_g201_13_link_keyed_reconciliation_and_focus_preservation(browser, serve
         page.wait_for_timeout(120)
         res = page.evaluate("""async () => {
             window.qhHomeAdmin = () => true;
+            AuthSession.render();
             let rem = 180;
             MichiAPI.pairingSessions = async () => ({ sessions: [{ session_id: 's-keyed', device_name: 'Phone A', device_type: 'mobile', client_michi_id: 'm1', source_ip: '127.0.0.1', status: 'pending', pin: '012345', expires_in_seconds: rem, attempts_remaining: 3 }] });
             await loadPairingSessions();
