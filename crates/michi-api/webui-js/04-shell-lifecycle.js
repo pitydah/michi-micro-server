@@ -239,6 +239,11 @@ function showSection(section) {
   }
 
   // Lazy loaders for sections
+  qhLoadProtectedSection(section);
+}
+
+function qhLoadProtectedSection(section) {
+  if (AuthSession.state !== 'authenticated') return;
   if (section === 'playlists') loadPlaylists();
   if (section === 'settings') { qhFindInit(); qhFindDecorate(); loadSettings(); qhScheduleSectionRead('settings',loadRoomGroups,100); }
   if (section === 'michilink') qhScheduleSectionRead('michilink',()=>{loadEcosystemDevices();scheduleLivePairingRefresh('all');},200);
@@ -311,6 +316,8 @@ async function bootstrapProtected() {
       if(qhHandoffOutput)return qhRefreshOutputObservation();
     });
     setupLiveEvents();
+    reevaluateCurrentSectionAccess();
+    qhLoadProtectedSection(currentSection);
   });
 }
 

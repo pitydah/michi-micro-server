@@ -31,11 +31,11 @@ def main():
      for row in state[4:6]:assert row['height']>=44,(w,scale,theme,row)
      assert abs(state[6]['font']-12*scale/100)<.1,(w,scale,theme,state[6])
     check_pairing_layout()
-    # A second authentic render must replace the old controls and still meet
-    # every layout assertion. This explicitly covers the DOM replacement that
-    # made the original multi-command measurement race-prone.
-    replaced=page.evaluate("async()=>{const a=$('[data-home-enroll-approve]'),p=$('[data-pin-cancel-session]');await refreshHomeEnrollmentRequests();await loadPairingSessions();return !!a&&!!p&&!a.isConnected&&!p.isConnected&&!!$('[data-home-enroll-approve]')&&!!$('[data-pin-cancel-session]')}")
-    assert replaced,(w,scale,theme,'refresh did not replace both controls')
+    # K20.2 / R03: A second authentic render MUST reconcile keyed controls by
+    # stable identity (preserving node/focus stability) while still applying fresh
+    # API data, purging removed/terminal items, and meeting every layout assertion.
+    reconciled=page.evaluate("async()=>{const a=$('[data-home-enroll-approve]'),p=$('[data-pin-cancel-session]');await refreshHomeEnrollmentRequests();await loadPairingSessions();return !!a&&!!p&&a.isConnected&&p.isConnected&&$('[data-home-enroll-approve]')===a&&$('[data-pin-cancel-session]')===p}")
+    assert reconciled,(w,scale,theme,'refresh did not preserve keyed controls by identity')
     check_pairing_layout();refresh_cases+=1
     page.evaluate("showSection('playlists');qhOpenPlaylistEditor(null,$('#qh-playlist-new'))")
     form=page.locator('#qh-playlist-editor');assert form.is_visible();assert form.evaluate('e=>e.scrollWidth<=e.clientWidth+1'),(w,scale,theme,'form')

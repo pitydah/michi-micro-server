@@ -171,7 +171,7 @@ function setupLiveEvents() {
     const wsUrl = protocol + '//' + window.location.host + '/api/v1/events';
     const socket=new WebSocket(wsUrl);State.eventWs=socket;
     const current=()=>active()&&State.eventWs===socket;
-    socket.onopen=()=>{if(current()&&State.eventWsEverDisconnected)scheduleLivePairingRefresh('all');};
+    socket.onopen=()=>{const linkPage=$('#page-michilink');if(current()&&(State.eventWsEverDisconnected||(linkPage&&!linkPage.classList.contains('hidden'))))scheduleLivePairingRefresh('all');};
     socket.onmessage = function (ev) {
       if(!current())return;
       try {
