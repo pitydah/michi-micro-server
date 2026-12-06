@@ -730,9 +730,13 @@ jobs:
           MICHI_SERVER_BIN=./target/debug/michi-server \
           pytest tests/e2e/test_webui_login_rate_limit.py -v
 
+          mkdir -p target/release-evidence
           MICHI_SERVER_BIN=./target/debug/michi-server \
           MICHI_REQUIRE_REAL_BACKEND=1 \
-          pytest tests/e2e/test_ms_ph10_pairing_recovery.py tests/e2e/test_webui_k202_gates.py -v
+          pytest tests/e2e/test_ms_ph10_pairing_recovery.py tests/e2e/test_webui_k202_gates.py -v \
+            --junitxml=target/release-evidence/junit-browser-e2e-k202.xml
+          python3 -O scripts/verify_webui_k21_main.py \
+            --verify-junit target/release-evidence/junit-browser-e2e-k202.xml
       - name: Record release evidence
         if: always()
         run: |
@@ -813,6 +817,8 @@ jobs:
           CHROMIUM_BIN="$(python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           LOGS_DIR="${RUNNER_TEMP}/webui-k19-48-gates"
           rm -rf "${LOGS_DIR}"
+          python3 scripts/verify_webui_k21_main.py --self-test
+          python3 -O scripts/verify_webui_k21_main.py --self-test
           python3 scripts/verify_webui_k202_integration.py --self-test
           python3 -O scripts/verify_webui_k202_integration.py --self-test
           python3 -O scripts/verify_webui_k201_integration.py --self-test
@@ -822,35 +828,45 @@ jobs:
             --jobs 4 \
             --timeout 360 \
             --logs "${LOGS_DIR}"
-          python3 -O scripts/verify_webui_k202_integration.py \
+          python3 -O scripts/verify_webui_k21_main.py \
             --repo "${GITHUB_WORKSPACE}" \
             --summary "${LOGS_DIR}/summary.json" \
             --write-binding "${LOGS_DIR}/execution_binding.json"
           python3 scripts/test_webui_k202_visual.py \
             --compare-base 9e9ca6a15579634e9a01871d080a6f9d7e6d3fd6 \
             --out-dir "${LOGS_DIR}/visual"
-          python3 -O scripts/verify_webui_k202_integration.py \
+          pytest -v tests/e2e/test_webui_k202_gates.py -k "not test_g202_16_18_19_20_real_backend_ro_upload_and_m01_library" \
+            --junitxml="${LOGS_DIR}/junit-k202-gates.xml"
+          pytest -v tests/e2e/test_ms_physical_pairing_k201.py tests/e2e/test_r1731_webui_visual_branding_protection.py \
+            --junitxml="${LOGS_DIR}/junit-pairing-branding.xml"
+          pytest -v tests/e2e/test_webui_k201_gates.py -k "not test_g201_01" \
+            --junitxml="${LOGS_DIR}/junit-k201-gates.xml"
+          pytest -v tests/e2e/test_webui_k20_gates.py -k "not test_g20_01 and not test_g20_02" \
+            --junitxml="${LOGS_DIR}/junit-k20-gates.xml"
+          python3 -O scripts/verify_webui_k21_main.py \
             --repo "${GITHUB_WORKSPACE}" \
             --summary "${LOGS_DIR}/summary.json" \
             --binding "${LOGS_DIR}/execution_binding.json" \
             --expected-head "$(git rev-parse HEAD)" \
             --expected-tree "$(git rev-parse HEAD^{tree})" \
+            --verify-junit \
+              "${LOGS_DIR}/junit-k202-gates.xml" \
+              "${LOGS_DIR}/junit-pairing-branding.xml" \
+              "${LOGS_DIR}/junit-k201-gates.xml" \
+              "${LOGS_DIR}/junit-k20-gates.xml" \
             --verify-files \
               "${LOGS_DIR}/summary.json" \
               "${LOGS_DIR}/execution_binding.json" \
               "${LOGS_DIR}/visual/K202_VISUAL_DIFF_REPORT.json" \
               "${LOGS_DIR}/visual/K202_ICON_CANON.json" \
             | tee "${LOGS_DIR}/certification.json"
-          python3 -O scripts/verify_webui_k202_integration.py \
+          python3 -O scripts/verify_webui_k21_main.py \
             --verify-files \
               "${LOGS_DIR}/summary.json" \
               "${LOGS_DIR}/execution_binding.json" \
               "${LOGS_DIR}/certification.json" \
               "${LOGS_DIR}/visual/K202_VISUAL_DIFF_REPORT.json" \
               "${LOGS_DIR}/visual/K202_ICON_CANON.json"
-          pytest -v tests/e2e/test_webui_k202_gates.py tests/e2e/test_ms_physical_pairing_k201.py
-          pytest -v tests/e2e/test_webui_k201_gates.py -k "not test_g201_01"
-          pytest -v tests/e2e/test_webui_k20_gates.py -k "not test_g20_01 and not test_g20_02"
       - name: Upload mandatory K20.2 certification evidence
         if: success()
         uses: actions/upload-artifact@v4
