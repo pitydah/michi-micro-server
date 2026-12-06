@@ -2374,8 +2374,13 @@ function renderTracks(tracks,tableId,view={kind:'catalog',state:'idle'},queueTra
   if(AuthSession.state!=='authenticated'){renderEmpty(container,fluentIcon('lock'),t('auth.signin_required_title'),t('auth.signin_required_desc'),'auth.signin_required_title','auth.signin_required_desc');return;}
   if(view.state==='loading'||view.state==='idle'){renderEmpty(container,fluentIcon('clock'),t('common.loading'),'','common.loading');return;}
   if(view.state==='error'){renderEmpty(container,fluentIcon('warning'),t('common.error'),'','common.error');const b=document.createElement('button');b.type='button';b.className='btn btn-primary';b.textContent=t('common.retry');b.addEventListener('click',()=>view.kind==='search'?handleSearch(view.query):view.kind==='playlist'?openPlaylistTracks(view.id,view.name):loadTracks());container.append(b);return;}
-  if(!tracks?.length){renderEmpty(container,fluentIcon(view.kind==='catalog'?'library':'search'),view.kind==='catalog'?t('empty.library'):t('qh.music.no_results'),'');if(view.kind==='catalog'){
+  if(!tracks?.length){
     const isLib=container.id==='library-table',dashSetupVisible=container.id==='tracks-table'&&$('#qh-dashboard-setup')&&!$('#qh-dashboard-setup').hidden;
+    if(view.kind==='catalog'&&dashSetupVisible){
+      renderEmpty(container,fluentIcon('history'),t('empty.no_history'),t('qh.ui.choose_song'),'empty.no_history','qh.ui.choose_song');
+      return;
+    }
+    renderEmpty(container,fluentIcon(view.kind==='catalog'?'library':'search'),view.kind==='catalog'?t('empty.library'):t('qh.music.no_results'),'');if(view.kind==='catalog'){
     const items=dashSetupVisible?[]:isLib?[['qh.operation.import',()=>{showSection('settings');qhFindNavigate('library','#settings-file-input');}]]:[['qh.operation.scan',()=>{showSection('scan');handleScan();}],['qh.operation.import',()=>{showSection('settings');qhFindNavigate('library','#settings-file-input');}]];
     if(items.length){const actions=document.createElement('div');actions.className='qh-empty-actions';for(const [key,fn] of items){const b=document.createElement('button');b.type='button';b.className='btn btn-ghost';b.textContent=t(key);b.addEventListener('click',()=>{if(AuthSession.state==='authenticated'&&b.isConnected)fn();});actions.append(b);}container.append(actions);}
   }return;}
@@ -2481,7 +2486,7 @@ function qhRenderScan() {
     const result=allowed?qhScanResult:null;
     let text=result?t('qh.scan.'+result.state,{scanned:result.scanned,saved:result.saved}):'';
     if(result?.state==='reported'&&result.scanned===0&&result.saved===0&&scanPathsText&&scanPathsText!=='--'&&scanPathsText!=='—'){
-      text+=' · '+t('qh.ui.music_paths')+': '+scanPathsText;
+      text+=' · '+t('qh.ui.music_paths')+': '+scanPathsText+' · '+t('settings.supported_formats')+': FLAC, WAV, MP3, AAC, OGG, OPUS, M4A';
     }
     el.textContent=text;
     el.dataset.state=result?.state||'idle';
@@ -5855,7 +5860,19 @@ function qhRenderSettings() {
     const observedMessage=t(message,{active:activeText,saved:savedText});
     if (draft) message = qhSettingsBusy ? 'qh.settings.saving' : draft.error ? 'qh.settings.error' : 'qh.settings.unverified';
     const focusAction=status.contains(document.activeElement)?document.activeElement.dataset.qhSettingAction:null;
-    status.textContent = t(message,{active:activeText,saved:savedText})+(draft&&draft.error?' '+observedMessage:'');
+    const confirmedEqual = state.known && !state.locked && !state.pending && !state.different && !draft && JSON.stringify(activeValue) === JSON.stringify(state.saved);
+    if (confirmedEqual) {
+      const compactText = (state.preference && key === 'theme' && activeValue === 'system' && typeof resolvedTheme === 'function')
+        ? activeText + ' (' + qhValueText('theme', resolvedTheme('system'), el) + ')'
+        : activeText;
+      status.textContent = compactText;
+      status.title = observedMessage;
+      status.dataset.synced = 'true';
+    } else {
+      status.textContent = t(message,{active:activeText,saved:savedText})+(draft&&draft.error?' '+observedMessage:'');
+      status.removeAttribute('title');
+      delete status.dataset.synced;
+    }
     if(key==='scrobble_enabled'&&state.known)status.append(document.createTextNode(' '+t('qh.settings.scrobble_'+qhScrobbleEvidence(qhSettings,qhScrobbleObserved))));
     status.dataset.state = draft?.error ? 'error' : state.pending || state.locked ? 'notice' : 'neutral';
     if (draft && !qhSettingsBusy) {

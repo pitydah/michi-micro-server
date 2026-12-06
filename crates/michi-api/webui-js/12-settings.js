@@ -535,7 +535,19 @@ function qhRenderSettings() {
     const observedMessage=t(message,{active:activeText,saved:savedText});
     if (draft) message = qhSettingsBusy ? 'qh.settings.saving' : draft.error ? 'qh.settings.error' : 'qh.settings.unverified';
     const focusAction=status.contains(document.activeElement)?document.activeElement.dataset.qhSettingAction:null;
-    status.textContent = t(message,{active:activeText,saved:savedText})+(draft&&draft.error?' '+observedMessage:'');
+    const confirmedEqual = state.known && !state.locked && !state.pending && !state.different && !draft && JSON.stringify(activeValue) === JSON.stringify(state.saved);
+    if (confirmedEqual) {
+      const compactText = (state.preference && key === 'theme' && activeValue === 'system' && typeof resolvedTheme === 'function')
+        ? activeText + ' (' + qhValueText('theme', resolvedTheme('system'), el) + ')'
+        : activeText;
+      status.textContent = compactText;
+      status.title = observedMessage;
+      status.dataset.synced = 'true';
+    } else {
+      status.textContent = t(message,{active:activeText,saved:savedText})+(draft&&draft.error?' '+observedMessage:'');
+      status.removeAttribute('title');
+      delete status.dataset.synced;
+    }
     if(key==='scrobble_enabled'&&state.known)status.append(document.createTextNode(' '+t('qh.settings.scrobble_'+qhScrobbleEvidence(qhSettings,qhScrobbleObserved))));
     status.dataset.state = draft?.error ? 'error' : state.pending || state.locked ? 'notice' : 'neutral';
     if (draft && !qhSettingsBusy) {

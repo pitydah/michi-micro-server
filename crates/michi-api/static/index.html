@@ -145,7 +145,7 @@
                 </div>
             </div>
             <div class="panel qh-dashboard-setup" id="qh-dashboard-setup" hidden>
-                <h3 data-i18n="empty.library">Library empty</h3>
+                <h3 data-i18n="qh.operation.scan">Update library</h3>
                 <div class="qh-empty-actions">
                     <button type="button" class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
                     <button type="button" class="btn btn-ghost" data-qh-click="show-section-settings-qh-find-navigate-library-settings-file-input" data-i18n="qh.operation.import">Import music</button>
@@ -194,9 +194,8 @@
         <section class="section-page hidden" id="page-scan">
             <div class="hero"><h2 data-i18n="hero.scan">Library Scan</h2><p data-i18n="hero.scan_sub">Manage music scanning</p></div>
             <div class="panel">
-                <div class="panel-header" data-i18n="qh.operation.scan">Scan Control</div>
-                <div class="panel-row">
-                    <span class="panel-label"></span>
+                <div class="panel-header" data-i18n="nav.scan">Scan</div>
+                <div class="panel-row qh-scan-control-row">
                     <button class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
                 </div>
                 <div class="qh-scan-result" role="status" aria-live="polite"></div>
@@ -441,7 +440,7 @@
             </div>
             <div class="panel">
                 <div class="panel-header" data-i18n="broadcast.add_source">Add Source</div>
-                <div class="panel-row">
+                <div class="panel-row qh-inline-form-row">
                     <label for="source-url-input" class="panel-label" data-i18n="qh.ui.source_url">URL</label>
                     <input type="url" id="source-url-input" class="panel-input qh-control-xl" placeholder="Paste radio stream, podcast RSS or audio URL here..." data-i18n="qh.legacy.source_hint">
                     <button type="button" class="btn btn-primary btn-sm" id="qh-add-source" data-qh-click="add-source" data-i18n="common.add">Add</button>
@@ -821,7 +820,7 @@
                             <p data-i18n="qh.service.webhook_help">The destination may contain secrets and is not displayed. Testing sends a real request.</p>
                             <p id="qh-webhook-state" role="status">—</p>
                             <div class="panel-row"><label for="webhook-url" class="panel-label" data-i18n="qh.service.destination">URL</label><input type="password" id="webhook-url" autocomplete="off" disabled class="panel-input" placeholder="https://example.com/hook"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" data-qh-click="set-webhook" disabled data-i18n="qh.service.save">Set</button><button class="btn btn-ghost btn-sm" data-qh-click="test-webhook" disabled data-i18n="qh.service.test">Test</button><button class="btn btn-ghost btn-sm" data-qh-click="delete-webhook" disabled hidden data-i18n="qh.service.remove">Clear</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><div class="qh-wrap-actions"><button class="btn btn-primary btn-sm" data-qh-click="set-webhook" disabled data-i18n="qh.service.save">Set</button><button class="btn btn-ghost btn-sm" data-qh-click="test-webhook" disabled data-i18n="qh.service.test">Test</button><button class="btn btn-ghost btn-sm" data-qh-click="delete-webhook" disabled hidden data-i18n="qh.service.remove">Clear</button></div></div>
                             <div id="webhook-status" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                         <div class="panel">

@@ -1641,6 +1641,12 @@ body[data-qh-player="detail"] .np-cover { max-width:280px; align-self:center; }
 .qh-pin-id,.qh-pin-meta{color:var(--text-3)}.qh-pin-meta{margin-top:3px}.qh-pin-cleared{color:var(--text-dim)}
 .qh-pin-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 .qh-pin-actions button,.qh-enrollment-actions button{min-height:44px;max-width:100%}
+/* K20.1 A02/A05: aligned scan & inline form rows without displacing CTAs */
+.qh-scan-control-row { justify-content: flex-start; gap: var(--qh-space-3,12px); flex-wrap: wrap; }
+.qh-inline-form-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--qh-space-2,8px) var(--qh-space-3,12px); }
+.qh-inline-form-row .panel-label { flex: 0 0 auto; min-width: 72px; }
+.qh-inline-form-row .panel-input { flex: 1 1 240px; min-width: 0; max-width: 100%; }
+.qh-inline-form-row .btn { flex: 0 0 auto; min-height: 44px; }
 
 /* WUI-K15-DEV12: fill missing semantic aliases and preserve mask icons in forced colors. */
 :root, [data-theme="light"] { --bg-card:var(--qh-surface); --bg-input:var(--qh-raised); --text-1:var(--qh-text); }
