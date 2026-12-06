@@ -1,6 +1,7 @@
 //! Runtime projection of canonical product truth.
 //! Product maturity is governed by spec/v1/product-truth.json.
 
+use michi_core::{AudioFormatPolicy, ResourceProfile};
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
@@ -291,6 +292,35 @@ const ALWAYS_ON_FEATURES: &[(&str, &str, &str, FeatureMaturity, EvidenceLevel)] 
 
 const DISABLED_FEATURES: &[(&str, &str, &str, FeatureMaturity, EvidenceLevel)] = &[];
 
+/// Determines if at least one legitimate runtime transcode path is currently available.
+///
+/// Effective transcoding requires:
+/// 1. FFmpeg binary available on host (`ffmpeg_available`).
+/// 2. Streaming capability is enabled (`streaming_enabled`).
+/// 3. Transcoding module is not administratively disabled (`!transcode_disabled`).
+/// 4. Active resource profile permits at least one concurrent transcode worker
+///    (`resource_profile.max_transcodes() > 0`; e.g., `ResourceProfile::Eco` sets `0`
+///    and `/api/v1/stream` returns `TRANSCODING_DISABLED`).
+/// 5. Active audio format policy does not forbid transcoding
+///    (`format_policy != AudioFormatPolicy::DirectPlay`, where `/api/v1/stream`
+///    returns `TRANSCODING_FORBIDDEN_BY_POLICY`).
+///
+/// Note: `AudioFormatPolicy::LosslessOnly` remains permitted because lossless
+/// transformation paths (e.g., PCM/WAV) stay viable.
+pub fn effective_transcode_available(
+    ffmpeg_available: bool,
+    streaming_enabled: bool,
+    transcode_disabled: bool,
+    resource_profile: ResourceProfile,
+    format_policy: AudioFormatPolicy,
+) -> bool {
+    ffmpeg_available
+        && streaming_enabled
+        && !transcode_disabled
+        && resource_profile.max_transcodes() > 0
+        && format_policy != AudioFormatPolicy::DirectPlay
+}
+
 impl ServerCapabilities {
     pub async fn from_state(state: &AppState) -> Self {
         let disabled = state.disabled_modules.read().await;
@@ -321,10 +351,14 @@ impl ServerCapabilities {
         let receivers_enabled = !disabled.contains("receivers");
         let rooms_enabled = !disabled.contains("rooms");
         let multiroom_enabled = rooms_enabled && receivers_enabled;
-        let transcoding_ready = ffmpeg
-            && streaming_enabled
-            && !disabled.contains("transcoding")
-            && !disabled.contains("transcode");
+        let transcode_disabled = disabled.contains("transcoding") || disabled.contains("transcode");
+        let transcoding_ready = effective_transcode_available(
+            ffmpeg,
+            streaming_enabled,
+            transcode_disabled,
+            state.config.resource_profile,
+            state.config.format_policy,
+        );
 
         // Single authoritative runtime capability projection governed by michi-link
         let canonical = michi_identity::CanonicalServerCapabilities::from_runtime_state(
@@ -432,7 +466,7 @@ impl ServerCapabilities {
         features.push(ServerFeature {
             name: "transcoding",
             version: "1.0",
-            description: "On-the-fly audio transcoding (requires FFmpeg and active stream module)",
+            description: "On-the-fly audio transcoding (requires FFmpeg, active stream/transcoding module, resource profile > 0 transcode workers, and non-DirectPlay format policy)",
             enabled: transcoding_ready,
             maturity: canonical_maturity("transcode", FeatureMaturity::Stable),
             evidence: if transcoding_ready {
@@ -576,5 +610,75 @@ impl ServerCapabilities {
             true,
         );
         map
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_effective_transcode_available_matrix() {
+        assert!(effective_transcode_available(
+            true,
+            true,
+            false,
+            ResourceProfile::Balanced,
+            AudioFormatPolicy::StandardOnly,
+        ));
+        assert!(effective_transcode_available(
+            true,
+            true,
+            false,
+            ResourceProfile::Balanced,
+            AudioFormatPolicy::LosslessOnly,
+        ));
+        assert!(effective_transcode_available(
+            true,
+            true,
+            false,
+            ResourceProfile::Performance,
+            AudioFormatPolicy::StandardOnly,
+        ));
+        // ResourceProfile::Eco has max_transcodes() == 0 -> must report false
+        assert!(!effective_transcode_available(
+            true,
+            true,
+            false,
+            ResourceProfile::Eco,
+            AudioFormatPolicy::StandardOnly,
+        ));
+        // AudioFormatPolicy::DirectPlay forbids transcoding -> must report false
+        assert!(!effective_transcode_available(
+            true,
+            true,
+            false,
+            ResourceProfile::Balanced,
+            AudioFormatPolicy::DirectPlay,
+        ));
+        // Missing FFmpeg -> false
+        assert!(!effective_transcode_available(
+            false,
+            true,
+            false,
+            ResourceProfile::Balanced,
+            AudioFormatPolicy::StandardOnly,
+        ));
+        // Disabled stream module -> false
+        assert!(!effective_transcode_available(
+            true,
+            false,
+            false,
+            ResourceProfile::Balanced,
+            AudioFormatPolicy::StandardOnly,
+        ));
+        // Administratively disabled transcoding -> false
+        assert!(!effective_transcode_available(
+            true,
+            true,
+            true,
+            ResourceProfile::Balanced,
+            AudioFormatPolicy::StandardOnly,
+        ));
     }
 }
