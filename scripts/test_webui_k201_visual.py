@@ -223,9 +223,9 @@ def main():
             mosaics = {}
             if args.compare_base:
                 import test_webui_k20_visual as k20v
-                old_static = k20v.STATIC
+                old_static = k20v.STATIC_DIR
                 try:
-                    k20v.STATIC = args.compare_base / "crates/michi-api/static"
+                    k20v.STATIC_DIR = args.compare_base / "crates/michi-api/static"
                     st_base = FixtureState()
                     httpd_b, port_b = start_server(st_base)
                     try:
@@ -233,7 +233,7 @@ def main():
                     finally:
                         httpd_b.shutdown()
                 finally:
-                    k20v.STATIC = old_static
+                    k20v.STATIC_DIR = old_static
 
                 diff_dir = args.out_dir / "diff"
                 diff_dir.mkdir(parents=True, exist_ok=True)
