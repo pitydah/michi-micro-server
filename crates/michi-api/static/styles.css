@@ -1648,6 +1648,22 @@ body[data-qh-player="detail"] .np-cover { max-width:280px; align-self:center; }
 .qh-inline-form-row .panel-input { flex: 1 1 240px; min-width: 0; max-width: 100%; }
 .qh-inline-form-row .btn { flex: 0 0 auto; min-height: 44px; }
 
+/* K20.1 A07: 3-area task-oriented Michi Link architecture within Quiet Hi-Fi canon */
+.qh-link-area { display: grid; gap: var(--qh-space-3,12px); margin-bottom: var(--qh-space-5,24px); min-width: 0; }
+.qh-link-area-header { margin-bottom: var(--qh-space-1,4px); }
+.qh-link-area-header h3 { display: inline-flex; align-items: center; gap: var(--qh-space-2,8px); font-size: var(--qh-type-section,1.25rem); font-weight: 600; margin: 0; }
+.qh-link-area-header .ui-icon { color: var(--qh-accent,var(--primary)); width: 20px; height: 20px; flex: none; }
+.qh-link-connect-grid, .qh-link-devices-grid, .qh-link-diag-grid { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--qh-space-4,16px); min-width: 0; }
+#page-michilink .qh-link-area .panel { margin-bottom: 0; min-width: 0; }
+.qh-link-card-primary { border-color: color-mix(in srgb, var(--qh-accent,var(--primary)) 35%, var(--qh-divider,var(--border))); }
+.qh-link-legacy-compat { border-style: dashed; }
+#page-michilink .pairing-subpanel-header h4 { font-size: var(--qh-type-heading,1.0625rem); font-weight: 600; margin: 0; }
+#page-michilink .pairing-subpanel-header .panel-header { margin-bottom: 0; }
+@media (min-width: 1024px) {
+  .qh-link-connect-grid { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); align-items: start; }
+  .qh-link-devices-grid, .qh-link-diag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+
 /* WUI-K15-DEV12: fill missing semantic aliases and preserve mask icons in forced colors. */
 :root, [data-theme="light"] { --bg-card:var(--qh-surface); --bg-input:var(--qh-raised); --text-1:var(--qh-text); }
 @media (forced-colors:active) {

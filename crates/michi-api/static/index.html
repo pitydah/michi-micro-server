@@ -209,133 +209,165 @@
         <!-- Michi Link -->
         <section class="section-page hidden" id="page-michilink">
             <div class="hero"><h2 data-i18n="hero.michilink">Michi Link</h2><p data-i18n="qh.link.intro">Connect and manage devices.</p></div>
-            <!-- Primary Panel: Michi Home — Vincular dispositivo (R1.7.3 S3 / S5 / S6) -->
-            <div class="panel" id="home-pairing-panel">
-                <div class="panel-header" data-i18n="qh.compat.home_title">Michi Home — Connect a device</div>
-                <p data-i18n="qh.compat.home_help">Authorize a device with the administrative Home QR over HTTPS. Discovery alone does not grant access.</p>
-                <div id="home-pairing-diagnostic" class="pairing-banner hidden" role="status" aria-live="polite"></div>
 
-                <div class="pairing-actions">
-                    <button type="button" class="btn btn-primary" id="btn-home-qr-generate" data-qh-click="generate-home-enrollment-qr" data-i18n="qh.compat.home_generate">Generate Home QR</button>
-                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-regenerate" data-i18n="qh.compat.home_regenerate">Regenerate Home QR</button>
-                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-close" data-i18n="qh.compat.home_close">Close QR</button>
-                    <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-copy" data-i18n="qh.compat.home_copy">Copy Home JSON</button>
-                    <span id="home-qr-copy-status" class="copy-status-bubble" role="status" aria-live="polite"></span>
+            <!-- Area 1: Connect a device (Primary recommended Home QR + Mobile-initiated PIN) -->
+            <div class="qh-link-area qh-link-area-connect" data-qh-link-area="connect">
+                <div class="section-header qh-link-area-header">
+                    <h3><span class="ui-icon fluent-link" aria-hidden="true"></span><span data-i18n="qh.compat.home_title">Michi Home — Connect a device</span></h3>
                 </div>
+                <div class="qh-link-connect-grid">
+                    <!-- Recommended method: Michi Home Administrative Enrollment QR & Pending Approvals -->
+                    <div class="panel qh-link-card-primary" id="home-pairing-panel">
+                        <div class="panel-header" data-i18n="qh.compat.home_title">Michi Home — Connect a device</div>
+                        <p class="qh-link-help" data-i18n="qh.compat.home_help">Authorize a device with the administrative Home QR over HTTPS. Discovery alone does not grant access.</p>
+                        <div id="home-pairing-diagnostic" class="pairing-banner hidden" role="status" aria-live="polite"></div>
 
-                <div id="home-qr-container" class="home-qr-layout hidden">
-                    <div class="home-qr-frame">
-                        <div class="home-qr-canvas" id="home-qr-svg-wrap">
-                            <img id="home-qr-img" src="" alt="Administrative Michi Home QR" data-i18n-alt="qh.compat.home_qr_alt">
+                        <div class="pairing-actions">
+                            <button type="button" class="btn btn-primary" id="btn-home-qr-generate" data-qh-click="generate-home-enrollment-qr" data-i18n="qh.compat.home_generate">Generate Home QR</button>
+                            <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-regenerate" data-i18n="qh.compat.home_regenerate">Regenerate Home QR</button>
+                            <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-close" data-i18n="qh.compat.home_close">Close QR</button>
+                            <button type="button" class="btn btn-ghost hidden" id="btn-home-qr-copy" data-i18n="qh.compat.home_copy">Copy Home JSON</button>
+                            <span id="home-qr-copy-status" class="copy-status-bubble" role="status" aria-live="polite"></span>
                         </div>
-                        <div class="qr-countdown" id="home-qr-countdown" role="status" aria-live="off">--</div>
+
+                        <div id="home-qr-container" class="home-qr-layout hidden">
+                            <div class="home-qr-frame">
+                                <div class="home-qr-canvas" id="home-qr-svg-wrap">
+                                    <img id="home-qr-img" src="" alt="Administrative Michi Home QR" data-i18n-alt="qh.compat.home_qr_alt">
+                                </div>
+                                <div class="qr-countdown" id="home-qr-countdown" role="status" aria-live="off">--</div>
+                            </div>
+                            <div class="home-qr-meta">
+                                <p data-i18n="qh.compat.home_scan">Scan the Home QR in Michi Music Mobile, then explicitly approve the request below.</p>
+                                <div class="panel-row">
+                                    <span class="panel-label" data-i18n="qh.diag.pinned_url">Pinned URL</span>
+                                    <span class="panel-mono" id="home-qr-pinned-url">--</span>
+                                </div>
+                                <div class="panel-row">
+                                    <span class="panel-label" data-i18n="qh.compat.home_spki">TLS SPKI fingerprint (not a numeric PIN)</span>
+                                    <span class="panel-mono" id="home-qr-spki">--</span>
+                                </div>
+                                <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary>
+                                <div class="panel-row">
+                                    <span class="panel-label" data-i18n="qh.diag.protocol">Protocol</span>
+                                    <span class="panel-mono" id="home-qr-type">—</span>
+                                </div>
+                                <div class="panel-row">
+                                    <span class="panel-label" data-i18n="qh.compat.home_id">Home identity</span>
+                                    <span class="panel-mono" id="home-qr-home-id">--</span>
+                                </div>
+                                <div class="panel-row">
+                                    <span class="panel-label" data-i18n="qh.ui.server_id">Server ID</span>
+                                    <span class="panel-mono" id="home-qr-source-id">--</span>
+                                </div>
+                                </details>
+                            </div>
+                        </div>
+
+                        <!-- Step 2: Pending Home Enrollment Requests (inline right below QR for zero discontinuity) -->
+                        <div class="pairing-subpanel" id="home-pending-enrollments-section">
+                            <div class="pairing-subpanel-header">
+                                <h4 data-i18n="qh.compat.pending_title">Pending Home requests</h4>
+                                <button type="button" class="btn btn-sm btn-ghost" id="btn-home-pending-refresh" data-qh-click="refresh-home-enrollment-requests" data-i18n="qh.compat.pending_refresh">Refresh requests</button>
+                            </div>
+                            <div id="home-enrollment-feedback" class="pairing-banner hidden" role="status" aria-live="polite"></div>
+                            <div id="home-pending-enrollments-list">
+                                <p class="qh-muted-help" data-i18n="qh.compat.pending_help">Refresh to review pending requests over HTTPS.</p>
+                            </div>
+                        </div>
                     </div>
-                    <div class="home-qr-meta">
-                        <p data-i18n="qh.compat.home_scan">Scan the Home QR in Michi Music Mobile, then explicitly approve the request below.</p>
+
+                    <!-- Alternative method: Mobile-initiated Numeric PIN (SERVER_CODE, secondary refresh) -->
+                    <div class="panel qh-link-card-secondary" id="pin-pairing-panel">
+                        <div class="panel-header" data-i18n="qh.compat.pin_title">Numeric PIN pairing</div>
+                        <p class="qh-link-help" data-i18n="qh.compat.pin_help">In Michi Music Mobile, choose this server and start PIN pairing. The six-digit one-use code appears here once requested (never in the client start response, and never grants Home or AirCat membership).</p>
+                        <div class="pairing-actions">
+                            <button type="button" class="btn btn-ghost" id="btn-pin-sessions-refresh" data-qh-click="load-pairing-sessions" data-i18n="qh.compat.pin_refresh">Check PIN requests</button>
+                        </div>
+                        <div id="pin-sessions-list" role="status" aria-live="polite">
+                            <p class="qh-muted-help" data-i18n="qh.compat.pin_initial">Waiting for a PIN request from Michi Music Mobile over HTTPS. Refresh only checks existing requests.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Area 2: My devices (Home members vs Conventional/Legacy devices — distinct authorities preserved) -->
+            <div class="qh-link-area qh-link-area-devices" data-qh-link-area="devices">
+                <div class="section-header qh-link-area-header">
+                    <h3><span class="ui-icon fluent-devices" aria-hidden="true"></span><span data-i18n="qh.compat.roster_title">Michi Home devices</span></h3>
+                </div>
+                <div class="qh-link-devices-grid">
+                    <div class="panel" id="michilink-home-roster-section">
+                        <div class="pairing-subpanel-header">
+                            <div class="panel-header" data-i18n="qh.compat.roster_title">Michi Home devices</div>
+                            <button type="button" class="btn btn-sm btn-ghost" id="btn-michilink-roster-refresh" data-qh-click="refresh-home-roster" data-i18n="qh.compat.roster_refresh">Refresh Home devices</button>
+                        </div>
+                        <p class="qh-link-help" data-i18n="qh.compat.roster_help">Discovered, pending, authorized, authenticated and revoked are different states.</p>
+                        <div id="michilink-home-roster-list">
+                            <p class="qh-muted-help" data-i18n="qh.compat.admin_help">Sign in as an administrator over HTTPS to manage Home and PIN requests.</p>
+                        </div>
+                    </div>
+                    <div class="panel qh-link-legacy-devices">
+                        <div class="pairing-subpanel-header">
+                            <div class="panel-header" data-i18n="qh.compat.legacy_devices">Legacy paired devices</div>
+                            <button type="button" class="btn btn-sm btn-ghost" data-qh-click="load-ecosystem-devices" data-i18n="qh.link.refresh">Refresh devices</button>
+                        </div>
+                        <p class="qh-link-help" data-i18n="qh.link.devices.help">Recent activity is not proof of a current connection.</p>
+                        <div id="ecosystem-devices" class="panel-result" aria-live="polite"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Area 3: Diagnostics, security & legacy compatibility (progressive disclosure) -->
+            <div class="qh-link-area qh-link-area-diagnostics" data-qh-link-area="diagnostics">
+                <div class="section-header qh-link-area-header">
+                    <h3><span class="ui-icon fluent-lock" aria-hidden="true"></span><span data-i18n="qh.link.diagnostics">Connection diagnostics</span></h3>
+                </div>
+                <div class="qh-link-diag-grid">
+                    <div class="panel">
+                        <div class="panel-header" data-i18n="qh.link.address">Server address</div>
+                        <div class="copy-field"><input id="server-url-input" value="" readonly aria-label="Server URL" data-i18n-label="qh.ui.server_url"><button class="btn btn-sm btn-ghost" data-qh-click="copy-server-url" data-i18n="common.copy">Copy</button></div>
                         <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary>
-                        <div class="panel-row">
-                            <span class="panel-label" data-i18n="qh.diag.protocol">Protocol</span>
-                            <span class="panel-mono" id="home-qr-type">—</span>
-                        </div>
-                        <div class="panel-row">
-                            <span class="panel-label" data-i18n="qh.compat.home_id">Home identity</span>
-                            <span class="panel-mono" id="home-qr-home-id">--</span>
-                        </div>
-                        <div class="panel-row">
-                            <span class="panel-label" data-i18n="qh.ui.server_id">Server ID</span>
-                            <span class="panel-mono" id="home-qr-source-id">--</span>
-                        </div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.ui.server_id">Server ID</span><span class="panel-mono" id="server-info-id">--</span></div>
+                            <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.api_version">API Version</span><span>v1</span></div>
+                            <div class="feature-grid" id="features-grid"></div>
                         </details>
-                        <div class="panel-row">
-                            <span class="panel-label" data-i18n="qh.diag.pinned_url">Pinned URL</span>
-                            <span class="panel-mono" id="home-qr-pinned-url">--</span>
+                    </div>
+                    <div class="panel" id="aircat-producer-panel">
+                        <div class="pairing-subpanel-header">
+                            <div class="panel-header" data-i18n="qh.link.aircat">File transfer and security</div>
+                            <button class="btn btn-sm btn-ghost" data-qh-click="load-air-cat-status" data-i18n="qh.link.inspect">Inspect AirCat and TLS</button>
                         </div>
-                        <div class="panel-row">
-                            <span class="panel-label" data-i18n="qh.compat.home_spki">TLS SPKI fingerprint (not a numeric PIN)</span>
-                            <span class="panel-mono" id="home-qr-spki">--</span>
+                        <p id="qh-aircat-summary" role="status" class="panel-result"></p>
+                        <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="aircat-status-panel" class="panel-result"></div></details>
+                    </div>
+                    <div class="panel" id="discovery-readiness-panel">
+                        <div class="pairing-subpanel-header">
+                            <div class="panel-header" data-i18n="qh.compat.discovery_title">LAN discovery diagnostics</div>
+                            <button type="button" class="btn btn-sm btn-ghost" data-qh-click="load-discovery-diagnostics" data-i18n="qh.compat.discovery_inspect">Inspect discovery</button>
                         </div>
+                        <p class="qh-link-help" data-i18n="qh.compat.discovery_help">Inspect Whisker, mDNS, selected interfaces and container isolation.</p>
+                        <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="discovery-status-panel" class="panel-result qh-link-result"><p class="qh-link-help" data-i18n="qh.compat.discovery_initial">Check whether LAN discovery is operational; this does not prove client connectivity.</p></div></details>
+                    </div>
+                    <div class="panel">
+                        <div class="pairing-subpanel-header">
+                            <div class="panel-header" data-i18n="qh.link.diagnostics">Connection diagnostics</div>
+                            <button class="btn btn-sm btn-ghost" data-qh-click="test-michi-link" data-i18n="qh.link.test">Check server</button>
+                        </div>
+                        <p id="qh-link-test-summary" role="status" class="panel-result"></p>
+                        <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="michilink-self-test-results" class="panel-result"></div></details>
                     </div>
                 </div>
-
-                <!-- Step 2: Pending Home Enrollment Requests (Explicit Approval) -->
-                <div class="pairing-subpanel" id="home-pending-enrollments-section">
-                    <div class="pairing-subpanel-header">
-                        <h3 data-i18n="qh.compat.pending_title">Pending Home requests</h3>
-                        <button type="button" class="btn btn-sm btn-ghost" id="btn-home-pending-refresh" data-qh-click="refresh-home-enrollment-requests" data-i18n="qh.compat.pending_refresh">Refresh requests</button>
-                    </div>
-                    <div id="home-enrollment-feedback" class="pairing-banner hidden" role="status" aria-live="polite"></div>
-                    <div id="home-pending-enrollments-list">
-                        <p class="qh-muted-help" data-i18n="qh.compat.pending_help">Refresh to review pending requests over HTTPS.</p>
+                <div class="panel qh-link-pair qh-link-legacy-compat" id="qr-pairing-panel">
+                    <div class="panel-header" data-i18n="qh.compat.legacy_qr">LEGACY · NO HOME / NO AIRCAT</div>
+                    <p class="qh-link-help" data-i18n="qh.compat.legacy_help">Legacy pairing does not grant Home membership or AirCat access.</p>
+                    <div id="qr-empty" class="qr-empty"><button type="button" class="btn btn-ghost" id="qh-qr-generate" data-qh-click="generate-qr" data-i18n="qh.compat.legacy_generate">Generate Legacy QR Code</button></div>
+                    <div id="qr-code-container" class="qr-container">
+                        <div class="qr-svg" id="qr-svg"></div>
+                        <div class="qr-countdown" id="qr-countdown" role="status" aria-live="polite">—</div>
+                        <div class="qr-connected hidden" id="qr-connected"><span class="ui-icon fluent-check" aria-hidden="true"></span></div>
                     </div>
                 </div>
-
-                <!-- Step 3: Home Roster (Authorized / Authenticated / Revoked) -->
-                <div class="pairing-subpanel" id="michilink-home-roster-section">
-                    <div class="pairing-subpanel-header">
-                        <h3 data-i18n="qh.compat.roster_title">Michi Home devices</h3>
-                        <button type="button" class="btn btn-sm btn-ghost" id="btn-michilink-roster-refresh" data-qh-click="refresh-home-roster" data-i18n="qh.compat.roster_refresh">Refresh Home devices</button>
-                    </div>
-                    <p data-i18n="qh.compat.roster_help">Discovered, pending, authorized, authenticated and revoked are different states.</p>
-                    <div id="michilink-home-roster-list">
-                        <p class="qh-muted-help" data-i18n="qh.compat.admin_help">Sign in as an administrator over HTTPS to manage Home and PIN requests.</p>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Secondary Panel: SERVER_CODE Numeric PIN Administration (HTTPS Admin Only — R1.7.3 S2) -->
-            <div class="panel" id="pin-pairing-panel">
-                <div class="panel-header" data-i18n="qh.compat.pin_title">Numeric PIN pairing</div>
-                <p data-i18n="qh.compat.pin_help">A six-digit one-use PIN is generated when a client starts pairing; it is not sent to the client in the start response and is not a TLS fingerprint. (SERVER_CODE)</p>
-                <div class="pairing-actions">
-                    <button type="button" class="btn btn-primary" id="btn-pin-sessions-refresh" data-qh-click="load-pairing-sessions" data-i18n="qh.compat.pin_refresh">Refresh PIN sessions</button>
-                </div>
-                <div id="pin-sessions-list" role="status" aria-live="polite">
-                    <p class="qh-muted-help" data-i18n="qh.compat.pin_initial">Refresh active PIN requests from an administrative HTTPS session.</p>
-                </div>
-            </div>
-
-            <div class="panel qh-link-pair" id="qr-pairing-panel">
-                <div class="panel-header" data-i18n="qh.compat.legacy_qr">LEGACY · NO HOME / NO AIRCAT</div>
-                <p data-i18n="qh.compat.legacy_help">Legacy pairing does not grant Home membership or AirCat access.</p>
-                <div id="qr-empty" class="qr-empty"><button type="button" class="btn btn-primary" id="qh-qr-generate" data-qh-click="generate-qr" data-i18n="qh.compat.legacy_generate">Generate Legacy QR Code</button></div>
-                <div id="qr-code-container" class="qr-container">
-                    <div class="qr-svg" id="qr-svg"></div>
-                    <div class="qr-countdown" id="qr-countdown" role="status" aria-live="polite">—</div>
-                    <div class="qr-connected hidden" id="qr-connected"><span class="ui-icon fluent-check" aria-hidden="true"></span></div>
-                </div>
-            </div>
-            <div class="panel">
-                <div class="panel-header" data-i18n="qh.compat.legacy_devices">Legacy paired devices</div>
-                <p data-i18n="qh.link.devices.help">Recent activity is not proof of a current connection.</p>
-                <button type="button" class="btn btn-ghost" data-qh-click="load-ecosystem-devices" data-i18n="qh.link.refresh">Refresh devices</button>
-                <div id="ecosystem-devices" class="panel-result" aria-live="polite"></div>
-            </div>
-            <div class="panel">
-                <div class="panel-header" data-i18n="qh.link.address">Server address</div>
-                <div class="copy-field"><input id="server-url-input" value="" readonly aria-label="Server URL" data-i18n-label="qh.ui.server_url"><button class="btn btn-sm btn-ghost" data-qh-click="copy-server-url" data-i18n="common.copy">Copy</button></div>
-                <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary>
-                    <div class="panel-row"><span class="panel-label" data-i18n="qh.ui.server_id">Server ID</span><span class="panel-mono" id="server-info-id">--</span></div>
-                    <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.api_version">API Version</span><span>v1</span></div>
-                    <div class="feature-grid" id="features-grid"></div>
-                </details>
-            </div>
-            <div class="panel" id="aircat-producer-panel">
-                <div class="panel-header" data-i18n="qh.link.aircat">File transfer and security</div>
-                <button class="btn btn-ghost" data-qh-click="load-air-cat-status" data-i18n="qh.link.inspect">Inspect AirCat and TLS</button>
-                <p id="qh-aircat-summary" role="status" class="panel-result"></p>
-                <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="aircat-status-panel" class="panel-result"></div></details>
-            </div>
-            <div class="panel" id="discovery-readiness-panel">
-                <div class="panel-header" data-i18n="qh.compat.discovery_title">LAN discovery diagnostics</div>
-                <p class="qh-link-help" data-i18n="qh.compat.discovery_help">Inspect Whisker, mDNS, selected interfaces and container isolation.</p>
-                <button type="button" class="btn btn-primary" data-qh-click="load-discovery-diagnostics" data-i18n="qh.compat.discovery_inspect">Inspect discovery</button>
-                <div id="discovery-status-panel" class="panel-result qh-link-result"><p class="qh-link-help" data-i18n="qh.compat.discovery_initial">Check whether LAN discovery is operational; this does not prove client connectivity.</p></div>
-            </div>
-            <div class="panel">
-                <div class="panel-header" data-i18n="qh.link.diagnostics">Connection diagnostics</div>
-                <button class="btn btn-ghost" data-qh-click="test-michi-link" data-i18n="qh.link.test">Check server</button>
-                <p id="qh-link-test-summary" role="status" class="panel-result"></p>
-                <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="michilink-self-test-results" class="panel-result"></div></details>
             </div>
         </section>
 
