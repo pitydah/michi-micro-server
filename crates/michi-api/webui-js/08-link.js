@@ -294,6 +294,7 @@ async function refreshHomeEnrollmentRequests() {
   bindMichiHomeQrControls();
   var reqSeq = ++_homeEnrollmentsReqSeq;
   var authEpoch = _authEpoch;
+  var authGen = AuthSession.generation;
   var listEl = $('#home-pending-enrollments-list');
   if (!qhHomeAdmin() || !canPerformProtectedAction()) {
     if (listEl) qhLocaleText(listEl,'qh.compat.admin_help');
@@ -305,7 +306,7 @@ async function refreshHomeEnrollmentRequests() {
 
   try {
     var st = await MichiAPI.aircatStatus();
-    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
     if (st?.tls_configured!==true||st.tls_listener_ready!==true) {
       setHomePairingDiagnostic('warn', qhLocaleKey('qh.compat.home_tls_setup'));
       if (listEl) qhLocaleText(listEl,'qh.compat.home_tls_setup');
@@ -313,8 +314,14 @@ async function refreshHomeEnrollmentRequests() {
     }
 
     var pendRes = await MichiAPI.homePendingEnrollments();
-    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
     var requests = qhDeviceRows(pendRes,'requests');
+    var seenValidation = new Set();
+    for (var vi = 0; vi < requests.length; vi++) {
+      var vrid = typeof requests[vi].request_id === 'string' ? requests[vi].request_id.trim() : '';
+      if (!vrid || seenValidation.has(vrid)) throw Error('Invalid or duplicate Home enrollment request_id');
+      seenValidation.add(vrid);
+    }
     if (!_homeQrPayload) {
       var profile = st.certificate_profile || 'unknown';
       if (profile === 'self_signed_verified' || profile === 'self_issued_unverified' || profile === 'incomplete_chain') {
@@ -325,9 +332,9 @@ async function refreshHomeEnrollmentRequests() {
     }
 
     if (!listEl) return;
-    var hasDom = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined' && typeof document.activeElement !== 'undefined';
-    var hadFocus = hasDom && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
-    var canReconcile = hasDom && hadFocus;
+    var hasDom = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined';
+    var hadFocus = hasDom && typeof document.activeElement !== 'undefined' && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
+    var canReconcile = hasDom;
     var activeFocus = hadFocus ? document.activeElement : null;
 
     if (requests.length === 0) {
@@ -461,7 +468,7 @@ async function refreshHomeEnrollmentRequests() {
       }
     }
   } catch (err) {
-    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
+    if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
     var pinnedHint = (State.serverInfo && State.serverInfo.tls_ready && State.serverInfo.tls_port)
       ? ('https://' + window.location.hostname + ':' + State.serverInfo.tls_port + '/')
       : null;
@@ -511,12 +518,78 @@ async function rejectHomeEnrollmentRequest(requestId, deviceLabel) {
 // ── SERVER_CODE Numeric PIN Sessions (HTTPS Admin Only — R1.7.3 S2) ──
 var _pairingSessionsReqSeq = 0;
 var _pinExpiryTimer = null;
+var _pinExpiryBySession = new Map();
+var _pinExpiryAuthGen = -1;
+
+function qhClearPinExpiryTracking() {
+  if (_pinExpiryTimer) { clearTimeout(_pinExpiryTimer); _pinExpiryTimer = null; }
+  _pinExpiryBySession.clear();
+  _pinExpiryAuthGen = -1;
+}
+
+function qhPurgeCardPinDom(card) {
+  if (!card || typeof card.querySelector !== 'function') return;
+  var right = card.querySelector('.qh-pin-actions');
+  if (!right) return;
+  var stalePin = right.querySelector('.pin-code-display');
+  if (stalePin) stalePin.remove();
+  var staleCancel = right.querySelector('[data-pin-cancel-session]');
+  if (staleCancel) staleCancel.remove();
+  var clearedSpan = right.querySelector('.qh-pin-cleared');
+  if (!clearedSpan) {
+    clearedSpan = document.createElement('span');
+    clearedSpan.className = 'qh-pin-cleared';
+    right.appendChild(clearedSpan);
+  }
+  qhLocaleText(clearedSpan, 'qh.compat.pin_unavailable');
+}
+
+function qhSchedulePinExpirySweep(authEpoch, authGen) {
+  if (_pinExpiryTimer) { clearTimeout(_pinExpiryTimer); _pinExpiryTimer = null; }
+  if (!_pinExpiryBySession.size || typeof qhLinkLater !== 'function') return;
+  var now = Date.now();
+  var soonestMs = Infinity;
+  _pinExpiryBySession.forEach(function (expMs) {
+    if (expMs < soonestMs) soonestMs = expMs;
+  });
+  if (!Number.isFinite(soonestMs)) return;
+  _pinExpiryAuthGen = authGen;
+  var delayMs = Math.max(50, Math.min(soonestMs - now + 150, 600000));
+  _pinExpiryTimer = qhLinkLater(function () {
+    _pinExpiryTimer = null;
+    if (authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) {
+      qhClearPinExpiryTracking();
+      return;
+    }
+    var curNow = Date.now();
+    var expiredAny = false;
+    var curList = $('#pin-sessions-list');
+    Array.from(_pinExpiryBySession.entries()).forEach(function (entry) {
+      var sid = entry[0], expMs = entry[1];
+      if (expMs <= curNow + 50) {
+        _pinExpiryBySession.delete(sid);
+        expiredAny = true;
+        if (curList && typeof curList.querySelectorAll === 'function') {
+          Array.from(curList.querySelectorAll('.pin-session-card[data-pin-session-id]')).forEach(function (c) {
+            if (c.getAttribute('data-pin-session-id') === sid) qhPurgeCardPinDom(c);
+          });
+        }
+      }
+    });
+    qhSchedulePinExpirySweep(authEpoch, authGen);
+    if (expiredAny && qhHomeAdmin() && canPerformProtectedAction() && _pinExpiryBySession.size === 0) {
+      loadPairingSessions();
+    }
+  }, delayMs);
+}
+
 async function loadPairingSessions() {
   var reqSeq = ++_pairingSessionsReqSeq;
   var authEpoch = _authEpoch;
+  var authGen = AuthSession.generation;
   var listEl = $('#pin-sessions-list');
-  if (_pinExpiryTimer) { clearTimeout(_pinExpiryTimer); _pinExpiryTimer = null; }
   if (!qhHomeAdmin() || !canPerformProtectedAction()) {
+    qhClearPinExpiryTracking();
     if (listEl) qhLocaleText(listEl,'qh.compat.admin_help');
     return;
   }
@@ -526,16 +599,23 @@ async function loadPairingSessions() {
 
   try {
     var data = await MichiAPI.pairingSessions();
-    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
     var sessions = qhDeviceRows(data,'sessions');
+    var seenPinValidation = new Set();
+    for (var pi = 0; pi < sessions.length; pi++) {
+      var vsid = typeof sessions[pi].session_id === 'string' ? sessions[pi].session_id.trim() : '';
+      if (!vsid || seenPinValidation.has(vsid)) throw Error('Invalid or duplicate PIN session_id');
+      seenPinValidation.add(vsid);
+    }
     if (!listEl) return;
 
-    var hasDom = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined' && typeof document.activeElement !== 'undefined';
-    var hadFocus = hasDom && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
-    var canReconcile = hasDom && hadFocus;
+    var hasDom = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined';
+    var hadFocus = hasDom && typeof document.activeElement !== 'undefined' && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
+    var canReconcile = hasDom;
     var activeFocus = hadFocus ? document.activeElement : null;
 
     if (sessions.length === 0) {
+      qhClearPinExpiryTracking();
       qhLocaleValue(listEl,'');
       var empty = document.createElement('p');
       empty.className='qh-compat-empty';
@@ -565,15 +645,19 @@ async function loadPairingSessions() {
 
     var seenIds = new Set();
     var cursor = canReconcile ? listEl.firstChild : null;
-    var soonestExpirySec = Infinity;
+    var nextExpiryMap = new Map();
+    var renderNow = Date.now();
 
     sessions.forEach(function (sess) {
       var sid = String(sess.session_id || '');
       var status = String(sess.status || 'unknown');
       var statusKey = qhEnumKey(status,{pending:'qh.job.pending',confirmed:'qh.compat.pin_confirmed',cancelled:'qh.job.cancelled',expired:'qh.compat.pin_expired',exhausted:'qh.diag.failed',failed:'qh.diag.failed'});
       var rem = typeof sess.expires_in_seconds === 'number' ? sess.expires_in_seconds : 0;
+      var parsedExp = typeof sess.expires_at === 'string' ? Date.parse(sess.expires_at) : NaN;
+      var expMs = renderNow + rem * 1000;
+      if (Number.isFinite(parsedExp) && parsedExp > renderNow && parsedExp < expMs) expMs = parsedExp;
       var hasValidPin = status === 'pending' && /^[0-9]{6}$/.test(String(sess.pin)) && Number.isFinite(rem) && rem > 0;
-      if (hasValidPin && rem < soonestExpirySec) soonestExpirySec = rem;
+      if (hasValidPin && sid) nextExpiryMap.set(sid, expMs);
 
       var card = (canReconcile && sid && !seenIds.has(sid)) ? existingById.get(sid) : null;
       if (sid) seenIds.add(sid);
@@ -712,20 +796,11 @@ async function loadPairingSessions() {
       }
     }
 
-    if (Number.isFinite(soonestExpirySec) && soonestExpirySec > 0 && typeof qhLinkLater === 'function') {
-      var capturedSeq = reqSeq, capturedEpoch = authEpoch;
-      _pinExpiryTimer = qhLinkLater(function () {
-        _pinExpiryTimer = null;
-        if (capturedSeq !== _pairingSessionsReqSeq || capturedEpoch !== _authEpoch) return;
-        var curList = $('#pin-sessions-list');
-        if (curList && typeof curList.querySelectorAll === 'function') {
-          Array.from(curList.querySelectorAll('.pin-code-display')).forEach(function (el) { el.remove(); });
-        }
-        if (qhHomeAdmin() && canPerformProtectedAction()) loadPairingSessions();
-      }, Math.min(soonestExpirySec * 1000 + 250, 600000));
-    }
+    _pinExpiryBySession = nextExpiryMap;
+    qhSchedulePinExpirySweep(authEpoch, authGen);
   } catch (err) {
-    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
+    if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || authGen !== AuthSession.generation || !qhHomeAdmin()) return;
+    qhClearPinExpiryTracking();
     if (!listEl) return;
     qhLocaleValue(listEl,'');
     var banner = document.createElement('div');
@@ -1030,9 +1105,7 @@ function qhResetLinkPresentation(){
 
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhResetHomePresentation(){
-  if (typeof _pinExpiryTimer !== 'undefined' && _pinExpiryTimer) {
-    clearTimeout(_pinExpiryTimer); _pinExpiryTimer = null;
-  }
+  qhClearPinExpiryTracking();
   if (typeof closeHomeEnrollmentQr === 'function') {
     closeHomeEnrollmentQr();qhHomeMutations.clear();setHomePairingDiagnostic(null,'');setHomeEnrollmentFeedback(null,'');
   }
