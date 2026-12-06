@@ -1,0 +1,24 @@
+{
+  "schema": "michi.interop.ms_ph_ledger.k202.v1",
+  "base_commit": "9e9ca6a15579634e9a01871d080a6f9d7e6d3fd6",
+  "h20_gate": "H20_NO_GO",
+  "physical_incident_status": "ROOT_CAUSE_PENDING",
+  "obligations": [
+    {"id": "MS-PH01", "status": "LOCAL_PASS", "method": "REAL_BACKEND", "evidence": "test_gph01_03_07_real_backend_pin_lifecycle_and_scope_isolation"},
+    {"id": "MS-PH02", "status": "BLOCKED_CONTRACT", "method": "SCHEMA_AND_REAL_BACKEND", "evidence": "test_gph02_mandatory_schema_and_honest_sb01_wire_boundary (proposal valid; wire unchanged pending Link+Mobile approval)"},
+    {"id": "MS-PH03", "status": "LOCAL_PASS", "method": "REAL_BACKEND", "evidence": "test_gph01_03_07_real_backend_pin_lifecycle_and_scope_isolation (PIN token rejected on Home/AirCat)"},
+    {"id": "MS-PH04", "status": "LOCAL_PASS", "method": "REAL_BROWSER", "evidence": "test_b01_b02_post_login_on_michilink_displays_pending_mobile_requests_automatically + test_b03_b04"},
+    {"id": "MS-PH05", "status": "LOCAL_PASS", "method": "REAL_BROWSER", "evidence": "test_b01_b02 (live WS metadata-only events + initial connect sync) + test_b03_b04 (unfocused/focused keyed reconciliation)"},
+    {"id": "MS-PH06", "status": "LOCAL_PASS", "method": "REAL_BROWSER", "evidence": "test_r173_pairing_browser_e2e.py + test_b01_b02"},
+    {"id": "MS-PH07", "status": "LOCAL_PASS", "method": "REAL_BACKEND", "evidence": "test_gph01_03_07 (valid CA pass, wrong CA fail, HTTP cleartext 403)"},
+    {"id": "MS-PH08", "status": "LOCAL_PASS", "method": "REAL_BACKEND", "evidence": "test_gph08_served_asset_parity_over_real_https"},
+    {"id": "MS-PH09", "status": "LOCAL_PASS_H20_EXTERNAL", "method": "REAL_BACKEND_AND_BROWSER", "evidence": "test_ms_ph10_pairing_recovery.py + test_r173_pairing_browser_e2e.py (H20 physical remains BLOCKED_EXTERNAL_PHYSICAL)"},
+    {"id": "MS-PH10", "status": "BLOCKED_EXTERNAL_PHYSICAL", "method": "LOCAL_FIX_B01_B04_AND_RUNBOOK", "evidence": "Local WebUI boundary defects B-01..B-04 fixed RED->GREEN; physical field incident awaits operator capture"}
+  ],
+  "backlog_items": {
+    "SB-01": "BLOCKED_CONTRACT (features.pair_start_v1 proposal schema-validated; awaiting Link+Mobile sign-off)",
+    "SB-02": "LOCAL_PASS (no PIN before start; explicit mobile-initiated copy in 9 locales)",
+    "SB-03": "LOCAL_PASS (backend PIN lifecycle verified on live HTTPS server)",
+    "SB-04": "LOCAL_PASS (active session capacity vs IP rate limit documented and enforced in pair.rs)"
+  }
+}
