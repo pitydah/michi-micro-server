@@ -118,7 +118,7 @@ const AuthSession = {
       if (currentUserEl) currentUserEl.textContent = t('auth.disabled_explanation');
     } else if (this.state === 'checking') {
       if (label) label.textContent = t('common.loading');
-      if (formContainer) formContainer.style.display = 'none';
+      if (formContainer) formContainer.style.display = 'block';
       if (sessionContainer) sessionContainer.style.display = 'none';
       if (currentUserEl) currentUserEl.textContent = '';
     } else {
