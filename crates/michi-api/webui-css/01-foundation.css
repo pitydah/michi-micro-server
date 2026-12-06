@@ -228,7 +228,8 @@ tr.playing td { color: var(--primary); }
 .panel-mono { overflow: hidden; padding: 11px 12px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text-3); font-family: var(--font-mono); font-size: var(--qh-type-xs,.75rem); line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
 .panel-result { margin-top: var(--qh-space-2,8px); color: var(--text-3); font-size: var(--qh-type-sm,.8125rem); overflow-wrap: anywhere; }
 .copy-field { display: flex; align-items: center; gap: var(--qh-space-2,8px); padding: 6px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); }
-.copy-field input { min-width: 0; border: 0; background: transparent; font-family: var(--font-mono); font-size: var(--qh-type-xs,.75rem); outline: 0; }
+.copy-field input { flex: 1 1 auto; width: 100%; min-width: 0; border: 0; background: transparent; font-family: var(--font-mono); font-size: var(--qh-type-xs,.75rem); outline: 0; }
+.copy-field .btn { flex: 0 0 auto; }
 
 .btn { display: inline-flex; min-height: 38px; align-items: center; justify-content: center; gap: 7px; padding: 8px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text); cursor: pointer; font-size: var(--qh-type-sm,.8125rem); font-weight: 600;   }
 .btn svg { width: 15px; height: 15px; }

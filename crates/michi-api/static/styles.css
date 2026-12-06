@@ -228,7 +228,8 @@ tr.playing td { color: var(--primary); }
 .panel-mono { overflow: hidden; padding: 11px 12px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text-3); font-family: var(--font-mono); font-size: var(--qh-type-xs,.75rem); line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
 .panel-result { margin-top: var(--qh-space-2,8px); color: var(--text-3); font-size: var(--qh-type-sm,.8125rem); overflow-wrap: anywhere; }
 .copy-field { display: flex; align-items: center; gap: var(--qh-space-2,8px); padding: 6px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); }
-.copy-field input { min-width: 0; border: 0; background: transparent; font-family: var(--font-mono); font-size: var(--qh-type-xs,.75rem); outline: 0; }
+.copy-field input { flex: 1 1 auto; width: 100%; min-width: 0; border: 0; background: transparent; font-family: var(--font-mono); font-size: var(--qh-type-xs,.75rem); outline: 0; }
+.copy-field .btn { flex: 0 0 auto; }
 
 .btn { display: inline-flex; min-height: 38px; align-items: center; justify-content: center; gap: 7px; padding: 8px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text); cursor: pointer; font-size: var(--qh-type-sm,.8125rem); font-weight: 600;   }
 .btn svg { width: 15px; height: 15px; }
@@ -1562,7 +1563,7 @@ body[data-qh-player="detail"] .np-cover { max-width:280px; align-self:center; }
 .qh-link-device {display:flex;flex-wrap:wrap;gap:var(--qh-space-3,12px);align-items:center;}
 .qh-link-device .info {flex:1 1 180px;}
 #page-michilink .copy-field {max-width:100%;}
-#page-michilink .copy-field input {min-width:0;}
+#page-michilink .copy-field input {flex:1 1 auto;width:100%;min-width:0;}
 
 .qh-room-option {display:flex;align-items:center;min-height:44px;gap:var(--qh-space-3,12px);padding:8px 4px;overflow-wrap:anywhere;}
 .qh-room-option input {flex:none;width:20px;height:20px;accent-color:var(--primary);}
@@ -1591,12 +1592,20 @@ body[data-qh-player="detail"] .np-cover { max-width:280px; align-self:center; }
 #page-chains .qh-chain-track-results {display:grid;gap:var(--qh-space-1,4px);max-height:240px;overflow:auto;}
 #page-chains .qh-chain-track-results .btn {text-align:start;overflow-wrap:anywhere;}
 #page-chains :focus-visible {outline:2px solid var(--primary);outline-offset:2px;}
-/* WUI-K14-DEV08: compact Home membership and independent delivery cards. */
-#home-roster-list { display: grid; gap: var(--qh-space-3,12px); min-width: 0; }
-#home-roster-list .qh-roster-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--qh-space-3,12px); min-width: 0; }
-#home-roster-list .qh-roster-info { flex: 1 1 180px; display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
-#home-roster-list .qh-roster-info .device-badge { justify-self: start; max-width: 100%; white-space: normal; }
-#home-roster-list button { min-height: 44px; max-width: 100%; white-space: normal; }
+/* WUI-K14-DEV08 + K20.2 A03 (P52/P53/P54/P55): shared Home roster & independent delivery cards. */
+#home-roster-list, #michilink-home-roster-list, .qh-roster-list { display: grid; gap: var(--qh-space-3,12px); min-width: 0; }
+#home-roster-list .qh-roster-card, #michilink-home-roster-list .qh-roster-card, .qh-roster-list .qh-roster-card { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--qh-space-3,12px); min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.qh-roster-card[data-qh-local-server="true"] { border-color: color-mix(in srgb, var(--qh-accent,var(--primary)) 28%, var(--border)); }
+#home-roster-list .qh-roster-info, #michilink-home-roster-list .qh-roster-info, .qh-roster-list .qh-roster-info { flex: 1 1 200px; display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.qh-roster-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.qh-roster-header .ui-icon { color: var(--qh-accent,var(--primary)); width: 18px; height: 18px; flex: none; }
+.qh-roster-header .device-card__title { min-width: 0; overflow-wrap: anywhere; }
+.qh-roster-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+#home-roster-list .qh-roster-info .device-badge, #michilink-home-roster-list .qh-roster-info .device-badge, .qh-roster-list .qh-roster-info .device-badge { justify-self: start; max-width: 100%; white-space: normal; }
+#home-roster-list button, #michilink-home-roster-list button, .qh-roster-list button { min-height: 44px; max-width: 100%; white-space: normal; }
+.qh-roster-list .qh-link-details { margin-top: 2px; }
+.qh-revocation-summary { margin-top: var(--qh-space-2,8px); }
+.qh-revocation-summary > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: var(--qh-space-2,8px); color: var(--text-2); font-size: var(--qh-type-sm,.8125rem); padding: 6px 0; }
 #receiver-diagnostics-modal .panel-row { flex-wrap: wrap; gap: 4px 12px; }
 #receiver-diagnostics-modal .panel-mono { min-width: 0; overflow-wrap: anywhere; }
 

@@ -5388,7 +5388,7 @@ function qhDiscoveryCards(box,rows,context,state){
   for(const d of rows){
     const id=d.receiver_id,presence=qhReceiverPresence(d),trust=qhReceiverTrust(d),registered=qhRegistryKnown(d);
     const card=qhDeviceNode('article','device-card qh-discovery-card');card.dataset.stableId=id;
-    const info=qhDeviceNode('div','qh-device-info'),header=qhDeviceNode('div','device-card__header');const icon=qhDeviceNode('span','ui-icon fluent-devices');icon.setAttribute('aria-hidden','true');header.append(icon,qhDeviceNode('strong','device-card__title',qhDeviceText(d.name)));
+    const info=qhDeviceNode('div','qh-device-info'),header=qhDeviceNode('div','device-card__header');const icon=qhDeviceNode('span',qhDeviceIconClass(d.device_type));icon.setAttribute('aria-hidden','true');header.append(icon,qhDeviceNode('strong','device-card__title',qhDeviceText(d.name)));
     const severity=presence==='conflict'?'danger':presence==='verified_online'?'verified':presence==='provisional_mdns'?'provisional':presence==='degraded'?'warning':'offline';
     const presenceKey=presence==='verified_online'?'qh.room.present':presence==='unknown'?'qh.link.device.unknown':'qh.discovery.'+presence;
     const trustKey=trust==='revoked'?'qh.link.device.revoked':trust==='authenticated'?'qh.device.authenticated':trust==='unauthenticated'?'qh.discovery.unauthenticated':'qh.link.device.unknown';
@@ -5540,6 +5540,13 @@ function qhRetryDelivery(id){
   showModal(()=>t('qh.device.retry'),()=>t(id===null?'qh.device.retry_all_help':'qh.device.retry_group_help')+(id===null?'':' '+id),()=>t('qh.device.retry'),()=>qhDeviceMutation(context,async current=>{const tasks=qhDeviceRows(await MichiAPI.homeOutbox(),'outbox');if(!current()||!tasks.some(o=>(id===null||o.revocation_id===id)&&o.status==='failed'))return 'qh.room.unconfirmed';
     const receipt=await MichiAPI.homeRetryOutbox(id);return receipt?.status==='scheduled'&&Number.isSafeInteger(receipt.retried_count)&&receipt.retried_count>0?'qh.device.retry_scheduled':'qh.room.unconfirmed';}));
 }
+function qhDeviceIconClass(deviceType){
+  const k=typeof deviceType==='string'?deviceType.trim().toLowerCase():'';
+  if(k==='server')return 'ui-icon fluent-server';
+  if(['mobile','phone','android','ios','tablet','handheld'].includes(k))return 'ui-icon fluent-phone';
+  if(['desktop','pc','mac','macos','linux','windows','workstation'].includes(k))return 'ui-icon fluent-desktop';
+  return 'ui-icon fluent-devices';
+}
 function qhRosterNode(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)qhLocaleValue(el,text);return el;}
 function qhRosterAction(text,fn,key){const b=qhRosterNode('button','btn btn-ghost',text);b.type='button';if(key){b.dataset.qhRosterKey=key;if(key.startsWith('revoke:')){b.className+=' action-revoke-device';b.dataset.michiId=key.slice(7);}else if(key.startsWith('retry:')){b.className+=' action-retry-outbox';if(key!=='retry:all')b.dataset.revocationId=key.slice(6);}}b.addEventListener('click',()=>{if(b.isConnected)fn();});return b;}
 async function refreshHomeRoster() {
@@ -5553,33 +5560,57 @@ async function refreshHomeRoster() {
     let outbox=null;try{outbox=qhDeviceRows(await MichiAPI.homeOutbox(),'outbox');}catch(_){}if(!current())return;
     const openDetails=new Set(Array.from(listEl.querySelectorAll('[data-qh-roster-detail]')).filter(el=>el.open).map(el=>el.dataset.qhRosterDetail));
     const fragment=document.createDocumentFragment();
+    const serverMid=(typeof State!=='undefined'&&State?.serverInfo?.michi_id)?State.serverInfo.michi_id:null;
+    const isLocalServer=d=>Boolean(d&&((serverMid&&d.device_michi_id===serverMid)||d.device_type==='server'));
+    const externalDevices=devices.filter(d=>!isLocalServer(d));
+    if(listEl.dataset){listEl.dataset.qhTotalCount=String(devices.length);listEl.dataset.qhExternalCount=String(externalDevices.length);}
     if(outbox===null)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.outbox_unknown')));
     if(!devices.length)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.roster_empty')));
-    for(const d of devices){
+    const orderedDevices=[...externalDevices,...devices.filter(isLocalServer)];
+    for(const d of orderedDevices){
       const mid=d.device_michi_id,unique=qhUniqueDevice(devices,'device_michi_id',mid)===d;
+      const localSrv=isLocalServer(d);
       const revoked=d.revoked===true||revokedIds.has(mid),trusted=d.authenticated===true&&d.revoked===false&&!revoked,authorized=d.membership_status==='enrolled'&&d.revoked===false&&!revoked;
       const card=qhRosterNode('article','device-card qh-roster-card');
-      const info=qhRosterNode('div','qh-roster-info'),name=qhRosterNode('strong','device-card__title',d.name||d.receiver_id||'—');
-      info.append(name,qhRosterNode('span','device-badge '+(revoked?'device-badge--danger':trusted?'device-badge--verified':'device-badge--warning'),qhLocaleKey(revoked?'qh.link.device.revoked':trusted?'qh.device.authenticated':authorized?'qh.compat.authorized':'qh.link.device.unknown')));
-      const detail=qhRosterNode('details','qh-link-details'),summary=qhRosterNode('summary','',qhLocaleKey('qh.link.details'));if(unique){detail.dataset.qhRosterDetail=mid;detail.open=openDetails.has(mid);summary.dataset.qhRosterKey='detail:'+mid;}detail.append(summary,qhRosterNode('div','panel-mono',qhDeviceId(mid)?mid:'—'));info.append(detail);
-      if(['online','offline','revoked'].includes(d.presence_state))info.append(qhRosterNode('span','device-badge device-badge--muted',qhLocaleKey(d.presence_state==='online'?'qh.legacy.online':d.presence_state==='offline'?'qh.legacy.offline':'qh.link.device.revoked')));
+      if(localSrv)card.setAttribute('data-qh-local-server','true');
+      const info=qhRosterNode('div','qh-roster-info');
+      const header=qhRosterNode('div','qh-roster-header');
+      const icon=qhRosterNode('span',qhDeviceIconClass(localSrv?'server':d.device_type));
+      icon.setAttribute('aria-hidden','true');
+      const name=qhRosterNode('strong','device-card__title',d.name||d.receiver_id||'—');
+      header.append(icon,name);
+      const badges=qhRosterNode('div','qh-roster-badges');
+      badges.append(qhRosterNode('span','device-badge '+(revoked?'device-badge--danger':trusted?'device-badge--verified':'device-badge--warning'),qhLocaleKey(revoked?'qh.link.device.revoked':trusted?'qh.device.authenticated':authorized?'qh.compat.authorized':'qh.link.device.unknown')));
+      if(['online','offline','revoked'].includes(d.presence_state))badges.append(qhRosterNode('span','device-badge device-badge--muted',qhLocaleKey(d.presence_state==='online'?'qh.legacy.online':d.presence_state==='offline'?'qh.legacy.offline':'qh.link.device.revoked')));
+      const detail=qhRosterNode('details','qh-link-details'),summary=qhRosterNode('summary','',qhLocaleKey('qh.link.details'));if(unique){detail.dataset.qhRosterDetail=mid;detail.open=openDetails.has(mid);summary.dataset.qhRosterKey='detail:'+mid;}detail.append(summary,qhRosterNode('div','panel-mono',qhDeviceId(mid)?mid:'—'));
+      info.append(header,badges,detail);
       card.append(info);
-      if(unique&&(trusted||authorized)&&d.device_type!=='server')card.append(qhRosterAction(qhLocaleKey('qh.link.revoke'),()=>revokeDevicePrompt(mid),'revoke:'+mid));
+      if(unique&&(trusted||authorized)&&!localSrv)card.append(qhRosterAction(qhLocaleKey('qh.link.revoke'),()=>revokeDevicePrompt(mid),'revoke:'+mid));
       fragment.append(card);
+    }
+    if(devices.length&&!externalDevices.length){
+      fragment.append(qhRosterNode('p','panel-result qh-external-empty',qhLocaleKey('empty.no_devices')));
     }
     // Delivery is independent of roster membership; a task is not proof of remote revocation.
     if(outbox!==null){
-      fragment.append(qhRosterNode('h4','',qhLocaleKey('qh.device.delivery')));
-      if(!outbox.length)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.delivery_empty')));
-      const retryIds=new Set();if(outbox.some(o=>o.status==='failed'))fragment.append(qhRosterAction(qhLocaleKey('qh.device.retry_all'),()=>qhRetryDelivery(null),'retry:all'));
-      for(const task of outbox){
-        const card=qhRosterNode('article','device-card qh-roster-card'),copy=qhRosterNode('div','qh-roster-info');
-        copy.append(qhRosterNode('strong','',task.receiver_michi_id||task.receiver_id||'—'),qhRosterNode('span','panel-mono',qhDeviceId(task.revocation_id)?task.revocation_id:'—'));
-        const status=['acknowledged','failed','pending'].includes(task.status)?task.status:'unknown';
-        copy.append(qhRosterNode('span','device-badge '+(status==='failed'?'device-badge--danger':status==='acknowledged'?'device-badge--verified':'device-badge--warning'),qhLocaleKey('qh.device.delivery_'+status)));
-        card.append(copy);
-        if(status==='failed'&&qhDeviceId(task.revocation_id)&&!retryIds.has(task.revocation_id)){retryIds.add(task.revocation_id);card.append(qhRosterAction(qhLocaleKey('qh.device.retry_group'),()=>qhRetryDelivery(task.revocation_id),'retry:'+task.revocation_id));}
-        fragment.append(card);
+      if(!outbox.length){
+        const deliveryDetails=qhRosterNode('details','qh-link-details qh-revocation-summary');
+        deliveryDetails.dataset.qhRosterDetail='outbox:empty';
+        deliveryDetails.open=openDetails.has('outbox:empty');
+        deliveryDetails.append(qhRosterNode('summary','',qhLocaleKey('qh.device.delivery')),qhRosterNode('p','panel-result',qhLocaleKey('qh.device.delivery_empty')));
+        fragment.append(deliveryDetails);
+      }else{
+        fragment.append(qhRosterNode('h4','',qhLocaleKey('qh.device.delivery')));
+        const retryIds=new Set();if(outbox.some(o=>o.status==='failed'))fragment.append(qhRosterAction(qhLocaleKey('qh.device.retry_all'),()=>qhRetryDelivery(null),'retry:all'));
+        for(const task of outbox){
+          const card=qhRosterNode('article','device-card qh-roster-card'),copy=qhRosterNode('div','qh-roster-info');
+          copy.append(qhRosterNode('strong','',task.receiver_michi_id||task.receiver_id||'—'),qhRosterNode('span','panel-mono',qhDeviceId(task.revocation_id)?task.revocation_id:'—'));
+          const status=['acknowledged','failed','pending'].includes(task.status)?task.status:'unknown';
+          copy.append(qhRosterNode('span','device-badge '+(status==='failed'?'device-badge--danger':status==='acknowledged'?'device-badge--verified':'device-badge--warning'),qhLocaleKey('qh.device.delivery_'+status)));
+          card.append(copy);
+          if(status==='failed'&&qhDeviceId(task.revocation_id)&&!retryIds.has(task.revocation_id)){retryIds.add(task.revocation_id);card.append(qhRosterAction(qhLocaleKey('qh.device.retry_group'),()=>qhRetryDelivery(task.revocation_id),'retry:'+task.revocation_id));}
+          fragment.append(card);
+        }
       }
     }
     // Preserve focus when the same action is still present; no destructive action auto-focus.
