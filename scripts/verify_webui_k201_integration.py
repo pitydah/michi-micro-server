@@ -198,7 +198,7 @@ def verify(repo: pathlib.Path, summary_path: pathlib.Path, binding_path: pathlib
     require(summary.get("scope") == "full_local", f"Summary scope must be full_local, got {summary.get('scope')}")
     results = summary.get("results")
     require(isinstance(results, list) and len(results) == 48, f"Expected 48 gates, got {len(results) if isinstance(results, list) else None}")
-    require(summary.get("passed") == 48 and summary.get("failed") == 0, f"Expected 48/48 PASS, got {summary.get('passed')}/{summary.get('failed')}")
+    require(summary.get("passed") == 48 and summary.get("total") == 48, f"Expected 48/48 PASS, got {summary.get('passed')}/{summary.get('total')}")
     seen_gates = set()
     for r in results:
         g = r.get("gate")
@@ -264,7 +264,7 @@ def self_test():
         base_summary = {
             "scope": "full_local",
             "passed": 48,
-            "failed": 0,
+            "total": 48,
             "results": results,
             "snapshot_before": snap,
             "snapshot_after": snap,
