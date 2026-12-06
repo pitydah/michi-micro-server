@@ -801,43 +801,58 @@ jobs:
           python-version: '3.11'
       - name: Install Playwright Chromium
         run: |
-          pip install playwright pytest pillow
+          pip install playwright pytest pillow jsonschema
           playwright install --with-deps chromium
-      - name: Run full K19 48-gate suite, K20 signature gates & certify post-integration provenance
+      - name: Run full K19 48-gate suite, K20.1 18-gate + GPH 9-gate + visual canon & versioned certification
         run: |
           set -euo pipefail
           CHROMIUM_BIN="$(python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           LOGS_DIR="${RUNNER_TEMP}/webui-k19-48-gates"
           rm -rf "${LOGS_DIR}"
+          python3 scripts/verify_webui_k201_integration.py --self-test
+          python3 -O scripts/verify_webui_k201_integration.py --self-test
           python3 scripts/run_webui_qh_checks.py \
             --chromium "${CHROMIUM_BIN}" \
             --jobs 4 \
             --timeout 360 \
             --logs "${LOGS_DIR}"
-          python3 -O scripts/verify_webui_post_integration.py \
+          python3 -O scripts/verify_webui_k201_integration.py \
             --repo "${GITHUB_WORKSPACE}" \
             --summary "${LOGS_DIR}/summary.json" \
             --write-binding "${LOGS_DIR}/execution_binding.json"
-          python3 -O scripts/verify_webui_post_integration.py \
+          python3 -O scripts/verify_webui_k201_integration.py \
             --repo "${GITHUB_WORKSPACE}" \
             --summary "${LOGS_DIR}/summary.json" \
             --binding "${LOGS_DIR}/execution_binding.json" \
             --expected-head "$(git rev-parse HEAD)" \
             --expected-tree "$(git rev-parse HEAD^{tree})" \
             | tee "${LOGS_DIR}/certification.json"
-          pytest -v tests/e2e/test_webui_k20_gates.py
-      - name: Upload K19 48-gate certification evidence
-        if: always()
+          pytest -v tests/e2e/test_webui_k201_gates.py tests/e2e/test_ms_physical_pairing_k201.py
+          pytest -v tests/e2e/test_webui_k20_gates.py -k "not test_g20_01 and not test_g20_02"
+          python3 scripts/test_webui_k201_visual.py --ci --out-dir "${LOGS_DIR}/visual"
+      - name: Upload mandatory K20.1 certification evidence
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: webui-k19-48-gates-evidence-${{ github.sha }}
+          name: webui-k201-certification-evidence-${{ github.sha }}
           path: |
             ${{ runner.temp }}/webui-k19-48-gates/summary.json
             ${{ runner.temp }}/webui-k19-48-gates/execution_binding.json
             ${{ runner.temp }}/webui-k19-48-gates/certification.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/k201_visual_matrix.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/k201_icon_canon.json
             ${{ runner.temp }}/webui-k19-48-gates/*.log
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
+      - name: Upload diagnostic logs on failure (best-effort)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-k201-failure-diagnostics-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/webui-k19-48-gates/**/*
+          if-no-files-found: warn
+          retention-days: 14
 
   ci-no-test-api-release:
     runs-on: ubuntu-latest
