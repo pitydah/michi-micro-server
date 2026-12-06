@@ -3352,6 +3352,7 @@ function qhLinkRows(el,rows){
 function qhHomeAdmin(){return AuthSession.state==='authenticated'&&AuthSession.user?.is_admin===true&&window.location.protocol==='https:';}
 const qhHomeMutations=new Map();
 function qhHomeMutationStart(kind,id){if(!qhHomeAdmin()||typeof id!=='string'||!id.trim()||id.trim()!==id||id.length>512||id==='.'||id==='..'||/[\u0000-\u001f\u007f]/.test(id))return null;const key=kind+':'+id,epoch=AuthSession.generation,prior=qhHomeMutations.get(key);if(prior?.epoch===epoch)return null;const op={epoch};qhHomeMutations.set(key,op);return {current:()=>qhHomeAdmin()&&AuthSession.generation===epoch&&qhHomeMutations.get(key)===op,release:()=>{if(qhHomeMutations.get(key)===op)qhHomeMutations.delete(key);}};}
+function qhLinkLater(fn,ms){return setTimeout(fn,ms);}
 var _homeQrGeneration=0,_homeQrBusy=null;
 var _homeQrPayload = null;
 var _homeQrBlobUrl = null;
@@ -3522,7 +3523,7 @@ async function copyHomeEnrollmentQrJson() {
     requestAnimationFrame(function () {
       if(current())qhLocaleBind(statusEl,'textContent',()=>t(key)+suffix);
     });
-    _homeQrCopyTimer = setTimeout(function () {
+    _homeQrCopyTimer = qhLinkLater(function () {
       if(current())qhLocaleValue(statusEl,'');
     }, 2500);
   }
@@ -3663,70 +3664,140 @@ async function refreshHomeEnrollmentRequests() {
     }
 
     if (!listEl) return;
-    qhLocaleValue(listEl,'');
+    var canReconcile = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined' && typeof document.activeElement !== 'undefined';
+    var hadFocus = canReconcile && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
+    var activeFocus = hadFocus ? document.activeElement : null;
+
     if (requests.length === 0) {
+      qhLocaleValue(listEl,'');
       var emptyP = document.createElement('p');
       emptyP.className='qh-compat-empty';
       qhLocaleText(emptyP,'qh.compat.home_pending_empty');
       listEl.appendChild(emptyP);
+      if (hadFocus) {
+        var refBtn = $('#btn-home-pending-refresh');
+        if (refBtn && refBtn.isConnected && !refBtn.disabled) refBtn.focus();
+      }
       return;
     }
 
+    var existingById = new Map();
+    if (canReconcile) {
+      Array.from(listEl.querySelectorAll('.qh-enrollment-card[data-home-request-id]')).forEach(function (el) {
+        var rid = el.getAttribute('data-home-request-id');
+        if (rid && !existingById.has(rid)) existingById.set(rid, el);
+      });
+      Array.from(listEl.children).forEach(function (child) {
+        if (!child.classList || !child.classList.contains('qh-enrollment-card') || !child.getAttribute('data-home-request-id')) {
+          child.remove();
+        }
+      });
+    } else {
+      qhLocaleValue(listEl,'');
+    }
+
+    var seenIds = new Set();
+    var cursor = canReconcile ? listEl.firstChild : null;
+
     requests.forEach(function (req) {
-      var card = document.createElement('div');
+      var reqId = String(req.request_id || '');
+      var deviceLabel = req.device_name || req.client_michi_id || '';
+      var roles = Array.isArray(req.requested_roles) && req.requested_roles.length ? req.requested_roles.join(', ') : null;
+      var expires = req.expires_at ? String(req.expires_at) : null;
+      var card = (canReconcile && reqId && !seenIds.has(reqId)) ? existingById.get(reqId) : null;
+      if (reqId) seenIds.add(reqId);
+
+      if (card) {
+        var nameEl = card.querySelector('[data-qh-enroll-name]');
+        if (nameEl) { if (req.device_name) { qhLocaleValue(nameEl, String(req.device_name)); } else { qhLocaleText(nameEl, 'qh.compat.device_generic'); } }
+        var typeBadge = card.querySelector('[data-qh-enroll-type]');
+        if (typeBadge) { if (req.device_type) { qhLocaleValue(typeBadge, String(req.device_type)); } else { qhLocaleText(typeBadge, 'qh.service.unknown'); } }
+        var meta = card.querySelector('.meta');
+        if (meta) {
+          qhLocaleBind(meta, 'textContent', () => 'Michi ID: ' + (req.client_michi_id || '--') + ' · ' + t('qh.compat.roles_requested', { roles: roles || t('qh.compat.roles_none') }) + (expires ? ' · ' + t('qh.compat.expires_at', { time: expires }) : ''));
+        }
+        card._qhEnrollLabel = deviceLabel;
+        if (card !== cursor) listEl.insertBefore(card, cursor);
+        cursor = card.nextSibling;
+        return;
+      }
+
+      card = document.createElement('div');
       card.className = 'chain-item qh-enrollment-card';
+      if (reqId) card.setAttribute('data-home-request-id', reqId);
+      card._qhEnrollLabel = deviceLabel;
 
       var info = document.createElement('div');
       info.className = 'info';
 
       var titleRow = document.createElement('div');
       titleRow.className = 'name';
-      const nameEl=document.createElement('span');if(req.device_name)nameEl.textContent=String(req.device_name);else qhLocaleText(nameEl,'qh.compat.device_generic');titleRow.appendChild(nameEl);titleRow.appendChild(document.createTextNode(' '));
-      var typeBadge = document.createElement('span');
-      typeBadge.className = 'badge beta';
-      if(req.device_type)typeBadge.textContent=String(req.device_type);else qhLocaleText(typeBadge,'qh.service.unknown');
+      var nameSpan = document.createElement('span');
+      nameSpan.setAttribute('data-qh-enroll-name', 'true');
+      if (req.device_name) nameSpan.textContent = String(req.device_name); else qhLocaleText(nameSpan, 'qh.compat.device_generic');
+      titleRow.appendChild(nameSpan); titleRow.appendChild(document.createTextNode(' '));
+      var typeBadgeEl = document.createElement('span');
+      typeBadgeEl.className = 'badge beta';
+      typeBadgeEl.setAttribute('data-qh-enroll-type', 'true');
+      if (req.device_type) typeBadgeEl.textContent = String(req.device_type); else qhLocaleText(typeBadgeEl, 'qh.service.unknown');
       var pendingBadge = document.createElement('span');
       pendingBadge.className = 'badge qh-enrollment-pending';
-      qhLocaleText(pendingBadge,'qh.job.pending');
-      titleRow.appendChild(typeBadge);
+      qhLocaleText(pendingBadge, 'qh.job.pending');
+      titleRow.appendChild(typeBadgeEl);
       titleRow.appendChild(pendingBadge);
 
-      var meta = document.createElement('div');
-      meta.className = 'meta';
-      const roles=Array.isArray(req.requested_roles)&&req.requested_roles.length?req.requested_roles.join(', '):null;
-      const expires=req.expires_at?String(req.expires_at):null;
-      qhLocaleBind(meta,'textContent',()=> 'Michi ID: '+(req.client_michi_id||'--')+' · '+t('qh.compat.roles_requested',{roles:roles||t('qh.compat.roles_none')})+(expires?' · '+t('qh.compat.expires_at',{time:expires}):''));
+      var metaEl = document.createElement('div');
+      metaEl.className = 'meta';
+      qhLocaleBind(metaEl, 'textContent', () => 'Michi ID: ' + (req.client_michi_id || '--') + ' · ' + t('qh.compat.roles_requested', { roles: roles || t('qh.compat.roles_none') }) + (expires ? ' · ' + t('qh.compat.expires_at', { time: expires }) : ''));
 
       info.appendChild(titleRow);
-      info.appendChild(meta);
+      info.appendChild(metaEl);
 
       var actions = document.createElement('div');
-      actions.className='qh-enrollment-actions';
+      actions.className = 'qh-enrollment-actions';
 
       var approveBtn = document.createElement('button');
       approveBtn.type = 'button';
       approveBtn.className = 'btn btn-sm btn-primary';
-      qhLocaleText(approveBtn,'qh.compat.home_approve');
-      approveBtn.setAttribute('data-home-enroll-approve', String(req.request_id || ''));
+      qhLocaleText(approveBtn, 'qh.compat.home_approve');
+      approveBtn.setAttribute('data-home-enroll-approve', reqId);
       approveBtn.addEventListener('click', function () {
-        approveHomeEnrollmentRequest(String(req.request_id || ''), req.device_name || req.client_michi_id || '');
+        approveHomeEnrollmentRequest(reqId, card._qhEnrollLabel || '');
       });
 
       var rejectBtn = document.createElement('button');
       rejectBtn.type = 'button';
       rejectBtn.className = 'btn btn-sm btn-ghost';
-      qhLocaleText(rejectBtn,'qh.compat.home_reject');
-      rejectBtn.setAttribute('data-home-enroll-reject', String(req.request_id || ''));
+      qhLocaleText(rejectBtn, 'qh.compat.home_reject');
+      rejectBtn.setAttribute('data-home-enroll-reject', reqId);
       rejectBtn.addEventListener('click', function () {
-        rejectHomeEnrollmentRequest(String(req.request_id || ''), req.device_name || req.client_michi_id || '');
+        rejectHomeEnrollmentRequest(reqId, card._qhEnrollLabel || '');
       });
 
       actions.appendChild(approveBtn);
       actions.appendChild(rejectBtn);
       card.appendChild(info);
       card.appendChild(actions);
-      listEl.appendChild(card);
+      if (canReconcile) {
+        listEl.insertBefore(card, cursor);
+        cursor = card.nextSibling;
+      } else {
+        listEl.appendChild(card);
+      }
     });
+
+    if (canReconcile) {
+      existingById.forEach(function (el, rid) {
+        if (!seenIds.has(rid) && el.parentNode === listEl) el.remove();
+      });
+      if (hadFocus && document.activeElement !== activeFocus) {
+        if (activeFocus && activeFocus.isConnected && !activeFocus.disabled) activeFocus.focus();
+        else {
+          var fallbackBtn = $('#btn-home-pending-refresh');
+          if (fallbackBtn && fallbackBtn.isConnected && !fallbackBtn.disabled) fallbackBtn.focus();
+        }
+      }
+    }
   } catch (err) {
     if (reqSeq !== _homeEnrollmentsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
     var pinnedHint = (State.serverInfo && State.serverInfo.tls_ready && State.serverInfo.tls_port)
@@ -3777,10 +3848,12 @@ async function rejectHomeEnrollmentRequest(requestId, deviceLabel) {
 
 // ── SERVER_CODE Numeric PIN Sessions (HTTPS Admin Only — R1.7.3 S2) ──
 var _pairingSessionsReqSeq = 0;
+var _pinExpiryTimer = null;
 async function loadPairingSessions() {
   var reqSeq = ++_pairingSessionsReqSeq;
   var authEpoch = _authEpoch;
   var listEl = $('#pin-sessions-list');
+  if (_pinExpiryTimer) { clearTimeout(_pinExpiryTimer); _pinExpiryTimer = null; }
   if (!qhHomeAdmin() || !canPerformProtectedAction()) {
     if (listEl) qhLocaleText(listEl,'qh.compat.admin_help');
     return;
@@ -3794,76 +3867,200 @@ async function loadPairingSessions() {
     if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
     var sessions = qhDeviceRows(data,'sessions');
     if (!listEl) return;
-    qhLocaleValue(listEl,'');
+
+    var canReconcile = typeof listEl.querySelectorAll === 'function' && typeof listEl.insertBefore === 'function' && typeof document !== 'undefined' && typeof document.activeElement !== 'undefined';
+    var hadFocus = canReconcile && typeof listEl.contains === 'function' && listEl.contains(document.activeElement);
+    var activeFocus = hadFocus ? document.activeElement : null;
 
     if (sessions.length === 0) {
+      qhLocaleValue(listEl,'');
       var empty = document.createElement('p');
       empty.className='qh-compat-empty';
       qhLocaleText(empty,'qh.compat.pin_empty');
       listEl.appendChild(empty);
+      if (hadFocus) {
+        var refBtn = $('#btn-pin-sessions-refresh');
+        if (refBtn && refBtn.isConnected && !refBtn.disabled) refBtn.focus();
+      }
       return;
     }
 
+    var existingById = new Map();
+    if (canReconcile) {
+      Array.from(listEl.querySelectorAll('.pin-session-card[data-pin-session-id]')).forEach(function (el) {
+        var sid = el.getAttribute('data-pin-session-id');
+        if (sid && !existingById.has(sid)) existingById.set(sid, el);
+      });
+      Array.from(listEl.children).forEach(function (child) {
+        if (!child.classList || !child.classList.contains('pin-session-card') || !child.getAttribute('data-pin-session-id')) {
+          child.remove();
+        }
+      });
+    } else {
+      qhLocaleValue(listEl,'');
+    }
+
+    var seenIds = new Set();
+    var cursor = canReconcile ? listEl.firstChild : null;
+    var soonestExpirySec = Infinity;
+
     sessions.forEach(function (sess) {
-      var card = document.createElement('div');
+      var sid = String(sess.session_id || '');
+      var status = String(sess.status || 'unknown');
+      var statusKey = qhEnumKey(status,{pending:'qh.job.pending',confirmed:'qh.compat.pin_confirmed',cancelled:'qh.job.cancelled',expired:'qh.compat.pin_expired',exhausted:'qh.diag.failed',failed:'qh.diag.failed'});
+      var rem = typeof sess.expires_in_seconds === 'number' ? sess.expires_in_seconds : 0;
+      var hasValidPin = status === 'pending' && /^[0-9]{6}$/.test(String(sess.pin)) && Number.isFinite(rem) && rem > 0;
+      if (hasValidPin && rem < soonestExpirySec) soonestExpirySec = rem;
+
+      var card = (canReconcile && sid && !seenIds.has(sid)) ? existingById.get(sid) : null;
+      if (sid) seenIds.add(sid);
+
+      if (card) {
+        var nameEl = card.querySelector('[data-qh-pin-name]');
+        if (nameEl) { if (sess.device_name) qhLocaleValue(nameEl, String(sess.device_name)); else qhLocaleText(nameEl, 'qh.compat.device_generic'); }
+        var stBadge = card.querySelector('[data-qh-pin-status]');
+        if (stBadge) {
+          stBadge.className = 'badge ' + (status === 'pending' ? 'beta' : (status === 'confirmed' ? 'stable' : 'disabled'));
+          qhLocaleBind(stBadge, 'textContent', () => t(statusKey) + (statusKey === 'qh.service.unknown' && status !== 'unknown' ? ' (' + status + ')' : ''));
+        }
+        var meta1 = card.querySelector('.qh-pin-id');
+        if (meta1) qhLocaleBind(meta1, 'textContent', () => t('qh.compat.pin_session') + ': ' + (sess.session_id || '--') + ' · Michi ID: ' + (sess.client_michi_id || '--'));
+        var meta2 = card.querySelector('.qh-pin-meta');
+        if (meta2) qhLocaleBind(meta2, 'textContent', () => t('qh.compat.pin_device_type', { type: sess.device_type || t('qh.service.unknown') }) + ' · IP: ' + (sess.source_ip || '--') + ' · ' + (status === 'pending' ? (t('qh.link.qr.remaining', { seconds: Math.max(0, rem) }) + ' · ' + t('qh.compat.pin_attempts', { attempts: sess.attempts_remaining ?? 0 })) : (t('qh.ui.status') + ': ' + t(statusKey) + (statusKey === 'qh.service.unknown' && status !== 'unknown' ? ' (' + status + ')' : ''))));
+        var right = card.querySelector('.qh-pin-actions');
+        if (right) {
+          if (hasValidPin) {
+            var existingPin = right.querySelector('.pin-code-display');
+            var existingCancel = right.querySelector('[data-pin-cancel-session]');
+            var existingCleared = right.querySelector('.qh-pin-cleared');
+            if (existingCleared) existingCleared.remove();
+            if (!existingPin) {
+              existingPin = document.createElement('div');
+              existingPin.className = 'pin-code-display';
+              qhLocaleTextAttribute(existingPin, 'aria-label', 'qh.compat.pin_label');
+              right.insertBefore(existingPin, existingCancel || null);
+            }
+            if (existingPin.textContent !== String(sess.pin)) existingPin.textContent = String(sess.pin);
+            if (!existingCancel) {
+              existingCancel = document.createElement('button');
+              existingCancel.type = 'button';
+              existingCancel.className = 'btn btn-sm btn-ghost';
+              qhLocaleText(existingCancel, 'common.cancel');
+              existingCancel.setAttribute('data-pin-cancel-session', sid);
+              existingCancel.addEventListener('click', function () { cancelPairingSession(sid); });
+              right.appendChild(existingCancel);
+            }
+          } else {
+            var stalePin = right.querySelector('.pin-code-display');
+            if (stalePin) stalePin.remove();
+            var staleCancel = right.querySelector('[data-pin-cancel-session]');
+            if (staleCancel) staleCancel.remove();
+            var clearedSpan = right.querySelector('.qh-pin-cleared');
+            if (!clearedSpan) {
+              clearedSpan = document.createElement('span');
+              clearedSpan.className = 'qh-pin-cleared';
+              right.appendChild(clearedSpan);
+            }
+            qhLocaleText(clearedSpan, 'qh.compat.pin_unavailable');
+          }
+        }
+        if (card !== cursor) listEl.insertBefore(card, cursor);
+        cursor = card.nextSibling;
+        return;
+      }
+
+      card = document.createElement('div');
       card.className = 'pin-session-card';
+      if (sid) card.setAttribute('data-pin-session-id', sid);
 
       var info = document.createElement('div');
       info.className='qh-pin-info';
 
       var title = document.createElement('div');
       title.className='qh-pin-title';
-      const nameEl=document.createElement('span');if(sess.device_name)nameEl.textContent=String(sess.device_name);else qhLocaleText(nameEl,'qh.compat.device_generic');title.appendChild(nameEl);title.appendChild(document.createTextNode(' '));
+      var nameNode = document.createElement('span');
+      nameNode.setAttribute('data-qh-pin-name', 'true');
+      if(sess.device_name)nameNode.textContent=String(sess.device_name);else qhLocaleText(nameNode,'qh.compat.device_generic');title.appendChild(nameNode);title.appendChild(document.createTextNode(' '));
 
-      var stBadge = document.createElement('span');
-      var status = String(sess.status || 'unknown');
-      stBadge.className = 'badge ' + (status === 'pending' ? 'beta' : (status === 'confirmed' ? 'stable' : 'disabled'));
-      const statusKey=qhEnumKey(status,{pending:'qh.job.pending',confirmed:'qh.compat.pin_confirmed',cancelled:'qh.job.cancelled',expired:'qh.compat.pin_expired'});qhLocaleBind(stBadge,'textContent',()=>t(statusKey)+(statusKey==='qh.service.unknown'&&status!=='unknown'?' ('+status+')':''));
-      title.appendChild(stBadge);
+      var stBadgeNode = document.createElement('span');
+      stBadgeNode.setAttribute('data-qh-pin-status', 'true');
+      stBadgeNode.className = 'badge ' + (status === 'pending' ? 'beta' : (status === 'confirmed' ? 'stable' : 'disabled'));
+      qhLocaleBind(stBadgeNode,'textContent',()=>t(statusKey)+(statusKey==='qh.service.unknown'&&status!=='unknown'?' ('+status+')':''));
+      title.appendChild(stBadgeNode);
 
-      var meta1 = document.createElement('div');
-      meta1.className='panel-mono qh-pin-id';
-      qhLocaleBind(meta1,'textContent',()=>t('qh.compat.pin_session')+': '+(sess.session_id||'--')+' · Michi ID: '+(sess.client_michi_id||'--'));
+      var meta1Node = document.createElement('div');
+      meta1Node.className='panel-mono qh-pin-id';
+      qhLocaleBind(meta1Node,'textContent',()=>t('qh.compat.pin_session')+': '+(sess.session_id||'--')+' · Michi ID: '+(sess.client_michi_id||'--'));
 
-      var meta2 = document.createElement('div');
-      meta2.className='qh-pin-meta';
-      var rem = typeof sess.expires_in_seconds === 'number' ? sess.expires_in_seconds : 0;
-      qhLocaleBind(meta2,'textContent',()=>t('qh.compat.pin_device_type',{type:sess.device_type||t('qh.service.unknown')})+' · IP: '+(sess.source_ip||'--')+' · '+(status==='pending'?(t('qh.link.qr.remaining',{seconds:Math.max(0,rem)})+' · '+t('qh.compat.pin_attempts',{attempts:sess.attempts_remaining??0})):(t('qh.ui.status')+': '+t(statusKey)+(statusKey==='qh.service.unknown'&&status!=='unknown'?' ('+status+')':''))));
+      var meta2Node = document.createElement('div');
+      meta2Node.className='qh-pin-meta';
+      qhLocaleBind(meta2Node,'textContent',()=>t('qh.compat.pin_device_type',{type:sess.device_type||t('qh.service.unknown')})+' · IP: '+(sess.source_ip||'--')+' · '+(status==='pending'?(t('qh.link.qr.remaining',{seconds:Math.max(0,rem)})+' · '+t('qh.compat.pin_attempts',{attempts:sess.attempts_remaining??0})):(t('qh.ui.status')+': '+t(statusKey)+(statusKey==='qh.service.unknown'&&status!=='unknown'?' ('+status+')':''))));
 
       info.appendChild(title);
-      info.appendChild(meta1);
-      info.appendChild(meta2);
+      info.appendChild(meta1Node);
+      info.appendChild(meta2Node);
       card.appendChild(info);
 
-      var right = document.createElement('div');
-      right.className='qh-pin-actions';
+      var rightNode = document.createElement('div');
+      rightNode.className='qh-pin-actions';
 
-      if (status === 'pending' && /^[0-9]{6}$/.test(String(sess.pin)) && Number.isFinite(rem) && rem>0) {
+      if (hasValidPin) {
         var pinBox = document.createElement('div');
         pinBox.className = 'pin-code-display';
         qhLocaleTextAttribute(pinBox,'aria-label','qh.compat.pin_label');
         pinBox.textContent = String(sess.pin);
-        right.appendChild(pinBox);
+        rightNode.appendChild(pinBox);
 
         var cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'btn btn-sm btn-ghost';
         qhLocaleText(cancelBtn,'common.cancel');
-        cancelBtn.setAttribute('data-pin-cancel-session', String(sess.session_id || ''));
+        cancelBtn.setAttribute('data-pin-cancel-session', sid);
         cancelBtn.addEventListener('click', function () {
-          cancelPairingSession(String(sess.session_id || ''));
+          cancelPairingSession(sid);
         });
-        right.appendChild(cancelBtn);
+        rightNode.appendChild(cancelBtn);
       } else {
         var cleared = document.createElement('span');
         cleared.className='qh-pin-cleared';
         qhLocaleText(cleared,'qh.compat.pin_unavailable');
-        right.appendChild(cleared);
+        rightNode.appendChild(cleared);
       }
 
-      card.appendChild(right);
-      listEl.appendChild(card);
+      card.appendChild(rightNode);
+      if (canReconcile) {
+        listEl.insertBefore(card, cursor);
+        cursor = card.nextSibling;
+      } else {
+        listEl.appendChild(card);
+      }
     });
+
+    if (canReconcile) {
+      existingById.forEach(function (el, id) {
+        if (!seenIds.has(id) && el.parentNode === listEl) el.remove();
+      });
+      if (hadFocus && document.activeElement !== activeFocus) {
+        if (activeFocus && activeFocus.isConnected && !activeFocus.disabled) activeFocus.focus();
+        else {
+          var fallbackPinBtn = $('#btn-pin-sessions-refresh');
+          if (fallbackPinBtn && fallbackPinBtn.isConnected && !fallbackPinBtn.disabled) fallbackPinBtn.focus();
+        }
+      }
+    }
+
+    if (Number.isFinite(soonestExpirySec) && soonestExpirySec > 0 && typeof qhLinkLater === 'function') {
+      var capturedSeq = reqSeq, capturedEpoch = authEpoch;
+      _pinExpiryTimer = qhLinkLater(function () {
+        _pinExpiryTimer = null;
+        if (capturedSeq !== _pairingSessionsReqSeq || capturedEpoch !== _authEpoch) return;
+        var curList = $('#pin-sessions-list');
+        if (curList && typeof curList.querySelectorAll === 'function') {
+          Array.from(curList.querySelectorAll('.pin-code-display')).forEach(function (el) { el.remove(); });
+        }
+        if (qhHomeAdmin() && canPerformProtectedAction()) loadPairingSessions();
+      }, Math.min(soonestExpirySec * 1000 + 250, 600000));
+    }
   } catch (err) {
     if (reqSeq !== _pairingSessionsReqSeq || authEpoch !== _authEpoch || !qhHomeAdmin()) return;
     if (!listEl) return;
@@ -3938,6 +4135,7 @@ function qhRenderCompatDiscovery(out,d){
 async function loadDiscoveryDiagnostics() {
   const epoch=AuthSession.generation,read=++qhCompatDiscoveryRead,current=()=>epoch===AuthSession.generation&&read===qhCompatDiscoveryRead;
   const out=$('#discovery-status-panel');qhLocaleText(out,'common.loading');
+  if(out&&typeof out.closest==='function')out.closest('details')?.setAttribute('open','');
   try {
     const d=await MichiAPI.request('/api/v1/discovery/status',{cache:'no-store'});if(!current())return;
     qhRenderCompatDiscovery(out,d);
@@ -4169,6 +4367,9 @@ function qhResetLinkPresentation(){
 
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhResetHomePresentation(){
+  if (typeof _pinExpiryTimer !== 'undefined' && _pinExpiryTimer) {
+    clearTimeout(_pinExpiryTimer); _pinExpiryTimer = null;
+  }
   if (typeof closeHomeEnrollmentQr === 'function') {
     closeHomeEnrollmentQr();qhHomeMutations.clear();setHomePairingDiagnostic(null,'');setHomeEnrollmentFeedback(null,'');
   }
