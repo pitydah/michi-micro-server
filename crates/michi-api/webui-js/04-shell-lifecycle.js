@@ -248,10 +248,10 @@ function showSection(section) {
   qhLoadProtectedSection(section);
 }
 
-function qhLoadProtectedSection(section) {
+function qhLoadProtectedSection(section, fromBootstrap) {
   if (AuthSession.state !== 'authenticated') return;
   if (section === 'playlists') loadPlaylists();
-  if (section === 'settings') { qhFindInit(); qhFindDecorate(); loadSettings(); qhScheduleSectionRead('settings',loadRoomGroups,100); }
+  if (section === 'settings') { qhFindInit(); qhFindDecorate(); if (!fromBootstrap) loadSettings(); qhScheduleSectionRead('settings',loadRoomGroups,100); }
   if (section === 'michilink') qhScheduleSectionRead('michilink',()=>{loadEcosystemDevices();scheduleLivePairingRefresh('all');},200);
   if (section === 'history') { qhResetHistoryOffset(); loadHistory(); }
   if (section === 'chains') { qhEnterChains(); }
@@ -323,7 +323,7 @@ async function bootstrapProtected() {
     });
     setupLiveEvents();
     reevaluateCurrentSectionAccess();
-    qhLoadProtectedSection(currentSection);
+    qhLoadProtectedSection(currentSection, true);
   });
 }
 

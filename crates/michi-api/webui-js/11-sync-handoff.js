@@ -446,6 +446,13 @@ window.formatRelativeTime = formatRelativeTime;
 
 // WUI-K14: all receiver reads and actions belong to the current authenticated devices view.
 let qhDevicesGeneration=0, qhDiscoveryFlight=null, qhRosterRead=0, qhDiagRead=0, qhDeviceWrite=null;
+function qhDeviceIconClass(deviceType){
+  const k=typeof deviceType==='string'?deviceType.trim().toLowerCase():'';
+  if(k==='server')return 'ui-icon fluent-server';
+  if(['mobile','phone','android','ios','tablet','handheld'].includes(k))return 'ui-icon fluent-phone';
+  if(['desktop','pc','mac','macos','linux','windows','workstation'].includes(k))return 'ui-icon fluent-desktop';
+  return 'ui-icon fluent-devices';
+}
 function qhDeviceContext(){return {epoch:qhLibraryEpoch,view:qhDevicesGeneration,section:currentSection};}
 function qhDevicesCurrent(c){return qhLinkCurrent(c.epoch)&&c.view===qhDevicesGeneration&&(c.section==='michilink'?currentSection==='michilink'&&qhHomeAdmin():currentSection==='settings'&&!!$('#stab-devices')&&!$('#stab-devices').classList.contains('hidden'));}
 function qhDeviceId(id){return typeof id==='string'&&id.length>0&&id.length<=512&&id.trim()===id&&id!=='.'&&id!=='..'&&!/[\u0000-\u001f\u007f]/.test(id);}
@@ -645,13 +652,6 @@ function qhRetryDelivery(id){
   const context=qhDeviceContext();if(!qhDevicesCurrent(context)||(id!==null&&!qhDeviceId(id))||qhDeviceWrite)return;
   showModal(()=>t('qh.device.retry'),()=>t(id===null?'qh.device.retry_all_help':'qh.device.retry_group_help')+(id===null?'':' '+id),()=>t('qh.device.retry'),()=>qhDeviceMutation(context,async current=>{const tasks=qhDeviceRows(await MichiAPI.homeOutbox(),'outbox');if(!current()||!tasks.some(o=>(id===null||o.revocation_id===id)&&o.status==='failed'))return 'qh.room.unconfirmed';
     const receipt=await MichiAPI.homeRetryOutbox(id);return receipt?.status==='scheduled'&&Number.isSafeInteger(receipt.retried_count)&&receipt.retried_count>0?'qh.device.retry_scheduled':'qh.room.unconfirmed';}));
-}
-function qhDeviceIconClass(deviceType){
-  const k=typeof deviceType==='string'?deviceType.trim().toLowerCase():'';
-  if(k==='server')return 'ui-icon fluent-server';
-  if(['mobile','phone','android','ios','tablet','handheld'].includes(k))return 'ui-icon fluent-phone';
-  if(['desktop','pc','mac','macos','linux','windows','workstation'].includes(k))return 'ui-icon fluent-desktop';
-  return 'ui-icon fluent-devices';
 }
 function qhRosterNode(tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)qhLocaleValue(el,text);return el;}
 function qhRosterAction(text,fn,key){const b=qhRosterNode('button','btn btn-ghost',text);b.type='button';if(key){b.dataset.qhRosterKey=key;if(key.startsWith('revoke:')){b.className+=' action-revoke-device';b.dataset.michiId=key.slice(7);}else if(key.startsWith('retry:')){b.className+=' action-retry-outbox';if(key!=='retry:all')b.dataset.revocationId=key.slice(6);}}b.addEventListener('click',()=>{if(b.isConnected)fn();});return b;}
