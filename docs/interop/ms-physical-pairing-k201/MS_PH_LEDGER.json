@@ -1,0 +1,28 @@
+{
+  "schema": "michi.ms_ph.ledger.v1",
+  "base_commit": "47eec818473aea0eea80449af7c12be987b5a848",
+  "mobile_reference": {
+    "repo": "pitydah/michi-music-mobile",
+    "branch": "fix/r1732-physical-pairing-recovery",
+    "commit": "6f4206284ea71b80e2a2f69b755a32b2d8bdcd17"
+  },
+  "verdict": "MS_PH_LOCAL_PASS_PENDING_CONTRACT_OR_PHYSICAL",
+  "denominators": {
+    "total_obligations": 9,
+    "local_audited": 9,
+    "local_satisfied": 8,
+    "blocked_contract": 1,
+    "blocked_external_physical": 4
+  },
+  "items": [
+    {"id": "MS-PH01", "priority": "P0", "classification": "NOT_REPRODUCED", "local_status": "LOCAL_PASS", "external_status": "PENDING_PHYSICAL_RETEST", "gate": "GPH-01", "sb_ref": "SB-03"},
+    {"id": "MS-PH02", "priority": "P0", "classification": "CONTRACT_GAP", "local_status": "BLOCKED_CONTRACT", "external_status": "PENDING_OPENCODE_LINK_AGREEMENT", "gate": "GPH-02", "sb_ref": "SB-01"},
+    {"id": "MS-PH03", "priority": "P0", "classification": "COVERAGE_GAP", "local_status": "LOCAL_PASS", "external_status": "MOBILE_DEPENDENCY", "gate": "GPH-03", "sb_ref": "SB-01/SB-03"},
+    {"id": "MS-PH04", "priority": "P1", "classification": "COVERAGE_GAP", "local_status": "LOCAL_PASS", "external_status": "PENDING_PHYSICAL_RETEST", "gate": "GPH-04", "owner_crossref": "A07", "sb_ref": "SB-02"},
+    {"id": "MS-PH05", "priority": "P1", "classification": "COVERAGE_GAP", "local_status": "LOCAL_PASS", "external_status": "PENDING_PHYSICAL_RETEST", "gate": "GPH-05", "owner_crossref": "A07"},
+    {"id": "MS-PH06", "priority": "P0", "classification": "MOBILE_DEPENDENCY", "local_status": "LOCAL_PASS", "external_status": "BLOCKED_EXTERNAL", "gate": "GPH-06"},
+    {"id": "MS-PH07", "priority": "P0", "classification": "CONFIG_RISK", "local_status": "LOCAL_PASS", "external_status": "BLOCKED_EXTERNAL", "gate": "GPH-07"},
+    {"id": "MS-PH08", "priority": "P0", "classification": "COVERAGE_GAP", "local_status": "LOCAL_PASS", "external_status": "BLOCKED_EXTERNAL", "gate": "GPH-08"},
+    {"id": "MS-PH09", "priority": "P0", "classification": "COVERAGE_GAP", "local_status": "LOCAL_PASS", "external_status": "BLOCKED_EXTERNAL", "gate": "GPH-09"}
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "service": "michi-micro-server",
+  "name": "Michi Micro Server",
+  "server_id": "02e806d1-7a27-45db-bc6a-36b4870f72b4",
+  "server_boot_id": "9f8e7d6c-5b4a-4321-89ab-cdef01234567",
+  "device_type": "server",
+  "ready": true,
+  "tls_ready": true,
+  "tls_port": 19443,
+  "discovery": {
+    "whisker_enabled": true,
+    "mdns_enabled": true,
+    "multicast_group": "224.0.0.167",
+    "multicast_port": 53318,
+    "mdns_service_type": "_michi-link._tcp.local."
+  },
+  "version": "1.0.0-rc.4",
+  "deployment_platform": "docker",
+  "commit": "47eec81847",
+  "api_version": "v1",
+  "identity_scheme": "ed25519-blake3-v1",
+  "michi_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "public_key": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+  "michi_home_id": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+  "roles": [
+    "music_server",
+    "library_host",
+    "playback_host"
+  ],
+  "features": {
+    "library": true,
+    "search": true,
+    "streaming": true,
+    "download": true,
+    "artwork": true,
+    "playlists": true,
+    "sync": true,
+    "sync_manifest": true,
+    "import": true,
+    "playback": true,
+    "queue": true,
+    "receivers": true,
+    "rooms": true,
+    "multiroom": true,
+    "events": true,
+    "transcoding": true,
+    "token_refresh": true,
+    "aircat_original_v1": true,
+    "home_tls_spki_pinned": true,
+    "aircat_manifest_v1": true,
+    "aircat_authorize_v1": true,
+    "aircat_original_download_v1": true,
+    "endpoint_identity_proof_v1": true,
+    "pair_start_v1": true
+  },
+  "auth": {
+    "required": true,
+    "strategy": "SERVER_CODE",
+    "token_refresh": true
+  }
+}
