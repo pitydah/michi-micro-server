@@ -1,40 +1,25 @@
-/* The headphone cat belongs only to welcome, pairing, and empty states. */
+/* K20.2 (P56): Pure Quiet Hi-Fi surface framing without inherited Unicode emoji glyphs. */
 .station-cat,
 .empty-state.mascot .icon {
   position: relative;
   display: inline-grid;
-  width: 108px;
-  height: 92px;
-  margin: 0 auto 16px;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 12px;
   place-items: center;
   overflow: hidden;
-  border: 1px solid var(--glass-edge);
-  border-radius: 24px;
-  background:
-    radial-gradient(circle at 70% 18%, rgba(213, 164, 102, .2), transparent 38%),
-    var(--surface-2);
-  box-shadow: 0 14px 28px rgba(0, 0, 0, .18), inset 0 1px rgba(255, 255, 255, .12);
-  color: transparent;
-  font-size: 0;
+  border: 1px solid var(--qh-divider, var(--glass-edge));
+  border-radius: 18px;
+  background: var(--qh-surface-2, var(--surface-2));
+  color: var(--qh-accent, var(--primary));
+  font-size: 1.5rem;
 }
 
 .station-cat::before,
-.empty-state.mascot .icon::before {
-  content: "🐱";
-  transform: translateY(5px);
-  font-size: 48px;
-  line-height: 1;
-}
-
 .station-cat::after,
+.empty-state.mascot .icon::before,
 .empty-state.mascot .icon::after {
-  content: "🎧";
-  position: absolute;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 62px;
-  line-height: 1;
+  content: none;
 }
 
 .qr-empty .btn { margin-top: 2px; }
