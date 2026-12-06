@@ -579,8 +579,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Run Web UI Client Contract & Invariance Suite (Node Harness)
-        run: node scripts/test_web_ui_e2e.mjs
+      - name: Run Web UI Client Contract & Invariance Suite (K19 Node & Contracts)
+        run: |
+          set -euo pipefail
+          node --check crates/michi-api/static/app.js
+          node --test scripts/test_webui_qh_*.mjs tests/e2e/test_r1732_live_refresh_debounce.mjs tests/e2e/test_webui_historical_parity.mjs tests/e2e/test_webui_init_recovery.mjs
+          python3 scripts/build_webui_qh_js.py --check
+          python3 scripts/build_webui_qh_css.py --check
+          python3 scripts/check_webui_action_contracts.py
+          python3 scripts/test_webui_qh_locale_inventory.py
+          python3 scripts/test_webui_qh_finalfix_contract.py
+          python3 scripts/verify_webui_post_integration.py --self-test
+          python3 -O scripts/verify_webui_post_integration.py --self-test
       - name: Record release evidence
         if: always()
         run: |
@@ -617,7 +627,7 @@ jobs:
           python-version: '3.11'
       - name: Install Playwright and pytest
         run: |
-          pip install pytest playwright
+          pip install pytest playwright blake3 jsonschema cryptography pillow
           playwright install --with-deps chromium
       - name: Build michi-server
         run: cargo build --bin michi-server
@@ -710,7 +720,19 @@ jobs:
           MICHI_SERVER_URL=http://127.0.0.1:9090 \
           MICHI_ADMIN_USERNAME=admin \
           MICHI_ADMIN_PASSWORD=admin12345 \
+          pytest tests/e2e/test_webui_early_login_and_guards.py -v
+
+          MICHI_SERVER_URL=http://127.0.0.1:9090 \
+          MICHI_ADMIN_USERNAME=admin \
+          MICHI_ADMIN_PASSWORD=admin12345 \
           pytest tests/e2e/test_webui_functional_conformance.py -v
+
+          MICHI_SERVER_BIN=./target/debug/michi-server \
+          pytest tests/e2e/test_webui_login_rate_limit.py -v
+
+          MICHI_SERVER_BIN=./target/debug/michi-server \
+          MICHI_REQUIRE_REAL_BACKEND=1 \
+          pytest tests/e2e/test_ms_ph10_pairing_recovery.py tests/e2e/test_webui_k202_gates.py -v
       - name: Record release evidence
         if: always()
         run: |
@@ -764,6 +786,95 @@ jobs:
           path: target/release-evidence/web-ui-action-manifest.json
           if-no-files-found: error
           retention-days: 30
+
+  ci-web-ui-k19-48-gates:
+    runs-on: ubuntu-latest
+    needs: ci-rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Playwright Chromium
+        run: |
+          pip install playwright pytest pillow jsonschema
+          playwright install --with-deps chromium
+      - name: Run full K19 48-gate suite, K20.2 20-gate + GPH 9-gate + R01/R06 visual ROI & versioned certification
+        run: |
+          set -euo pipefail
+          CHROMIUM_BIN="$(python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          LOGS_DIR="${RUNNER_TEMP}/webui-k19-48-gates"
+          rm -rf "${LOGS_DIR}"
+          python3 scripts/verify_webui_k202_integration.py --self-test
+          python3 -O scripts/verify_webui_k202_integration.py --self-test
+          python3 -O scripts/verify_webui_k201_integration.py --self-test
+          python3 -O scripts/verify_webui_post_integration.py --self-test
+          python3 scripts/run_webui_qh_checks.py \
+            --chromium "${CHROMIUM_BIN}" \
+            --jobs 4 \
+            --timeout 360 \
+            --logs "${LOGS_DIR}"
+          python3 -O scripts/verify_webui_k202_integration.py \
+            --repo "${GITHUB_WORKSPACE}" \
+            --summary "${LOGS_DIR}/summary.json" \
+            --write-binding "${LOGS_DIR}/execution_binding.json"
+          python3 scripts/test_webui_k202_visual.py \
+            --compare-base 9e9ca6a15579634e9a01871d080a6f9d7e6d3fd6 \
+            --out-dir "${LOGS_DIR}/visual"
+          python3 -O scripts/verify_webui_k202_integration.py \
+            --repo "${GITHUB_WORKSPACE}" \
+            --summary "${LOGS_DIR}/summary.json" \
+            --binding "${LOGS_DIR}/execution_binding.json" \
+            --expected-head "$(git rev-parse HEAD)" \
+            --expected-tree "$(git rev-parse HEAD^{tree})" \
+            --verify-files \
+              "${LOGS_DIR}/summary.json" \
+              "${LOGS_DIR}/execution_binding.json" \
+              "${LOGS_DIR}/visual/K202_VISUAL_DIFF_REPORT.json" \
+              "${LOGS_DIR}/visual/K202_ICON_CANON.json" \
+            | tee "${LOGS_DIR}/certification.json"
+          python3 -O scripts/verify_webui_k202_integration.py \
+            --verify-files \
+              "${LOGS_DIR}/summary.json" \
+              "${LOGS_DIR}/execution_binding.json" \
+              "${LOGS_DIR}/certification.json" \
+              "${LOGS_DIR}/visual/K202_VISUAL_DIFF_REPORT.json" \
+              "${LOGS_DIR}/visual/K202_ICON_CANON.json"
+          pytest -v tests/e2e/test_webui_k202_gates.py tests/e2e/test_ms_physical_pairing_k201.py
+          pytest -v tests/e2e/test_webui_k201_gates.py -k "not test_g201_01"
+          pytest -v tests/e2e/test_webui_k20_gates.py -k "not test_g20_01 and not test_g20_02"
+      - name: Upload mandatory K20.2 certification evidence
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-k202-certification-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/webui-k19-48-gates/summary.json
+            ${{ runner.temp }}/webui-k19-48-gates/execution_binding.json
+            ${{ runner.temp }}/webui-k19-48-gates/certification.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/K202_VISUAL_DIFF_REPORT.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/K202_ICON_CANON.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/mosaics/*.png
+            ${{ runner.temp }}/webui-k19-48-gates/*.log
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload diagnostic logs on failure (best-effort)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-k202-failure-diagnostics-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/webui-k19-48-gates/**/*
+          if-no-files-found: warn
+          retention-days: 14
 
   ci-no-test-api-release:
     runs-on: ubuntu-latest
@@ -1224,6 +1335,7 @@ jobs:
       - ci-web-ui-functional-integrity
       - ci-web-ui-browser-e2e
       - ci-web-ui-action-manifest
+      - ci-web-ui-k19-48-gates
       - ci-three-way-ecosystem
       - ci-docker-amd64
       - ci-arm64-qemu

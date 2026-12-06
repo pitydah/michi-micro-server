@@ -1,0 +1,107 @@
+{
+  "schema": "michi.interop.ms_ph10.triage.v1",
+  "incident_id": "MS-PH10",
+  "date": "2026-12-06",
+  "base_commit": "9e9ca6a15579634e9a01871d080a6f9d7e6d3fd6",
+  "physical_status": "ROOT_CAUSE_PENDING",
+  "h20_gate": "H20_NO_GO",
+  "mobile_reference": {
+    "apk_version_code": 945,
+    "functional_commit": "7993ad5d",
+    "doc_commit": "cef2f985",
+    "branch": "fix/r1732-physical-pairing-recovery",
+    "pr": 36
+  },
+  "hypotheses": [
+    {
+      "id": "PH10-01",
+      "priority": "P0",
+      "title": "Request not received, rejected, or sent to wrong origin",
+      "classification": "HYPOTHESIS_PHYSICAL_UNOBSERVED",
+      "local_lab_status": "NOT_REPRODUCED_WITH_EVIDENCE",
+      "physical_status": "BLOCKED_EXTERNAL_PHYSICAL",
+      "audit_notes": "Backend routes POST /api/v1/pair/start, POST /api/v1/pair/confirm, POST /api/v1/home/enrollment/challenge, POST /api/v1/home/enrollment/request match Mobile LinkClient.kt DTOs field-for-field; zero backend Rust diff vs 3511ecbd in pair.rs/aircat.rs. Physical origin/routing requires operator capture."
+    },
+    {
+      "id": "PH10-02",
+      "priority": "P0",
+      "title": "PIN session not created, expired, or not visible in admin list",
+      "classification": "CONFIRMED_LOCAL_WEBUI_EXPIRY_DEFECT_AND_PHYSICAL_UNKNOWN",
+      "local_lab_status": "LOCAL_FIX_B03_VERIFIED_RED_GREEN",
+      "physical_status": "BLOCKED_EXTERNAL_PHYSICAL",
+      "audit_notes": "Backend PairingSessionDisplayStore creates and exposes 6-digit PIN strictly over HTTPS admin with Cache-Control: no-store (verified in GPH-01). Local WebUI defect B-03 found and fixed: in-flight loadPairingSessions() cancelled active expiry timer and wiped sibling PINs indiscriminately."
+    },
+    {
+      "id": "PH10-03",
+      "priority": "P0",
+      "title": "Home enrollment request, approval, or membership delivery incomplete",
+      "classification": "HYPOTHESIS_PHYSICAL_UNOBSERVED",
+      "local_lab_status": "LOCAL_PASS_REAL_BACKEND_BROWSER",
+      "physical_status": "BLOCKED_EXTERNAL_PHYSICAL",
+      "audit_notes": "Full Home QR -> Ed25519 PoP -> 202 pending -> Chromium admin approve -> membership verification -> mutual auth -> protected operation verified in real HTTPS lab. Physical attempt logs still missing."
+    },
+    {
+      "id": "PH10-04",
+      "priority": "P0",
+      "title": "WebUI does not reflect backend pairing state",
+      "classification": "CONFIRMED_BY_CODE_AND_RED_GREEN_REPRODUCED",
+      "local_lab_status": "LOCAL_FIX_B01_B04_VERIFIED_RED_GREEN",
+      "physical_status": "BLOCKED_EXTERNAL_PHYSICAL",
+      "audit_notes": "Confirmed defect B-01 on K20.1 9e9ca6a1: navigating to Michi Link before auth completion and signing in left #home-pending-enrollments-list and #pin-sessions-list stuck on admin_help because bootstrapProtected() did not invoke active section loaders. Confirmed defect B-04: refreshHomeEnrollmentRequests/loadPairingSessions fenced only on _authEpoch without AuthSession.generation and rebuilt DOM when unfocused. Both fixed and proven RED->GREEN."
+    },
+    {
+      "id": "PH10-05",
+      "priority": "P0",
+      "title": "Invalid admin session, non-HTTPS origin, or insufficient role",
+      "classification": "HYPOTHESIS_VERIFIED_FAIL_CLOSED_LOCALLY",
+      "local_lab_status": "LOCAL_PASS_FAIL_CLOSED",
+      "physical_status": "BLOCKED_EXTERNAL_PHYSICAL",
+      "audit_notes": "HTTP cleartext (403) and unauthenticated HTTPS (401) rejected fail-closed on /api/v1/pair/sessions and /api/v1/home/enrollment/*. Operator capture must verify admin browser origin is exact HTTPS URL."
+    },
+    {
+      "id": "PH10-06",
+      "priority": "P0",
+      "title": "Deployment image, OCI revision, served bundle, or config divergence on ZimaOS",
+      "classification": "HYPOTHESIS_REQUIRES_OPERATOR_INSPECT",
+      "local_lab_status": "LOCAL_PASS_ASSET_PARITY",
+      "physical_status": "BLOCKED_EXTERNAL_PHYSICAL",
+      "audit_notes": "Runbook specifies non-destructive docker inspect + revision label + served bundle SHA-256 verification before any new deploy."
+    },
+    {
+      "id": "PH10-07",
+      "priority": "P1",
+      "title": "WebSocket/SSE desync or bootstrap race window",
+      "classification": "CONFIRMED_BY_CODE_AND_RED_GREEN_REPRODUCED",
+      "local_lab_status": "LOCAL_FIX_B02_VERIFIED_RED_GREEN",
+      "physical_status": "BLOCKED_EXTERNAL_PHYSICAL",
+      "audit_notes": "Confirmed defect B-02 on K20.1 9e9ca6a1: socket.onopen in 05-live-status.js only called scheduleLivePairingRefresh('all') when eventWsEverDisconnected was true, missing events emitted during initial bootstrap before WS opened. Fixed so initial WS open on Michi Link triggers coalesced sync."
+    },
+    {
+      "id": "PH10-08",
+      "priority": "P1",
+      "title": "Stale client/server identity or late confirmation",
+      "classification": "HYPOTHESIS_LAB_PROTECTED",
+      "local_lab_status": "LOCAL_PASS_REAL_BACKEND",
+      "physical_status": "BLOCKED_EXTERNAL_PHYSICAL",
+      "audit_notes": "Replay nonce rejected (400), cancelled/expired sessions rejected fail-closed, distinct client identities isolated."
+    },
+    {
+      "id": "PH10-09",
+      "priority": "P1",
+      "title": "PIN capability negotiation incomplete (SB-01 features.pair_start_v1)",
+      "classification": "BLOCKED_CONTRACT",
+      "local_lab_status": "PROPOSAL_PASS_CONTRACT_BLOCKED",
+      "physical_status": "BLOCKED_CONTRACT",
+      "audit_notes": "Server info does not yet emit features.pair_start_v1; Mobile ServerPinCapabilityPolicy treats absence as UNKNOWN (attemptable on explicit user choice). Not unilaterally mutated."
+    },
+    {
+      "id": "PH10-10",
+      "priority": "P1",
+      "title": "Mobile shows local success before confirmed server authorization",
+      "classification": "HYPOTHESIS_PHYSICAL_UNOBSERVED",
+      "local_lab_status": "AUDITED_READ_ONLY_MOBILE_7993AD5D",
+      "physical_status": "BLOCKED_EXTERNAL_PHYSICAL",
+      "audit_notes": "Read-only audit of SyncViewModel.kt and HomeEnrollmentCoordinator.kt confirms Mobile waits for server response before PAIRED/EnrolledOffline, and requires explicit protected operation. Operator logcat capture required to verify actual APK 945 transition during Dec 6 failure."
+    }
+  ]
+}

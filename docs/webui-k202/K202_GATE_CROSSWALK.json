@@ -1,0 +1,77 @@
+{
+  "schema": "michi.webui.k202.gate_crosswalk.v1",
+  "base_commit": "9e9ca6a15579634e9a01871d080a6f9d7e6d3fd6",
+  "totals": {
+    "historical_k19": 48,
+    "historical_k20": 12,
+    "historical_k201": 18,
+    "historical_gph": 9,
+    "new_k202": 20,
+    "new_gph10": 10,
+    "grand_total": 117
+  },
+  "historical_suites": [
+    {
+      "family": "K19-48",
+      "count": 48,
+      "runner": "scripts/run_webui_qh_checks.py",
+      "layer": "STATIC+FIXTURE+REAL_BROWSER",
+      "status": "PRESERVED_REQUIRED"
+    },
+    {
+      "family": "K20-12",
+      "count": 12,
+      "runner": "tests/e2e/test_webui_k20_gates.py",
+      "layer": "STATIC+FIXTURE+REAL_BROWSER",
+      "status": "PRESERVED_EXCEPT_BASE_ALLOWLIST_G20_01_02"
+    },
+    {
+      "family": "K20.1-18",
+      "count": 18,
+      "runner": "tests/e2e/test_webui_k201_gates.py",
+      "layer": "STATIC+FIXTURE+REAL_BROWSER",
+      "status": "PRESERVED_WITH_K202_SUPERSEDED_ALLOWLIST"
+    },
+    {
+      "family": "GPH-01..09",
+      "count": 9,
+      "runner": "tests/e2e/test_ms_physical_pairing_k201.py",
+      "layer": "STATIC+SCHEMA",
+      "status": "PRESERVED_REQUIRED"
+    }
+  ],
+  "k202_gates": [
+    {"id": "G202-01", "topic": "P56 Zero emojis + CSS escapes + computed pseudo-elements + 49 SVG + hero SHA", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "STATIC+REAL_BROWSER"},
+    {"id": "G202-02", "topic": "P49 Hero seamless Dark/Light/Mobile integration + broken-image fallback", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-03", "topic": "P35/P38 Guided Connection Assistant ARIA tablist & zero repeated headings", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-04", "topic": "P37/P51 Honest TLS diagnostic banner without fake all-green or URL duplication", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-05", "topic": "P38 Always-visible pending summary & active panel preservation across tabs", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-06", "topic": "P41/P50 Legacy QR collapsed inside native <details> disclosure", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-07", "topic": "P39 Full-width .copy-field input in Michi Link", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-08", "topic": "P40 Canonical Fluent device-type icons (server/phone/desktop/devices)", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-09", "topic": "P52/P53 Shared .qh-roster-card parity & clean inline badge spacing", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-10", "topic": "P54 Canonical local server separation & empty-external device notice", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-11", "topic": "P55 Empty revocation delivery outbox collapsed in <details>", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-12", "topic": "P36 Neutral auth checking gate (zero Sign-In flash before /api/auth/check)", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-13", "topic": "P43 Scan non-redundant heading + confirmed paths + formats strip", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-14", "topic": "P44 Broadcast empty state strictly single Add Source CTA", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-15", "topic": "P45 Zero Michi Big Server across 9 locales + HTML; Michi Music Server present", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "STATIC"},
+    {"id": "G202-16", "topic": "P46 Real-backend chunked upload into /cache/uploads under /music:ro", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "G202-17", "topic": "P47/P48 UI sans typography on non-format badges; mono strictly technical", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BROWSER"},
+    {"id": "G202-18", "topic": "R05 Legal M01 24-track multi-format library (WAV/FLAC/MP3/OGG + CJK + accents + corrupt fixture)", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "G202-19", "topic": "Zero console/page errors & zero horizontal overflow in real backend session", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "G202-20", "topic": "Preserved unauthenticated API perimeter & locale schema integrity", "runner": "tests/e2e/test_webui_k202_gates.py", "layer": "REAL_BACKEND+STATIC"}
+  ],
+  "gph10_gates": [
+    {"id": "GPH10-01", "topic": "Real HTTPS server + local CA + Home QR generation & PNG/SVG pixel decode", "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "GPH10-02", "topic": "Signed Ed25519 Home enrollment challenge + PoP submission -> pending list", "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py", "layer": "REAL_BACKEND"},
+    {"id": "GPH10-03", "topic": "B-01/PH10-04 Post-login automatic sync on #page-michilink without manual refresh", "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "GPH10-04", "topic": "Admin approval -> device appears in /api/v1/home/roster & authenticated API access", "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "GPH10-05", "topic": "Admin rejection & non-membership isolation", "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py", "layer": "REAL_BACKEND"},
+    {"id": "GPH10-06", "topic": "Mobile-initiated PIN pairing start/sessions/confirm + zero-PIN-in-start-response + WS zero-secret", "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "GPH10-07", "topic": "B-02/PH10-07 Initial WebSocket open coalesced refresh without prior disconnect", "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "GPH10-08", "topic": "B-03/R03 Per-session PIN expiry sweep clears only expired card while sibling remains intact", "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "GPH10-09", "topic": "B-04/R03 AuthSession.generation fencing & keyed DOM reconciliation focused + unfocused", "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py", "layer": "REAL_BACKEND+REAL_BROWSER"},
+    {"id": "GPH10-10", "topic": "Physical Android + ZimaOS live pairing field closure (H20)", "runner": "docs/interop/ms-ph10/MS_PH10_OPERATOR_CAPTURE_RUNBOOK.md", "layer": "PHYSICAL", "status": "NOT_EXECUTED_NO_PHYSICAL_HARDWARE"}
+  ]
+}

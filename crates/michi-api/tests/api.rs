@@ -4742,9 +4742,12 @@ async fn test_root_references_official_browser_icons() {
     ));
     assert!(html.contains("rel=\"icon\" type=\"image/png\" sizes=\"192x192\" href=\"/static/assets/michi-micro-server-192.png\""));
     assert!(html.contains("rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/static/assets/michi-micro-server-180.png\""));
-    assert!(html.contains(
-        "src=\"/static/assets/michi-micro-server.svg\" alt=\"\" class=\"sidebar-logo-img\""
-    ));
+    assert!(
+        html.contains(
+            "src=\"/static/assets/michi-micro-server.svg\" alt=\"Michi Micro Server\" class=\"sidebar-logo-img\""
+        ),
+        "index.html must reference official Michi Micro Server sidebar SVG logo with accessible alt text"
+    );
 }
 
 #[tokio::test]

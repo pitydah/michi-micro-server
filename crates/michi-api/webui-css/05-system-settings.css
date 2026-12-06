@@ -1,0 +1,24 @@
+
+/* Quiet Hi-Fi — local database result, distinct from file availability. */
+#verify-integrity-btn { min-height:44px; white-space:normal; }
+#integrity-result:not(:empty) { display:flex; align-items:flex-start; gap:var(--qh-space-2,8px); padding:var(--qh-space-3,12px); font-size:var(--qh-type-label,.875rem); line-height:1.5; }
+#integrity-result .ui-icon { flex-shrink:0; margin-top:2px; }
+:root { --qh-integrity-success:#85D6AA; --qh-integrity-danger:#F3A0A0; --qh-integrity-muted:#AAB9C6; }
+[data-theme="light"] { --qh-integrity-success:#216C45; --qh-integrity-danger:#A32D3B; --qh-integrity-muted:#526474; }
+.qh-integrity-ok { color:var(--qh-integrity-success); }
+.qh-integrity-corrupt, .qh-integrity-error { color:var(--qh-integrity-danger); }
+.qh-integrity-unknown, .qh-integrity-checking { color:var(--qh-integrity-muted); }
+
+/* Quiet Hi-Fi: saved vs runtime configuration, inline and accessible. */
+#page-settings .panel-row:has(.qh-setting-state) { flex-wrap:wrap; min-height:64px; }
+.qh-setting-state { flex:1 0 100%; min-width:0; font-size:var(--qh-type-sm,.8125rem); line-height:1.45; color:var(--text-2); overflow-wrap:anywhere; }
+.qh-setting-state[data-state="notice"] { color:var(--qh-settings-notice); }
+.qh-setting-state[data-state="error"] { color:var(--qh-integrity-danger); }
+.qh-setting-state button { margin:4px 8px 0 0; min-height:44px; }
+.qh-settings-banner { margin:12px 0; padding:12px 16px; border-radius:12px; border:1px solid currentColor; color:var(--qh-settings-notice); background:var(--bg-elevated); }
+.qh-peer-row { display:flex; justify-content:space-between; align-items:center; gap:var(--qh-space-2,8px); min-width:0; }
+.qh-peer-row span { overflow-wrap:anywhere; min-width:0; }
+.qh-peer-row button { min-height:44px; flex-shrink:0; }
+
+:root { --qh-settings-notice:#E8BF78; }
+[data-theme="light"] { --qh-settings-notice:#815414; }

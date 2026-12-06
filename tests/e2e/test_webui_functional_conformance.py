@@ -81,7 +81,7 @@ class TestWebUIStaticAssets:
             assert "styles.css?v=" in body
             assert "hero-cat.css?v=" in body
             assert "app.js?v=" in body
-            assert "Checking..." in body
+            assert '<span class="status-pill checking" id="status-pill"><span class="server-status-dot"></span><span id="status-pill-text">—</span></span>' in body
             assert '<span class="status-pill" id="status-pill"><span class="server-status-dot"></span>Online</span>' not in body
 
     def test_sw_js_and_manifest(self):

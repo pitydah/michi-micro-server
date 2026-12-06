@@ -380,7 +380,7 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
         page.locator("#btn-home-qr-generate").click()
         qr_img = page.locator("#home-qr-img")
         expect(qr_img).to_be_visible(timeout=10000)
-        expect(page.locator("#home-qr-countdown")).to_contain_text("Expira en")
+        expect(page.locator("#home-qr-countdown")).to_contain_text(re.compile(r"(Expires in|Expira en)"))
         assert enrollment_qr_requests == 1
 
         dims = page.evaluate(
@@ -403,7 +403,10 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
         decoded_home_qr = json.loads(decoded_home_text)
         validate_kotlin_aircat_trusted_enrollment_policy(decoded_home_qr, spki_pin)
 
-        # Verify displayed metadata matches decoded QR exactly
+        # Verify displayed metadata matches decoded QR exactly (expand K19 technical details disclosure)
+        details_summary = page.locator("#home-pairing-panel .home-qr-meta details.qh-link-details summary")
+        expect(details_summary).to_have_count(1)
+        details_summary.first.click()
         assert page.locator("#home-qr-home-id").inner_text().strip() == decoded_home_qr["homeId"]
         assert page.locator("#home-qr-pinned-url").inner_text().strip() == decoded_home_qr["pinnedBaseUrl"]
         assert page.locator("#home-qr-spki").inner_text().strip() == decoded_home_qr["tlsSpkiSha256"]
@@ -462,9 +465,9 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
 
         # Approve #1 and Reject #2 in real Chromium UI
         page.locator(f'[data-home-enroll-approve="{req1_id}"]').click()
-        expect(page.locator("#home-enrollment-feedback")).to_contain_text("aprobada", timeout=10000)
+        expect(page.locator("#home-enrollment-feedback")).to_contain_text(re.compile(r"(approved|aprobada)", re.I), timeout=10000)
         page.locator(f'[data-home-enroll-reject="{req2_id}"]').click()
-        expect(page.locator("#home-enrollment-feedback")).to_contain_text("rechazada", timeout=10000)
+        expect(page.locator("#home-enrollment-feedback")).to_contain_text(re.compile(r"(rejected|rechazada)", re.I), timeout=10000)
 
         # Device 1 polls status, receives membership, and completes mutual cryptographic auth
         st_m1, poll1 = https_json_request(
@@ -520,9 +523,9 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
         # Refresh Home Roster inside Michi Link panel -> Device 1 visible -> Revoke via WebUI!
         page.locator("#btn-michilink-roster-refresh").click()
         expect(page.locator("#michilink-home-roster-list")).to_contain_text(mid1, timeout=10000)
-        page.once("dialog", lambda d: d.accept())
         page.locator(f'#michilink-home-roster-list button.action-revoke-device[data-michi-id="{mid1}"]').click()
-        expect(page.locator("#michilink-home-roster-list")).to_contain_text("Revoked", timeout=10000)
+        page.locator("#modal-confirm-btn").click()
+        expect(page.locator("#michilink-home-roster-list")).to_contain_text(re.compile(r"(Access revoked|Revoked|revocado)", re.I), timeout=10000)
 
         st_rev, _ = https_json_request(
             f"{https_url}/api/v1/aircat/manifest",
@@ -571,7 +574,7 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
         assert st_pc1 == 200 and pc1.get("token")
 
         page.locator("#btn-pin-sessions-refresh").click()
-        expect(page.locator("#pin-sessions-list")).to_contain_text("PIN eliminado de memoria", timeout=10000)
+        expect(page.locator("#pin-sessions-list")).to_contain_text(re.compile(r"(PIN unavailable|PIN eliminado de memoria)", re.I), timeout=10000)
 
         # Second PIN session cancelled via WebUI button
         sk_p2, pk_p2, mid_p2 = gen_ed25519_client()
@@ -616,7 +619,7 @@ def test_r173_browser_home_qr_decode_enrollment_pin_and_legacy_qr(live_https_ser
 
         # 7. MS23 (Browser): Legacy QR panel shows clear warning & rendered SVG decodes to exact legacy JSON
         expect(page.locator("#qr-pairing-panel")).to_contain_text("LEGACY · NO HOME / NO AIRCAT")
-        page.locator('#qr-pairing-panel button[onclick="generateQR()"]').click()
+        page.locator('#qr-pairing-panel button[data-qh-click="generate-qr"]').click()
         legacy_img = page.locator("#qr-svg img")
         expect(legacy_img).to_be_visible(timeout=10000)
         page.wait_for_timeout(300)

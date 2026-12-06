@@ -1,0 +1,116 @@
+
+/* WUI-K15-DEV12: fill missing semantic aliases and preserve mask icons in forced colors. */
+:root, [data-theme="light"] { --bg-card:var(--qh-surface); --bg-input:var(--qh-raised); --text-1:var(--qh-text); }
+@media (forced-colors:active) {
+  .ui-icon, .settings-rail-item .rail-icon.fluent-icon { forced-color-adjust:none; background-color:currentColor; }
+  :where(button,input,select,textarea,a,[tabindex]):focus-visible { outline-color:Highlight; }
+  .qh-output-option.selected { border:2px solid Highlight; }
+}
+
+/* QH modal focus coordinator: only the active overlay sits above its parent. */
+.modal-overlay[data-qh-modal-top="true"] {z-index:1400;}
+.modal-overlay .modal {max-height:calc(100dvh - 32px);overflow:auto;min-width:0;max-width:min(100%, 540px);overflow-wrap:anywhere;}
+.modal-overlay .modal-actions {flex-wrap:wrap;gap:var(--qh-space-2,8px);}
+.modal-overlay .modal-actions button,.modal-overlay .tabs button,.modal-overlay .star-btn {min-height:44px;min-width:44px;white-space:normal;}
+.modal-overlay .panel-row {flex-wrap:wrap;min-width:0;}
+.modal-overlay .panel-input {max-width:100%;}
+@media(max-width:390px){.modal-overlay{padding:var(--qh-space-2,8px);}.modal-overlay .modal{max-height:calc(100dvh - 16px);padding:var(--qh-space-4,16px);}.modal-overlay .panel-input{width:100%;}.modal-overlay .modal-actions button{flex:1 1 auto;}}
+/* DEV14: queue rows remain readable at narrow widths and expose selection without color alone. */
+.qh-queue-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 8px; align-items:center; padding:8px 0; border-bottom:1px solid var(--border-subtle); min-width:0; }
+.qh-queue-name { overflow-wrap:anywhere; min-width:0; }
+.qh-queue-current { grid-column:1; color:var(--qh-muted); }
+.qh-queue-jump { grid-column:2; grid-row:1 / span 2; min-height:44px; max-width:100%; white-space:normal; }
+@media(max-width:390px){.qh-queue-row{grid-template-columns:minmax(0,1fr)}.qh-queue-jump{grid-column:1;grid-row:auto;justify-self:start;}}
+
+/* DEV15: accessible interactive state, reflow and input grouping. */
+#np-target-badge { min-height:44px; max-width:100%; cursor:pointer; white-space:normal; overflow-wrap:anywhere; text-align:start; background:var(--qh-raised); border:1px solid var(--qh-control-border); font-family:inherit; font-size:var(--qh-type-sm,.8125rem); padding:8px 12px; }
+#np-target-badge:hover { color:var(--qh-accent); }
+#qh-playlist-tabs { flex-wrap:wrap; overflow:visible; }
+#qh-playlist-tabs [role="tab"] { min-height:44px; max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+#qh-playlist-tabs [role="tab"][aria-selected="true"] { border-color:var(--qh-control-border); background:var(--qh-raised); color:var(--qh-accent); }
+:where(.section-page,.modal,.qh-output-card) :is(.btn,.tab,summary,.panel-label,.panel-header,.badge,.panel-mono) { overflow-wrap:anywhere; }
+:where(.section-page,.modal) :is(.panel-row,.section-header,.section-actions,.panel-header,.tabs) { min-width:0; flex-wrap:wrap; }
+:where(.section-page,.modal) :is(input,select,textarea) { max-width:100%; min-width:0; }
+:where(.section-page,.modal) :is(.panel-label,.panel-mono,.badge) { max-width:100%; white-space:normal; }
+:where(.section-page,.modal) :is(.panel-input,.tab,summary) { min-height:44px; }
+:where(.section-page,.modal) label.panel-label { cursor:default; }
+#page-playlists [role="tabpanel"].hidden { display:none!important; }
+#btn-shuffle[aria-pressed="true"],#btn-repeat[aria-pressed="true"] { border:1px solid var(--qh-control-border); background:var(--qh-raised); }
+.btn-danger { color:var(--qh-danger); border-color:var(--qh-danger); background:var(--qh-surface); }
+.btn-danger:hover { color:var(--qh-danger); background:var(--qh-raised); }
+.sidebar-logo-img { object-fit:contain; object-position:center; filter:none!important; transform:none!important; }
+@media (forced-colors:active) {
+  #np-target-badge,#qh-playlist-tabs [role="tab"][aria-selected="true"],#btn-shuffle[aria-pressed="true"],#btn-repeat[aria-pressed="true"] { border:2px solid Highlight; }
+  .sidebar-logo-img { forced-color-adjust:none; }
+}
+@media (max-width:767px) {
+  #qh-playlist-tabs [role="tab"] { flex:1 1 auto; }
+  .main-area :is(.panel-row,.section-header,.section-actions) > * { min-width:0; max-width:100%; }
+  .main-area .panel-row .panel-label { flex:1 1 100%; }
+  .main-area .panel-row > :is(input,select,textarea) { flex:1 1 100%; width:100%!important; max-width:100%!important; }
+  .main-area .panel-row input[type="checkbox"] { flex:0 0 auto; width:auto!important; }
+}
+
+/* K18 presentation utilities replacing repeated static inline styles. */
+.qh-fill {flex:1;min-width:0;}
+.panel-input.qh-control-xs {max-width:120px;}
+.panel-input.qh-control-sm {max-width:200px;}
+.panel-input.qh-control-md {max-width:240px;}
+.panel-input.qh-control-md-wide {max-width:250px;}
+.panel-input.qh-control-lg {max-width:280px;}
+.panel-input.qh-control-xl {max-width:500px;}
+.qh-muted-help {color:var(--text-dim);font-size:var(--qh-type-sm,.8125rem);}
+.qh-format-unavailable {text-decoration:line-through;}
+.qh-wrap-actions {display:flex;gap:var(--qh-space-2);flex-wrap:wrap;}
+.qh-help-compact {color:var(--text-3);font-size:var(--qh-type-sm,.8125rem);margin-bottom:var(--qh-space-2);}
+
+/* K18-DEV02: static HTML presentation classes; runtime state still owns visibility. */
+.qh-scan-path-copy{color:var(--text-3);font-size:var(--qh-type-sm,.8125rem);}
+.qh-mt-3{margin-top:var(--qh-space-3,12px);}
+.qh-initial-hidden[id]{display:none;}
+.qh-input-100{width:100px;}
+.qh-backup-hint{color:var(--text-3);font-size:var(--qh-type-sm);margin-top:var(--qh-space-2,8px);}
+.qh-format-list{display:flex;gap:6px;flex-wrap:wrap;margin-top:var(--qh-space-2,8px);}
+.qh-format-help{color:var(--text-dim);font-size:var(--qh-type-xs);margin-top:var(--qh-space-2,8px);}
+.qh-track-ids-input{resize:vertical;min-height:60px;font-family:var(--font-mono);font-size:var(--qh-type-xs);}
+.qh-input-120{width:120px;}
+.qh-checkbox{accent-color:var(--primary);width:18px;height:18px;}
+.qh-small-muted{font-size:var(--qh-type-xs,.75rem);color:var(--qh-muted);}
+.qh-update-initial[id]{font-size:var(--qh-type-sm,.8125rem);color:var(--text-2);display:none;}
+.qh-update-version{font-weight:600;color:var(--primary);}
+.qh-update-date{font-size:var(--qh-type-xs,.75rem);color:var(--text-3);margin-top:2px;}
+.qh-update-guidance{flex:1;background:var(--surface-3);padding:8px 12px;border-radius:6px;border:1px solid var(--border);}
+.qh-peer-form{display:flex;gap:6px;flex:1;}
+.qh-peer-list{flex:1;display:flex;flex-direction:column;gap:var(--qh-space-1,4px);}
+.qh-diagnostic-copy{font-size:var(--qh-type-xs,.75rem);line-height:1.4;}
+.qh-mt-2{margin-top:var(--qh-space-2,8px);}
+.qh-danger-text{color:var(--error);}
+.modal-overlay .modal.qh-auth-dialog{max-width:400px;}
+.qh-mb-4{margin-bottom:var(--qh-space-4,16px);}
+.qh-mb-3{margin-bottom:var(--qh-space-3,12px);}
+.qh-auth-error[id]{color:var(--error);font-size:var(--qh-type-sm);margin-bottom:var(--qh-space-3,12px);display:none;}
+.qh-session-copy{margin-bottom:var(--qh-space-3,12px);font-size:var(--qh-type-label,.875rem);}
+.modal-overlay .modal.qh-track-dialog{max-width:520px;}
+.qh-detail-copy{font-size:var(--qh-type-sm,.8125rem);line-height:1.6;margin:16px 0;}
+.modal-overlay .modal.qh-receiver-dialog{max-width:540px;}
+.qh-receiver-detail-copy{font-size:var(--qh-type-sm,.8125rem);line-height:1.6;margin:16px 0;max-height:60vh;overflow-y:auto;}
+/* Semantic typography scale: rem respects the user’s browser text preference. */
+:root{--qh-type-xs:.75rem;--qh-type-sm:.8125rem;--qh-type-body:.9375rem;--qh-type-label:.875rem;--qh-type-heading:1.0625rem;--qh-type-section:1.375rem;--qh-type-hero:1.875rem;--qh-type-regular:1rem;--qh-type-title:1.25rem;--qh-type-subtitle:1.5rem;--qh-type-display:2.25rem;}
+.qh-page-nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--qh-space-2);padding:var(--qh-space-3) 0;}
+.qh-page-nav[hidden]{display:none;}
+.qh-page-nav button{min-height:var(--qh-touch);}
+.qh-page-nav-top{border-bottom:1px solid var(--qh-divider);margin-bottom:var(--qh-space-2);}
+.qh-page-nav > span{flex:1;min-width:5rem;text-align:center;font-variant-numeric:tabular-nums;color:var(--qh-muted);overflow-wrap:anywhere;}
+@media(max-width:390px){.qh-page-nav button{flex:1 1 auto}.qh-page-nav > span{flex-basis:100%;order:-1;}}
+
+/* K18 FINALFIX: text enlargement must reflow long translated headings and
+   controls, not conceal horizontal overflow or reduce the user's font size. */
+:where(.section-page,.modal) :is(h1,h2,h3,h4,p,.panel-label,.panel-value,.btn,.section-subtitle) {
+  overflow-wrap:anywhere;
+}
+@media (max-width: 600px) {
+  .main-area :is(.section-header,.panel-row,.section-actions) > * { flex-shrink:1; min-inline-size:0; }
+  .main-area :is(.section-header,.panel-header) :is(h2,h3,h4) { max-inline-size:100%; }
+  .main-area :is(.panel-row,.section-actions) :is(button,input,select,textarea) { max-inline-size:100%; }
+  .main-area .btn { white-space:normal; }
+}
