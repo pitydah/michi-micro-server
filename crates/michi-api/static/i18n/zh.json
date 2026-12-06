@@ -607,7 +607,7 @@
   "qh.legacy.commit": "提交",
   "qh.legacy.platform": "平台",
   "qh.legacy.upload": "上传文件",
-  "qh.legacy.formats_excluded": "不支持 AIFF、DSF 和 DFF。请使用 Michi Big Server 播放这些格式。",
+  "qh.legacy.formats_excluded": "不支持 AIFF、DSF 和 DFF。请使用 Michi Music Server 播放这些格式。",
   "qh.legacy.track_ids": "曲目 ID",
   "qh.legacy.track_ids_advanced": "曲目 ID（高级）",
   "qh.legacy.current_state": "当前状态",

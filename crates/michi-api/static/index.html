@@ -194,7 +194,7 @@
         <section class="section-page hidden" id="page-scan">
             <div class="hero"><h2 data-i18n="hero.scan">Library Scan</h2><p data-i18n="hero.scan_sub">Manage music scanning</p></div>
             <div class="panel">
-                <div class="panel-header" data-i18n="nav.scan">Scan</div>
+                <div class="panel-header" data-i18n="settings.library_tab">Library</div>
                 <div class="panel-row qh-scan-control-row">
                     <button class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
                 </div>
@@ -203,6 +203,15 @@
             <div class="panel">
                 <div class="panel-header" data-i18n="settings.music_paths">Music Paths</div>
                 <p id="scan-paths" class="qh-scan-path-copy">--</p>
+                <div class="qh-format-list qh-mt-3" aria-label="Supported Formats" data-i18n-label="settings.supported_formats">
+                    <span class="badge format">FLAC</span>
+                    <span class="badge format">WAV</span>
+                    <span class="badge format">MP3</span>
+                    <span class="badge format">AAC</span>
+                    <span class="badge format">OGG</span>
+                    <span class="badge format">OPUS</span>
+                    <span class="badge format">M4A</span>
+                </div>
             </div>
         </section>
 
@@ -216,7 +225,7 @@
                     <h3><span class="ui-icon fluent-link" aria-hidden="true"></span><span data-i18n="qh.compat.home_title">Michi Home — Connect a device</span></h3>
                 </div>
                 <div id="qh-link-pending-summary" class="pairing-banner pairing-banner--warn hidden" role="status" aria-live="polite"></div>
-                <div class="tabs qh-link-method-tabs" id="qh-link-method-tabs" role="tablist" aria-label="Connection method">
+                <div class="tabs qh-link-method-tabs" id="qh-link-method-tabs" role="tablist" aria-label="Michi Home — Connect a device" data-i18n-label="qh.compat.home_title">
                     <button type="button" class="tab active" id="qh-link-method-home" role="tab" aria-selected="true" tabindex="0" aria-controls="home-pairing-panel" data-qh-link-tab="home" data-i18n="qh.compat.home_generate">Generate Home QR</button>
                     <button type="button" class="tab" id="qh-link-method-pin" role="tab" aria-selected="false" tabindex="-1" aria-controls="pin-pairing-panel" data-qh-link-tab="pin" data-i18n="qh.compat.pin_title">Numeric PIN pairing</button>
                 </div>
@@ -643,7 +652,7 @@
                                 <span class="badge disabled qh-format-unavailable">DSF</span>
                                 <span class="badge disabled qh-format-unavailable">DFF</span>
                             </div>
-                            <p data-i18n="qh.legacy.formats_excluded" class="qh-format-help">AIFF, DSF and DFF are excluded. Use Michi Big Server for those formats.</p>
+                            <p data-i18n="qh.legacy.formats_excluded" class="qh-format-help">AIFF, DSF and DFF are excluded. Use Michi Music Server for those formats.</p>
                         </div>
                         <div class="panel">
                             <div class="panel-header" data-i18n="qh.legacy.upload">Upload File</div>

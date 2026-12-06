@@ -639,6 +639,11 @@ const AuthSession = {
       if (formContainer) formContainer.style.display = 'none';
       if (sessionContainer) sessionContainer.style.display = 'block';
       if (currentUserEl) currentUserEl.textContent = t('auth.disabled_explanation');
+    } else if (this.state === 'checking') {
+      if (label) label.textContent = t('common.loading');
+      if (formContainer) formContainer.style.display = 'none';
+      if (sessionContainer) sessionContainer.style.display = 'none';
+      if (currentUserEl) currentUserEl.textContent = '';
     } else {
       if (label) label.textContent = t('qh.ui.sign_in');
       if (formContainer) formContainer.style.display = 'block';
@@ -1502,8 +1507,14 @@ function reevaluateCurrentSectionAccess() {
   var isAuthRequired = policy === 'protected' && AuthSession.state !== 'authenticated';
 
   if (isAuthRequired) {
+    var isChecking = AuthSession.state === 'checking';
     var isDisabled = AuthSession.state === 'disabled';
-    var gateHtml = isDisabled
+    var gateHtml = isChecking
+      ? '<div class="empty-state mascot qh-auth-gate-copy" aria-busy="true">' +
+        '<div class="icon qh-auth-gate-icon">' + fluentIcon('clock') + '</div>' +
+        '<p><strong class="qh-auth-gate-title" data-i18n="common.loading">' + (t('common.loading')) + '</strong></p>' +
+        '</div>'
+      : isDisabled
       ? '<div class="empty-state mascot qh-auth-gate-copy">' +
         '<div class="icon qh-auth-gate-icon">' + fluentIcon('lock') + '</div>' +
         '<p><strong class="qh-auth-gate-title" data-i18n="auth.disabled_title">' + (t('auth.disabled_title')) + '</strong></p>' +
@@ -1521,7 +1532,7 @@ function reevaluateCurrentSectionAccess() {
       existingAuthGate.className = 'auth-required-gate';
       page.prepend(existingAuthGate);
     }
-    const gateState=isDisabled?'disabled':'signin';
+    const gateState=isChecking?'checking':isDisabled?'disabled':'signin';
     if(existingAuthGate.dataset.qhAccess!==gateState){
       existingAuthGate.innerHTML=gateHtml;
       existingAuthGate.dataset.qhAccess=gateState;
@@ -4801,7 +4812,7 @@ async function loadSources(){
   const container=$('#sources-list'),count=$('#sources-count');if(count)count.textContent='—';qhReadNotice(container,'loading');
   try{const raw=await MichiAPI.sources();if(!current())return;if(!Array.isArray(raw?.sources)||raw.sources.some(x=>!qhValidTrackId(x?.id)))throw Error('Unconfirmed sources');
     const sources=raw.sources;if(count)count.textContent=String(sources.length);if(!container)return;
-    if(!sources.length){renderEmpty(container,fluentIcon('cast'),t('empty.no_sources'),'','empty.no_sources');const add=document.createElement('button');add.type='button';add.className='btn btn-ghost';add.dataset.i18n='common.add';add.textContent=t('common.add');add.addEventListener('click',()=>$('#source-url-input')?.focus());container.append(add);return;}
+    if(!sources.length){renderEmpty(container,fluentIcon('cast'),t('empty.no_sources'),'','empty.no_sources');return;}
     container.replaceChildren();for(const source of sources){
       const card=document.createElement('div');card.className='chain-item qh-source-card';const kind={radio:'cast',podcast:'mic',directfile:'streaming'}[source.stream_type]||'question';
       const title=document.createElement('div');title.className='qh-source-title';title.innerHTML=fluentIcon(kind)+'<span class="qh-song-copy"><strong>'+esc(source.name||source.url||'—')+'</strong><span></span></span>';const typeLine=title.querySelector('.qh-song-copy > span');qhLocaleBind(typeLine,'textContent',()=>[source.stream_type==='radio'?t('qh.source.radio_artist'):source.stream_type==='podcast'?t('qh.source.podcast_artist'):source.stream_type==='directfile'?t('qh.music.song'):'—',source.codec,source.genre].filter(Boolean).join(' · '));card.append(title);

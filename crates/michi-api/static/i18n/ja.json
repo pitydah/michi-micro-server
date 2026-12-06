@@ -607,7 +607,7 @@
   "qh.legacy.commit": "コミット",
   "qh.legacy.platform": "プラットフォーム",
   "qh.legacy.upload": "ファイルをアップロード",
-  "qh.legacy.formats_excluded": "AIFF、DSF、DFF は非対応です。これらの形式には Michi Big Server を使用してください。",
+  "qh.legacy.formats_excluded": "AIFF、DSF、DFF は非対応です。これらの形式には Michi Music Server を使用してください。",
   "qh.legacy.track_ids": "曲ID",
   "qh.legacy.track_ids_advanced": "曲ID（詳細）",
   "qh.legacy.current_state": "現在の状態",
