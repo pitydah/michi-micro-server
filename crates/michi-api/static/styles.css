@@ -82,7 +82,7 @@ body {
 }
 .sidebar-header { display: flex;  align-items: center; gap: var(--qh-space-3,12px);  border-bottom: 1px solid var(--border-subtle); }
 .brand-mark { display: grid; width: 50px; height: 50px; flex: 0 0 auto; place-items: center; }
-.sidebar-logo-img { display: block; width: 50px; height: 50px;  }
+.sidebar-logo-img { display: block; width: 50px; height: 50px; aspect-ratio: 1 / 1; object-fit: contain; }
 .sidebar-brand { min-width: 0; line-height: 1.15; }
 .sidebar-brand h1 { font-family: var(--font-display); font-size: var(--qh-type-heading,1.0625rem); font-weight: 700; letter-spacing: -.02em; }
 .sidebar-brand .sub { display: block; margin-top: 3px; color: var(--text-3); font-size: var(--qh-type-xs,.75rem); }
