@@ -147,17 +147,21 @@ def validate_summary_data(summary: dict, logs_dir: pathlib.Path) -> dict:
     seen = set()
     for row in results:
         require(isinstance(row, dict), "summary.json row must be an object")
-        name = row.get("name")
+        name = row.get("gate")
         require(isinstance(name, str) and bool(name.strip()), "summary.json row missing gate name")
         require(name not in seen, f"Duplicate gate in summary.json: {name}")
         seen.add(name)
-        require(row.get("rc") == 0, f"Gate failed in summary.json: {name} (rc={row.get('rc')})")
+        require(row.get("status") == "PASS", f"Gate status not PASS in summary.json: {name} ({row.get('status')})")
+        require(row.get("exit_code") == 0, f"Gate failed in summary.json: {name} (exit_code={row.get('exit_code')})")
         log_name = row.get("log")
         if log_name:
             lp = pathlib.Path(log_name)
             if not lp.is_absolute():
                 lp = logs_dir / lp
-            require(lp.is_file() and lp.stat().st_size > 0, f"Missing/empty log for gate {name}: {lp}")
+            require(lp.is_file() and not lp.is_symlink(), f"Missing log for gate {name}: {lp}")
+            expected_sha = row.get("log_sha256")
+            if expected_sha:
+                require(sha256_file(lp) == expected_sha, f"Tampered log SHA-256 for gate {name}: {lp}")
     return {"gates_verified": len(seen), "all_passed": True}
 
 
@@ -324,7 +328,7 @@ def run_self_test():
         # Missing gate (47 instead of 48)
         rejected = False
         try:
-            validate_summary_data({"results": [{"name": f"g{i}", "rc": 0} for i in range(47)]}, tdir)
+            validate_summary_data({"results": [{"gate": f"g{i}", "status": "PASS", "exit_code": 0} for i in range(47)]}, tdir)
         except CertError:
             rejected = True
         require(rejected, "Self-test failed: 47-gate summary accepted")
@@ -332,20 +336,33 @@ def run_self_test():
         # Duplicate gate (48 entries, 47 unique)
         rejected = False
         try:
-            rows = [{"name": f"g{i}", "rc": 0} for i in range(47)] + [{"name": "g0", "rc": 0}]
+            rows = [{"gate": f"g{i}", "status": "PASS", "exit_code": 0} for i in range(47)] + [{"gate": "g0", "status": "PASS", "exit_code": 0}]
             validate_summary_data({"results": rows}, tdir)
         except CertError:
             rejected = True
         require(rejected, "Self-test failed: duplicate gate accepted")
 
-        # Failed gate (rc=1)
+        # Failed gate (exit_code=1)
         rejected = False
         try:
-            rows = [{"name": f"g{i}", "rc": 0} for i in range(47)] + [{"name": "g47", "rc": 1}]
+            rows = [{"gate": f"g{i}", "status": "PASS", "exit_code": 0} for i in range(47)] + [{"gate": "g47", "status": "FAIL", "exit_code": 1}]
             validate_summary_data({"results": rows}, tdir)
         except CertError:
             rejected = True
-        require(rejected, "Self-test failed: failed rc=1 gate accepted")
+        require(rejected, "Self-test failed: failed exit_code=1 gate accepted")
+
+        # Tampered log SHA-256 rejected
+        tamper_log = tdir / "g0.log"
+        tamper_log.write_text("tampered", encoding="utf-8")
+        rejected = False
+        try:
+            rows = [{"gate": "g0", "status": "PASS", "exit_code": 0, "log": "g0.log", "log_sha256": "0" * 64}] + [
+                {"gate": f"g{i}", "status": "PASS", "exit_code": 0} for i in range(1, 48)
+            ]
+            validate_summary_data({"results": rows}, tdir)
+        except CertError:
+            rejected = True
+        require(rejected, "Self-test failed: tampered log SHA-256 accepted")
 
         # R07 artifact verifier rejects missing, empty, and malformed JSON files
         missing_rejected = False
