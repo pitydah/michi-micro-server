@@ -322,12 +322,19 @@ async function qhPlayTrack(t,tracks) {
 async function playPause() {
   if(!canPerformProtectedAction())return;
   if (ServerPlayback.outputTarget === 'browser') {
+    if (!qhCanTogglePlayback()) return;
     const audio = getAudio();
     if (audio.paused) {
       if (!audio.src && State.currentTrack) {
         const track=State.currentTrack;
         const queue=BrowserPlayback.queue.some(item=>item.id===track.id)?BrowserPlayback.queue:[track];
         if(qhValidTrackId(track.id)){qhPlayTrack(track,queue);return;}
+      }
+      if (!audio.src && !State.currentTrack && Array.isArray(BrowserPlayback.queue) && BrowserPlayback.queue.length) {
+        const idx = BrowserPlayback.currentIndex >= 0 && qhValidTrackId(BrowserPlayback.queue[BrowserPlayback.currentIndex]?.id)
+          ? BrowserPlayback.currentIndex
+          : BrowserPlayback.queue.findIndex(item => qhValidTrackId(item?.id));
+        if (idx >= 0) { BrowserPlayback.jumpToIndex(idx); return; }
       }
       void qhRequestBrowserPlay(audio,err=>console.warn('Browser audio resume failed:',err));
     } else {
@@ -634,25 +641,28 @@ function updatePlaybackProgress() {
   }
 }
 
+function qhCanTogglePlayback() {
+  if (AuthSession.state !== 'authenticated') return false;
+  if (ServerPlayback.outputTarget === 'server') {
+    if (ServerPlayback.playing === null) return false;
+    if (ServerPlayback.playing) return true;
+    if (ServerPlayback.track_id || ServerPlayback.current_track) return true;
+    if (qhQueueSnapshot && Array.isArray(qhQueueSnapshot.items)) return qhQueueSnapshot.items.length > 0;
+    return true;
+  }
+  const a = State.audio;
+  if (a && a.paused === false) return true;
+  if (a && (a.getAttribute?.('src') || a.src)) return true;
+  if (State.currentTrack && (qhValidTrackId(State.currentTrack.id) || qhSyntheticTracks.has(State.currentTrack))) return true;
+  if (Array.isArray(BrowserPlayback.queue) && BrowserPlayback.queue.some(item => qhValidTrackId(item?.id))) return true;
+  return false;
+}
+
 function updatePlayButtons() {
   const isPlaying = ServerPlayback.outputTarget === 'server'
     ? ServerPlayback.playing
     : State.audio?.paused===false;
-  const canToggle = (() => {
-    if (AuthSession.state !== 'authenticated') return false;
-    if (ServerPlayback.outputTarget === 'server') {
-      if (ServerPlayback.playing === null) return false;
-      if (ServerPlayback.playing) return true;
-      if (ServerPlayback.track_id || ServerPlayback.current_track) return true;
-      if (qhQueueSnapshot && Array.isArray(qhQueueSnapshot.items)) return qhQueueSnapshot.items.length > 0;
-      return true;
-    }
-    const a = State.audio;
-    if (a && a.paused === false) return true;
-    if (a && (a.getAttribute?.('src') || a.src)) return true;
-    if (State.currentTrack && qhValidTrackId(State.currentTrack.id)) return true;
-    return false;
-  })();
+  const canToggle = qhCanTogglePlayback();
 
   const playBtns = $$('[data-play-icon]');
   playBtns.forEach(btn => {

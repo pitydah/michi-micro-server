@@ -220,15 +220,29 @@ async function loadStatus(){
   try{const value=await MichiAPI.status();if(!current())return;if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Unconfirmed status');State.status=value;qhStatusAt=new Date();ConnectionStatus.update(value);renderStatus();renderStatusPage();}
   catch(_){if(current()){State.status=null;qhStatusAt=null;ConnectionStatus.setOffline();renderOfflineStatus();renderStatusPage();}}
 }
+function qhCompactServerId(id){
+  if(typeof id!=='string')return '—';
+  const trimmed=id.trim();
+  if(!trimmed)return '—';
+  return trimmed.length<=14?trimmed:trimmed.slice(0,8)+'…'+trimmed.slice(-4);
+}
 function renderStatus(){
   const s=State.status;if(!s){renderOfflineStatus();return;}
   const v=qhStatusSummary(s),sid=$('#sidebar-server-id'),uptime=$('#sidebar-uptime'),db=$('#sidebar-db-status'),paths=$('#scan-paths');
-  if(sid)sid.textContent=typeof s.server_id==='string'&&s.server_id?s.server_id:'—';
+  if(sid){
+    const fullId=typeof s.server_id==='string'&&s.server_id.trim()?s.server_id.trim():'';
+    sid.textContent=fullId?qhCompactServerId(fullId):'—';
+    if(fullId){sid.dataset.fullId=fullId;sid.title=fullId;sid.setAttribute('aria-label','ID: '+fullId);}
+    else{delete sid.dataset.fullId;sid.removeAttribute('title');sid.removeAttribute('aria-label');}
+  }
   if(uptime)uptime.textContent=v.uptime_seconds===null?'—':Math.floor(v.uptime_seconds/3600)+'h '+Math.floor(v.uptime_seconds%3600/60)+'m';
   if(db)db.textContent=v.database==='connected'?'OK':v.database==='—'?'—':'ERR';
   if(paths)paths.textContent=Array.isArray(s.music_paths)&&s.music_paths.every(x=>typeof x==='string')?(s.music_paths.length?s.music_paths.join(' · '):t('qh.scan.no_paths')):'—';
 }
-function renderOfflineStatus(){for(const id of ['#sidebar-server-id','#sidebar-uptime','#sidebar-db-status','#scan-paths']){const el=$(id);if(el)el.textContent='—';}}
+function renderOfflineStatus(){
+  for(const id of ['#sidebar-server-id','#sidebar-uptime','#sidebar-db-status','#scan-paths']){const el=$(id);if(el)el.textContent='—';}
+  const sid=$('#sidebar-server-id');if(sid){delete sid.dataset.fullId;sid.removeAttribute('title');sid.removeAttribute('aria-label');}
+}
 function qhStatusCopy(s){const v=qhStatusSummary(s);return JSON.stringify({status:v.status,database:v.database,uptime_seconds:v.uptime_seconds});}
 function qhRelabelPublicStatus(){
   ConnectionStatus.render();renderStatus();renderStatusPage();renderServerInfo();updatePlaybackControlsUI();updatePlayButtons();

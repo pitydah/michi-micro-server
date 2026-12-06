@@ -62,7 +62,10 @@ function qhRenderShell() {
   const next = qhPlayerMode(currentSection, wide, !!State.currentTrack, qhPlayerChoice);
   document.body.dataset.qhSection = currentSection;
   document.body.dataset.qhPlayer = next;
-  $$('#mini-player [data-play-icon], #qh-now-playing [data-play-icon]').forEach(btn => { btn.disabled = AuthSession.state !== 'authenticated'||(typeof ServerPlayback!=='undefined'&&ServerPlayback.outputTarget==='server'&&ServerPlayback.playing===null); });
+  const canPlay = typeof qhCanTogglePlayback === 'function'
+    ? qhCanTogglePlayback()
+    : (AuthSession.state === 'authenticated' && (typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget !== 'server' || ServerPlayback.playing !== null) && !!State.currentTrack);
+  $$('#mini-player [data-play-icon], #qh-now-playing [data-play-icon], #page-dashboard [data-qh-click="play-pause"]').forEach(btn => { btn.disabled = !canPlay; });
   const expand = $('#qh-player-expand');
   if (expand) expand.setAttribute('aria-expanded', String(next !== 'compact'));
   if (oldMode !== next && next === 'compact' && active?.closest('#qh-now-playing')) expand?.focus();

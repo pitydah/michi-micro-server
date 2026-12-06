@@ -111,15 +111,14 @@ body {
 .nav-item svg { width: 18px; height: 18px; flex: 0 0 auto; }
 .nav-item:hover { border-color: var(--border-subtle); background: var(--surface-2); color: var(--text); }
 .nav-item.active::after { content: ""; position: absolute;      }
-.sidebar-footer { display: flex; flex-direction: column; gap: var(--qh-space-2,8px); padding: 16px 18px 19px; border-top: 1px solid var(--border-subtle); color: var(--text-dim); font-size: var(--qh-type-xs,.75rem); }
+.sidebar-footer { display: flex; flex-direction: column; gap: var(--qh-space-1,4px); padding: 14px 18px 16px; border-top: 1px solid var(--border-subtle); color: var(--text-dim); font-size: var(--qh-type-xs,.75rem); }
 .sidebar-footer .row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--qh-space-2,8px); min-width: 0; }
-.sidebar-footer .qh-sidebar-status { display:flex; align-items:center; justify-content:flex-start; gap:var(--qh-space-2,8px); min-width:0; }
-.sidebar-footer .qh-sidebar-status .value { flex:1; max-width:none; text-align:start; white-space:normal; overflow-wrap:anywhere; }
-.sidebar-footer .label, .sidebar-footer .value { font-family: var(--font-mono); }
-.sidebar-footer .label { flex: 1 1 auto; min-width: 0; word-break: normal; overflow-wrap: break-word; }
+.sidebar-footer .qh-sidebar-status { display:flex; align-items:center; justify-content:flex-start; gap:var(--qh-space-2,8px); min-width:0; margin-bottom:2px; }
+.sidebar-footer .qh-sidebar-status .value { flex:1; max-width:none; text-align:start; white-space:normal; overflow-wrap:anywhere; font-family:inherit; }
+.sidebar-footer .label { flex: 1 1 auto; min-width: 0; font-family: inherit; word-break: normal; overflow-wrap: break-word; }
 .sidebar-footer .value { flex: 0 0 auto; max-width: 65%; min-width: 0; overflow: hidden; color: var(--text-3); text-align: end; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.qh-sidebar-id-row { align-items: flex-start; }
-.sidebar-footer .qh-sidebar-id-value { flex: 1 1 auto; max-width: 78%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.35; user-select: all; }
+.qh-sidebar-id-row { align-items: baseline; }
+.sidebar-footer .qh-sidebar-id-value { flex: 0 0 auto; max-width: 78%; font-family: var(--font-mono); white-space: nowrap; overflow: visible; text-overflow: clip; line-height: 1.35; user-select: all; }
 .server-status-dot, .feature-dot { display: inline-block; width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--text-dim); }
 .server-status-dot.online, .feature-dot.on { background: var(--online); }
 .server-status-dot.offline { background: var(--error); }
