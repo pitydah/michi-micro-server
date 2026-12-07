@@ -276,17 +276,28 @@ pub async fn content_type_middleware(
         || method == axum::http::Method::PUT
         || method == axum::http::Method::PATCH
     {
-        let has_json = req
+        let path = req.uri().path();
+        let is_binary_aircat_push_upload =
+            path.starts_with("/api/v1/aircat/push/") && path.ends_with("/upload");
+        let ct = req
             .headers()
             .get("Content-Type")
             .and_then(|v| v.to_str().ok())
-            .map(|v| v.starts_with("application/json"))
-            .unwrap_or(false);
+            .unwrap_or("");
+        let has_valid_ct = if is_binary_aircat_push_upload {
+            ct.starts_with("application/octet-stream")
+        } else {
+            ct.starts_with("application/json")
+        };
 
-        if !has_json {
+        if !has_valid_ct {
             return Err((
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "415 Content-Type must be application/json".into(),
+                if is_binary_aircat_push_upload {
+                    "415 Content-Type must be application/octet-stream".into()
+                } else {
+                    "415 Content-Type must be application/json".into()
+                },
             ));
         }
     }

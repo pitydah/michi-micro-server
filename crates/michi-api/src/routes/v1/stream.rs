@@ -236,7 +236,18 @@ pub async fn download_handler(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    // MSH07 / V29 defense-in-depth: catalog.read alone MUST NOT bypass AirCat pull grant via /download.
+    if let Some(axum::extract::Extension(ref p)) = principal {
+        if !p.has_scope(crate::access::AccessScope::AircatPull) {
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "SCOPE_DENIED",
+                "missing required scope 'aircat.pull' for raw file download",
+            ));
+        }
+    }
     if state.disabled_modules.read().await.contains("stream") {
         return Err(v1_error(
             StatusCode::SERVICE_UNAVAILABLE,

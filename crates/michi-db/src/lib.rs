@@ -468,8 +468,16 @@ async fn run_migrations_on_conn(conn: &mut sqlx::SqliteConnection) -> Result<(),
             migration_057
         );
     }
+    if current < 58 {
+        run_migration_step!(
+            conn,
+            58,
+            "aircat_push_sessions durable staging state machine for MSH08",
+            migration_058
+        );
+    }
 
-    info!("database schema at version 57");
+    info!("database schema at version 58");
     Ok(())
 }
 
@@ -7580,6 +7588,230 @@ pub async fn bump_playlist_version(pool: &SqlitePool, id: &Uuid) -> Result<i64, 
         .fetch_one(pool)
         .await?;
     Ok(v)
+}
+
+// ── Migration 058: MSH08 Durable AirCat Push Sessions ────────────────────────
+
+async fn migration_058(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), DbError> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS aircat_push_sessions (
+            session_id TEXT PRIMARY KEY,
+            owner_principal_id TEXT NOT NULL,
+            owner_auth_kind TEXT NOT NULL,
+            state TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            safe_filename TEXT NOT NULL,
+            declared_size_bytes INTEGER NOT NULL,
+            received_bytes INTEGER NOT NULL DEFAULT 0,
+            expected_sha256 TEXT NOT NULL,
+            computed_sha256 TEXT,
+            staging_rel_path TEXT NOT NULL,
+            published_track_id TEXT,
+            duplicate_of_track_id TEXT,
+            error_code TEXT,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_aircat_push_owner_state
+         ON aircat_push_sessions(owner_principal_id, state, created_at)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_aircat_push_sha256
+         ON aircat_push_sessions(expected_sha256)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AircatPushSessionRecord {
+    pub session_id: String,
+    pub owner_principal_id: String,
+    pub owner_auth_kind: String,
+    pub state: String,
+    pub filename: String,
+    pub safe_filename: String,
+    pub declared_size_bytes: i64,
+    pub received_bytes: i64,
+    pub expected_sha256: String,
+    pub computed_sha256: Option<String>,
+    pub staging_rel_path: String,
+    pub published_track_id: Option<String>,
+    pub duplicate_of_track_id: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: String,
+}
+
+fn row_to_aircat_push_session(row: &sqlx::sqlite::SqliteRow) -> AircatPushSessionRecord {
+    AircatPushSessionRecord {
+        session_id: row.get("session_id"),
+        owner_principal_id: row.get("owner_principal_id"),
+        owner_auth_kind: row.get("owner_auth_kind"),
+        state: row.get("state"),
+        filename: row.get("filename"),
+        safe_filename: row.get("safe_filename"),
+        declared_size_bytes: row.get("declared_size_bytes"),
+        received_bytes: row.get("received_bytes"),
+        expected_sha256: row.get("expected_sha256"),
+        computed_sha256: row.get("computed_sha256"),
+        staging_rel_path: row.get("staging_rel_path"),
+        published_track_id: row.get("published_track_id"),
+        duplicate_of_track_id: row.get("duplicate_of_track_id"),
+        error_code: row.get("error_code"),
+        error_message: row.get("error_message"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        expires_at: row.get("expires_at"),
+    }
+}
+
+pub async fn create_aircat_push_session(
+    pool: &SqlitePool,
+    rec: &AircatPushSessionRecord,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO aircat_push_sessions (
+            session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename,
+            declared_size_bytes, received_bytes, expected_sha256, computed_sha256,
+            staging_rel_path, published_track_id, duplicate_of_track_id, error_code,
+            error_message, created_at, updated_at, expires_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&rec.session_id)
+    .bind(&rec.owner_principal_id)
+    .bind(&rec.owner_auth_kind)
+    .bind(&rec.state)
+    .bind(&rec.filename)
+    .bind(&rec.safe_filename)
+    .bind(rec.declared_size_bytes)
+    .bind(rec.received_bytes)
+    .bind(&rec.expected_sha256)
+    .bind(&rec.computed_sha256)
+    .bind(&rec.staging_rel_path)
+    .bind(&rec.published_track_id)
+    .bind(&rec.duplicate_of_track_id)
+    .bind(&rec.error_code)
+    .bind(&rec.error_message)
+    .bind(&rec.created_at)
+    .bind(&rec.updated_at)
+    .bind(&rec.expires_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_aircat_push_session(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> Result<Option<AircatPushSessionRecord>, DbError> {
+    let row = sqlx::query(
+        "SELECT session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename,
+                declared_size_bytes, received_bytes, expected_sha256, computed_sha256,
+                staging_rel_path, published_track_id, duplicate_of_track_id, error_code,
+                error_message, created_at, updated_at, expires_at
+         FROM aircat_push_sessions
+         WHERE session_id = ?",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_aircat_push_session))
+}
+
+pub async fn list_aircat_push_sessions_for_owner(
+    pool: &SqlitePool,
+    owner_principal_id: &str,
+    limit: i64,
+) -> Result<Vec<AircatPushSessionRecord>, DbError> {
+    let rows = sqlx::query(
+        "SELECT session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename,
+                declared_size_bytes, received_bytes, expected_sha256, computed_sha256,
+                staging_rel_path, published_track_id, duplicate_of_track_id, error_code,
+                error_message, created_at, updated_at, expires_at
+         FROM aircat_push_sessions
+         WHERE owner_principal_id = ?
+         ORDER BY created_at DESC LIMIT ?",
+    )
+    .bind(owner_principal_id)
+    .bind(limit.clamp(1, 200))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_aircat_push_session).collect())
+}
+
+pub async fn sum_active_aircat_push_bytes(pool: &SqlitePool) -> Result<i64, DbError> {
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(declared_size_bytes), 0)
+         FROM aircat_push_sessions
+         WHERE state IN ('PROPOSED', 'ADMITTED', 'RECEIVING', 'VERIFIED', 'COMMITTING', 'IMPORT_PENDING')",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(total)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_aircat_push_session_state(
+    pool: &SqlitePool,
+    session_id: &str,
+    new_state: &str,
+    received_bytes: i64,
+    computed_sha256: Option<&str>,
+    published_track_id: Option<&str>,
+    error_code: Option<&str>,
+    error_message: Option<&str>,
+) -> Result<(), DbError> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE aircat_push_sessions
+         SET state = ?,
+             received_bytes = ?,
+             computed_sha256 = COALESCE(?, computed_sha256),
+             published_track_id = COALESCE(?, published_track_id),
+             error_code = ?,
+             error_message = ?,
+             updated_at = ?
+         WHERE session_id = ?",
+    )
+    .bind(new_state)
+    .bind(received_bytes)
+    .bind(computed_sha256)
+    .bind(published_track_id)
+    .bind(error_code)
+    .bind(error_message)
+    .bind(&now)
+    .bind(session_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn find_track_id_by_content_hash(
+    pool: &SqlitePool,
+    sha256_hex: &str,
+) -> Result<Option<Uuid>, DbError> {
+    let row: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM tracks WHERE LOWER(content_hash) = LOWER(?) LIMIT 1",
+    )
+    .bind(sha256_hex)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|s| Uuid::parse_str(&s).ok()))
 }
 
 #[cfg(test)]

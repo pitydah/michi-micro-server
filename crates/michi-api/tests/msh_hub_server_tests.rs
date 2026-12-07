@@ -1183,3 +1183,315 @@ async fn test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resy
         "saturated SSE consumer must receive explicit events_lagged resync frame (zero silent drop)"
     );
 }
+
+#[tokio::test]
+async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine() {
+    use sha2::{Digest, Sha256};
+
+    let h = setup_hub_harness().await;
+    let loopback: SocketAddr = "127.0.0.1:40030".parse().unwrap();
+    let home_pid = format!("home:{}", h.home_member_id);
+
+    // V28 + V29: Grant library_only (catalog.read, NO aircat.pull, NO aircat.push)
+    let (st_g1, _) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{home_pid}"),
+        Some(&h.admin_token),
+        Some(json!({ "preset_profile": "library_only" })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_g1, StatusCode::OK);
+
+    let fake_tid = Uuid::new_v4();
+    for uri in [
+        "/api/v1/aircat/manifest".to_string(),
+        format!("/api/v1/download/{fake_tid}"),
+        format!("/api/v1/tracks/{fake_tid}/download"),
+    ] {
+        let (st, body) = send_json(
+            &h.app,
+            Method::GET,
+            &uri,
+            Some(&h.home_member_token),
+            None,
+            true,
+            Some(loopback),
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 on {uri}");
+        assert_eq!(body["error"]["code"], "SCOPE_DENIED");
+    }
+
+    // Without aircat.push, propose is denied (403)
+    let payload = b"fLaC\x00\x00\x00\x22TEST_LOSSLESS_PAYLOAD_MSH08";
+    let payload_sha = hex::encode(Sha256::digest(payload));
+    let (st_no_push, _) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "test_master.flac",
+            "size_bytes": payload.len(),
+            "expected_sha256": payload_sha,
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_no_push, StatusCode::FORBIDDEN);
+
+    // Grant `transfers` profile (includes aircat.pull + aircat.push)
+    let (st_g2, _) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{home_pid}"),
+        Some(&h.admin_token),
+        Some(json!({ "preset_profile": "transfers" })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_g2, StatusCode::OK);
+
+    // V32: Path traversal and disallowed extensions rejected
+    let (st_trav, trav_body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "../../etc/passwd.flac",
+            "size_bytes": payload.len(),
+            "expected_sha256": payload_sha,
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_trav, StatusCode::BAD_REQUEST);
+    assert_eq!(trav_body["error"]["code"], "PATH_TRAVERSAL_REJECTED");
+
+    let (st_ext, ext_body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "malware.sh",
+            "size_bytes": payload.len(),
+            "expected_sha256": payload_sha,
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_ext, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(ext_body["error"]["code"], "UNSUPPORTED_AUDIO_EXTENSION");
+
+    // V30 + V31: Propose ignores spoofed uploaded_by/original_path and binds owner strictly to principal
+    let (st_prop, prop_body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "test_master.flac",
+            "size_bytes": payload.len(),
+            "expected_sha256": payload_sha,
+            "uploaded_by": "spoofed-admin",
+            "original_path": "/etc/shadow",
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_prop, StatusCode::CREATED);
+    let session_id = prop_body["session"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(prop_body["session"]["state"], "ADMITTED");
+    assert_eq!(prop_body["session"]["owner_principal_id"], home_pid);
+
+    // Cross-principal access to session is forbidden (V31)
+    let pin_pid = format!("device:{}", h.pin_device_id);
+    let _ = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{pin_pid}"),
+        Some(&h.admin_token),
+        Some(json!({ "preset_profile": "transfers" })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    let (st_other, _) = send_json(
+        &h.app,
+        Method::GET,
+        &format!("/api/v1/aircat/push/{session_id}"),
+        Some(&h.pin_device_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_other, StatusCode::FORBIDDEN);
+
+    // V33: Hash mismatch rejected & temp file cleaned
+    let (st_bad_prop, bad_prop_body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "corrupt.flac",
+            "size_bytes": payload.len(),
+            "expected_sha256": "0".repeat(64),
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_bad_prop, StatusCode::CREATED);
+    let bad_sid = bad_prop_body["session"]["session_id"].as_str().unwrap();
+    let mut bad_up = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/api/v1/aircat/push/{bad_sid}/upload"))
+        .header("Authorization", format!("Bearer {}", h.home_member_token))
+        .header("Content-Type", "application/octet-stream")
+        .body(Body::from(payload.to_vec()))
+        .unwrap();
+    bad_up
+        .extensions_mut()
+        .insert(michi_api::AirCatTlsVerifiedConnection);
+    bad_up.extensions_mut().insert(ConnectInfo(loopback));
+    let bad_up_resp = h.app.clone().oneshot(bad_up).await.unwrap();
+    assert_eq!(bad_up_resp.status(), StatusCode::BAD_REQUEST);
+
+    // Upload valid bytes -> VERIFIED
+    let mut good_up = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/api/v1/aircat/push/{session_id}/upload"))
+        .header("Authorization", format!("Bearer {}", h.home_member_token))
+        .header("Content-Type", "application/octet-stream")
+        .body(Body::from(payload.to_vec()))
+        .unwrap();
+    good_up
+        .extensions_mut()
+        .insert(michi_api::AirCatTlsVerifiedConnection);
+    good_up.extensions_mut().insert(ConnectInfo(loopback));
+    let good_up_resp = h.app.clone().oneshot(good_up).await.unwrap();
+    assert_eq!(good_up_resp.status(), StatusCode::OK);
+    let up_bytes = axum::body::to_bytes(good_up_resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let up_json: Value = serde_json::from_slice(&up_bytes).unwrap();
+    assert_eq!(up_json["session"]["state"], "VERIFIED");
+
+    // Commit into writable music dir -> PUBLISHED + indexed in catalog
+    let (st_commit, commit_body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/aircat/push/{session_id}/commit"),
+        Some(&h.home_member_token),
+        Some(json!({})),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_commit, StatusCode::OK);
+    assert_eq!(commit_body["session"]["state"], "PUBLISHED");
+    assert!(commit_body["track_id"].as_str().is_some());
+
+    // V33: Re-proposing same SHA-256 returns DUPLICATE idempotently
+    let (st_dup, dup_body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "test_master_copy.flac",
+            "size_bytes": payload.len(),
+            "expected_sha256": payload_sha,
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_dup, StatusCode::OK);
+    assert_eq!(dup_body["duplicate"], true);
+
+    // V35: When /music root is read-only (chmod 0555), commit transitions honestly to 202 IMPORT_PENDING!
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let payload2 = b"fLaC\x00\x00\x00\x22READ_ONLY_MUSIC_TEST_PAYLOAD";
+        let sha2 = hex::encode(Sha256::digest(payload2));
+        let (st_p2, p2_body) = send_json(
+            &h.app,
+            Method::POST,
+            "/api/v1/aircat/push/propose",
+            Some(&h.home_member_token),
+            Some(json!({
+                "filename": "readonly_test.flac",
+                "size_bytes": payload2.len(),
+                "expected_sha256": sha2,
+            })),
+            true,
+            Some(loopback),
+            &[],
+        )
+        .await;
+        assert_eq!(st_p2, StatusCode::CREATED);
+        let sid2 = p2_body["session"]["session_id"].as_str().unwrap();
+
+        let mut up2 = Request::builder()
+            .method(Method::PUT)
+            .uri(format!("/api/v1/aircat/push/{sid2}/upload"))
+            .header("Authorization", format!("Bearer {}", h.home_member_token))
+            .header("Content-Type", "application/octet-stream")
+            .body(Body::from(payload2.to_vec()))
+            .unwrap();
+        up2.extensions_mut()
+            .insert(michi_api::AirCatTlsVerifiedConnection);
+        up2.extensions_mut().insert(ConnectInfo(loopback));
+        let up2_resp = h.app.clone().oneshot(up2).await.unwrap();
+        assert_eq!(up2_resp.status(), StatusCode::OK);
+
+        let incoming_dir = h.state.config.music_paths[0].join("aircat_incoming");
+        std::fs::set_permissions(&incoming_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (st_ro, ro_body) = send_json(
+            &h.app,
+            Method::POST,
+            &format!("/api/v1/aircat/push/{sid2}/commit"),
+            Some(&h.home_member_token),
+            Some(json!({})),
+            true,
+            Some(loopback),
+            &[],
+        )
+        .await;
+        // Restore permissions for clean temp dir cleanup
+        std::fs::set_permissions(&incoming_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(st_ro, StatusCode::ACCEPTED);
+        assert_eq!(ro_body["session"]["state"], "IMPORT_PENDING");
+        assert_eq!(ro_body["reason"], "MUSIC_ROOT_READ_ONLY");
+    }
+}

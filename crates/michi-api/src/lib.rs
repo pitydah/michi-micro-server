@@ -3029,6 +3029,30 @@ fn v1_link_routes() -> Router<AppState> {
             get(routes::v1::aircat::aircat_status_handler),
         )
         .route(
+            "/api/v1/aircat/push/propose",
+            post(routes::v1::aircat_push::aircat_push_propose_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id",
+            get(routes::v1::aircat_push::aircat_push_status_handler),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id/upload",
+            put(routes::v1::aircat_push::aircat_push_upload_handler)
+                .post(routes::v1::aircat_push::aircat_push_upload_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(260 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id/commit",
+            post(routes::v1::aircat_push::aircat_push_commit_handler),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id/cancel",
+            post(routes::v1::aircat_push::aircat_push_cancel_handler)
+                .delete(routes::v1::aircat_push::aircat_push_cancel_handler),
+        )
+        .route(
             "/api/v1/artwork/:id",
             get(routes::v1::artwork::artwork_handler),
         )
