@@ -733,10 +733,10 @@ jobs:
           mkdir -p target/release-evidence
           MICHI_SERVER_BIN=./target/debug/michi-server \
           MICHI_REQUIRE_REAL_BACKEND=1 \
-          pytest tests/e2e/test_ms_ph10_pairing_recovery.py tests/e2e/test_webui_k202_gates.py -v \
-            --junitxml=target/release-evidence/junit-browser-e2e-k202.xml
+          pytest tests/e2e/test_ms_ph10_pairing_recovery.py tests/e2e/test_webui_k202_gates.py tests/e2e/test_webui_k21_gates.py -v \
+            --junitxml=target/release-evidence/junit-browser-e2e-k21.xml
           python3 -O scripts/verify_webui_k21_main.py \
-            --verify-junit target/release-evidence/junit-browser-e2e-k202.xml
+            --verify-junit target/release-evidence/junit-browser-e2e-k21.xml
       - name: Record release evidence
         if: always()
         run: |
@@ -807,11 +807,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install Playwright Chromium
+      - name: Install Playwright Chromium, Firefox and WebKit Linux
         run: |
-          pip install playwright pytest pillow jsonschema
-          playwright install --with-deps chromium
-      - name: Run full K19 48-gate suite, K20.2 20-gate + GPH 9-gate + R01/R06 visual ROI & versioned certification
+          pip install playwright pytest pillow jsonschema cryptography blake3
+          playwright install --with-deps chromium firefox webkit
+      - name: Run full K19 48-gate suite, K21 R08/R09/R04 multi-engine + K20.2/K21 gates & versioned certification
         run: |
           set -euo pipefail
           CHROMIUM_BIN="$(python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
@@ -832,9 +832,12 @@ jobs:
             --repo "${GITHUB_WORKSPACE}" \
             --summary "${LOGS_DIR}/summary.json" \
             --write-binding "${LOGS_DIR}/execution_binding.json"
-          python3 scripts/test_webui_k202_visual.py \
-            --compare-base 9e9ca6a15579634e9a01871d080a6f9d7e6d3fd6 \
+          python3 scripts/test_webui_k21_visual.py \
+            --compare-base a8aab73c6a2ce99dc64b70ee0b947fe98fb0624a \
+            --engines chromium firefox webkit \
             --out-dir "${LOGS_DIR}/visual"
+          pytest -v tests/e2e/test_webui_k21_gates.py -k "not test_k21_17_real_https_backend_pin_eco_directplay_and_sanitized_logs" \
+            --junitxml="${LOGS_DIR}/junit-k21-gates.xml"
           pytest -v tests/e2e/test_webui_k202_gates.py -k "not test_g202_16_18_19_20_real_backend_ro_upload_and_m01_library" \
             --junitxml="${LOGS_DIR}/junit-k202-gates.xml"
           pytest -v tests/e2e/test_ms_physical_pairing_k201.py tests/e2e/test_r1731_webui_visual_branding_protection.py \
@@ -850,6 +853,7 @@ jobs:
             --expected-head "$(git rev-parse HEAD)" \
             --expected-tree "$(git rev-parse HEAD^{tree})" \
             --verify-junit \
+              "${LOGS_DIR}/junit-k21-gates.xml" \
               "${LOGS_DIR}/junit-k202-gates.xml" \
               "${LOGS_DIR}/junit-pairing-branding.xml" \
               "${LOGS_DIR}/junit-k201-gates.xml" \
@@ -857,28 +861,32 @@ jobs:
             --verify-files \
               "${LOGS_DIR}/summary.json" \
               "${LOGS_DIR}/execution_binding.json" \
-              "${LOGS_DIR}/visual/K202_VISUAL_DIFF_REPORT.json" \
-              "${LOGS_DIR}/visual/K202_ICON_CANON.json" \
+              "${LOGS_DIR}/visual/K21_VISUAL_DIFF_REPORT.json" \
+              "${LOGS_DIR}/visual/K21_ICON_CANON.json" \
+              "${LOGS_DIR}/visual/K21_BROWSER_ENGINE_MATRIX.json" \
             | tee "${LOGS_DIR}/certification.json"
           python3 -O scripts/verify_webui_k21_main.py \
             --verify-files \
               "${LOGS_DIR}/summary.json" \
               "${LOGS_DIR}/execution_binding.json" \
               "${LOGS_DIR}/certification.json" \
-              "${LOGS_DIR}/visual/K202_VISUAL_DIFF_REPORT.json" \
-              "${LOGS_DIR}/visual/K202_ICON_CANON.json"
-      - name: Upload mandatory K20.2 certification evidence
+              "${LOGS_DIR}/visual/K21_VISUAL_DIFF_REPORT.json" \
+              "${LOGS_DIR}/visual/K21_ICON_CANON.json" \
+              "${LOGS_DIR}/visual/K21_BROWSER_ENGINE_MATRIX.json"
+      - name: Upload mandatory K21 certification evidence
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: webui-k202-certification-evidence-${{ github.sha }}
+          name: webui-k21-certification-evidence-${{ github.sha }}
           path: |
             ${{ runner.temp }}/webui-k19-48-gates/summary.json
             ${{ runner.temp }}/webui-k19-48-gates/execution_binding.json
             ${{ runner.temp }}/webui-k19-48-gates/certification.json
-            ${{ runner.temp }}/webui-k19-48-gates/visual/K202_VISUAL_DIFF_REPORT.json
-            ${{ runner.temp }}/webui-k19-48-gates/visual/K202_ICON_CANON.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/K21_VISUAL_DIFF_REPORT.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/K21_ICON_CANON.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/K21_BROWSER_ENGINE_MATRIX.json
             ${{ runner.temp }}/webui-k19-48-gates/visual/mosaics/*.png
+            ${{ runner.temp }}/webui-k19-48-gates/junit-*.xml
             ${{ runner.temp }}/webui-k19-48-gates/*.log
           if-no-files-found: error
           retention-days: 30
