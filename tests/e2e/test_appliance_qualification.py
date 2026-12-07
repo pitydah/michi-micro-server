@@ -128,7 +128,7 @@ def main():
         cursor = conn.cursor()
         cursor.execute("SELECT MAX(version) FROM _migrations")
         max_ver = cursor.fetchone()[0]
-        assert max_ver == 55, f"expected exact schema version 55, got {max_ver}"
+        assert max_ver == 58, f"expected exact schema version 58, got {max_ver}"
 
         # Assert play_history client_event_id column is present
         cursor.execute("PRAGMA table_info(play_history)")
@@ -141,7 +141,7 @@ def main():
         assert "idx_play_history_client_event_id" in indexes, f"idx_play_history_client_event_id missing: {indexes}"
 
         # Assert auth_sessions, home_revocations, revocation_outbox, home_members,
-        # home_enrollment_requests and home_serial_counters tables are present
+        # home_enrollment_requests, home_serial_counters, and MSH Hub tables are present
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
         tables = [row[0] for row in cursor.fetchall()]
         assert "auth_sessions" in tables, f"auth_sessions table missing: {tables}"
@@ -150,9 +150,13 @@ def main():
         assert "home_members" in tables, f"home_members table missing: {tables}"
         assert "home_enrollment_requests" in tables, f"home_enrollment_requests table missing: {tables}"
         assert "home_serial_counters" in tables, f"home_serial_counters table missing: {tables}"
+        assert "device_access_grants" in tables, f"device_access_grants table missing: {tables}"
+        assert "device_access_requests" in tables, f"device_access_requests table missing: {tables}"
+        assert "device_access_audit" in tables, f"device_access_audit table missing: {tables}"
+        assert "aircat_push_sessions" in tables, f"aircat_push_sessions table missing: {tables}"
 
         conn.close()
-    test("Database Migrations Complete & Schema Invariants (version == 55, home_revocations, home_members, home_enrollment_requests, auth_sessions)", test_schema_version)
+    test("Database Migrations Complete & Schema Invariants (version == 58, home_revocations, home_members, home_enrollment_requests, auth_sessions, MSH Hub)", test_schema_version)
 
     # 4. Range Streaming Verification
     def test_range_streaming():
