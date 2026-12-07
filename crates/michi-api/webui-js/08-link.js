@@ -104,6 +104,122 @@ function bindMichiHomeQrControls() {
       copyHomeEnrollmentQrJson();
     });
   }
+  var grantsRefreshBtn = $('#btn-msh-grants-refresh');
+  if (grantsRefreshBtn) {
+    grantsRefreshBtn.addEventListener('click', function () {
+      loadMshAccessGrants();
+    });
+  }
+  var grantsPanel = $('#msh-access-grants-panel');
+  if (grantsPanel) {
+    grantsPanel.addEventListener('toggle', function () {
+      if (grantsPanel.open && AuthSession.state === 'authenticated') {
+        loadMshAccessGrants();
+      }
+    });
+  }
+}
+
+async function loadMshAccessGrants() {
+  var container = $('#msh-access-grants-list');
+  if (!container) return;
+  if (AuthSession.state !== 'authenticated') {
+    container.textContent = '';
+    var p = document.createElement('p');
+    p.className = 'qh-muted-help';
+    p.dataset.i18n = 'qh.compat.admin_help';
+    p.textContent = t('qh.compat.admin_help');
+    container.appendChild(p);
+    return;
+  }
+  var authGen = AuthSession.generation;
+  try {
+    var resp = await MichiAPI.listAccessGrants();
+    if (authGen !== AuthSession.generation) return;
+    var grants = Array.isArray(resp && resp.grants) ? resp.grants : [];
+    container.textContent = '';
+    if (!grants.length) {
+      var empty = document.createElement('p');
+      empty.className = 'qh-muted-help';
+      empty.dataset.i18n = 'qh.device.roster_empty';
+      empty.textContent = t('qh.device.roster_empty');
+      container.appendChild(empty);
+      return;
+    }
+    var presets = ['read_only', 'listener', 'controller', 'contributor', 'admin'];
+    grants.forEach(function (g) {
+      var card = document.createElement('div');
+      card.className = 'device-card qh-grant-row';
+
+      var info = document.createElement('div');
+      info.className = 'device-card__info';
+      var title = document.createElement('div');
+      title.className = 'device-card__name';
+      title.textContent = (g.device_name || g.principal_id || 'device') + ' [' + (g.preset_profile || 'custom') + ']';
+      var meta = document.createElement('div');
+      meta.className = 'device-card__meta panel-mono';
+      meta.textContent = String(g.principal_id || '') + ' · ' + (g.revoked_at ? 'revoked' : 'active');
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      var actions = document.createElement('div');
+      actions.className = 'device-card__actions';
+      var select = document.createElement('select');
+      select.className = 'panel-select panel-select--sm';
+      select.setAttribute('aria-label', String(g.principal_id || 'preset'));
+      presets.forEach(function (preset) {
+        var opt = document.createElement('option');
+        opt.value = preset;
+        opt.textContent = preset;
+        if (g.preset_profile === preset) opt.selected = true;
+        select.appendChild(opt);
+      });
+
+      var saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'btn btn-sm btn-ghost';
+      saveBtn.textContent = t('common.save');
+      saveBtn.addEventListener('click', async function () {
+        try {
+          await MichiAPI.updateAccessGrant(g.principal_id, {
+            preset_profile: select.value,
+            device_name: g.device_name || g.principal_id,
+          });
+          loadMshAccessGrants();
+        } catch (err) {
+          showToast(qhCompatDetail(err), 'error');
+        }
+      });
+
+      var revokeBtn = document.createElement('button');
+      revokeBtn.type = 'button';
+      revokeBtn.className = 'btn btn-sm btn-danger';
+      revokeBtn.textContent = t('qh.link.revoke');
+      revokeBtn.disabled = !!g.revoked_at;
+      revokeBtn.addEventListener('click', async function () {
+        try {
+          await MichiAPI.revokeAccessGrant(g.principal_id);
+          loadMshAccessGrants();
+        } catch (err) {
+          showToast(qhCompatDetail(err), 'error');
+        }
+      });
+
+      actions.appendChild(select);
+      actions.appendChild(saveBtn);
+      actions.appendChild(revokeBtn);
+      card.appendChild(info);
+      card.appendChild(actions);
+      container.appendChild(card);
+    });
+  } catch (err) {
+    if (authGen !== AuthSession.generation) return;
+    container.textContent = '';
+    var errEl = document.createElement('p');
+    errEl.className = 'qh-muted-help';
+    errEl.textContent = qhCompatDetail(err);
+    container.appendChild(errEl);
+  }
 }
 
 function qhCompatDetail(err){return err?.qhLocaleError==='qh.compat.home_qr_invalid'||err?.qhLocaleError==='qh.room.unconfirmed'?t(err.qhLocaleError):String(err?.message||err); }

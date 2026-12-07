@@ -520,4 +520,21 @@ const MichiAPI = {
   },
   commitImportSession(sessionId) { return this.request('/api/v1/import/commit/' + sessionId, { method: 'POST' }); },
   rollbackImportSession(sessionId) { return this.request('/api/v1/import/rollback/' + sessionId, { method: 'POST' }); },
+
+  // MSH02 Granular Access Grants & Requests
+  accessMe() { return this.request('/api/v1/access/me'); },
+  listAccessGrants() { return this.request('/api/v1/admin/access/grants'); },
+  updateAccessGrant(principalId, payload) {
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'PUT', body: payload });
+  },
+  revokeAccessGrant(principalId) {
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE' });
+  },
+  listAccessRequests() { return this.request('/api/v1/admin/access/requests'); },
+  approveAccessRequest(requestId, payload) {
+    return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/approve', { method: 'POST', body: payload || {} });
+  },
+  rejectAccessRequest(requestId) {
+    return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/reject', { method: 'POST', body: {} });
+  },
 };

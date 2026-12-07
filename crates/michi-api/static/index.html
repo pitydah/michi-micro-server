@@ -329,6 +329,16 @@
                         <div id="ecosystem-devices" class="panel-result" aria-live="polite"></div>
                     </div>
                 </div>
+                <details class="panel qh-mt-4" id="msh-access-grants-panel">
+                    <summary class="panel-header" data-i18n="qh.legacy.roster">Home Device Roster &amp; Revocations</summary>
+                    <div class="pairing-subpanel-header qh-mt-3">
+                        <p class="qh-link-help" data-i18n="qh.compat.roster_help">Discovered, pending, authorized, authenticated and revoked are different states.</p>
+                        <button type="button" class="btn btn-sm btn-ghost" id="btn-msh-grants-refresh" data-i18n="qh.link.refresh">Refresh devices</button>
+                    </div>
+                    <div id="msh-access-grants-list" class="qh-roster-list" aria-live="polite">
+                        <p class="qh-muted-help" data-i18n="qh.compat.admin_help">Sign in as an administrator over HTTPS to manage Home and PIN requests.</p>
+                    </div>
+                </details>
             </div>
 
             <!-- Area 3: Diagnostics, security & collapsed legacy compatibility (P41/P42/P50) -->
