@@ -956,3 +956,230 @@ async fn test_msh04_v17_v18_v19_playlists_sanitized_dto_version_conflict_and_pos
     assert!(!m3u_text.contains("secret_root"));
     assert!(m3u_text.contains(&format!("/api/v1/stream/{t1}")));
 }
+
+#[tokio::test]
+async fn test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency() {
+    let h = setup_hub_harness().await;
+    let loopback: SocketAddr = "127.0.0.1:40020".parse().unwrap();
+
+    // V20: GET /api/v1/playback/state MUST NOT insert a row into `queues`
+    let before_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queues")
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(before_count, 0);
+
+    let (st, state_body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/playback/state",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let after_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queues")
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        after_count, 0,
+        "GET /api/v1/playback/state must be strictly read-only and never INSERT into queues"
+    );
+
+    // V22: Additive signal_truth present
+    assert!(state_body.get("signal_truth").is_some());
+    assert_eq!(state_body["signal_truth"]["transcoding_active"], false);
+
+    // V21: Idempotency-Key replay returns cached receipt; mismatched payload returns 409
+    let (st_1, body_1) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/playback/control",
+        Some(&h.home_member_token),
+        Some(json!({ "command": "set_volume", "volume": 42 })),
+        true,
+        Some(loopback),
+        &[("Idempotency-Key", "op-vol-42-abc")],
+    )
+    .await;
+    assert_eq!(st_1, StatusCode::OK);
+    assert_eq!(body_1["operation_id"], "op-vol-42-abc");
+    assert_eq!(body_1["idempotent_replay"], false);
+
+    let (st_2, body_2) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/playback/control",
+        Some(&h.home_member_token),
+        Some(json!({ "command": "set_volume", "volume": 42 })),
+        true,
+        Some(loopback),
+        &[("Idempotency-Key", "op-vol-42-abc")],
+    )
+    .await;
+    assert_eq!(st_2, StatusCode::OK);
+    assert_eq!(body_2["idempotent_replay"], true);
+
+    let (st_3, body_3) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/playback/control",
+        Some(&h.home_member_token),
+        Some(json!({ "command": "set_volume", "volume": 99 })),
+        true,
+        Some(loopback),
+        &[("Idempotency-Key", "op-vol-42-abc")],
+    )
+    .await;
+    assert_eq!(st_3, StatusCode::CONFLICT);
+    assert_eq!(body_3["error"]["code"], "IDEMPOTENCY_KEY_CONFLICT");
+}
+
+#[tokio::test]
+async fn test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resync() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let h = setup_hub_harness().await;
+    let loopback: SocketAddr = "127.0.0.1:40021".parse().unwrap();
+
+    // Narrow Home member to library_only (has playback.read, NO sync.read)
+    let home_pid = format!("home:{}", h.home_member_id);
+    let (st_g, _) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{home_pid}"),
+        Some(&h.admin_token),
+        Some(json!({ "preset_profile": "library_only" })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_g, StatusCode::OK);
+
+    // Open two SSE streams: one for Home member, one for PIN device
+    let mut req_home = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/events/sse")
+        .header("Authorization", format!("Bearer {}", h.home_member_token))
+        .body(Body::empty())
+        .unwrap();
+    req_home
+        .extensions_mut()
+        .insert(michi_api::AirCatTlsVerifiedConnection);
+    req_home.extensions_mut().insert(ConnectInfo(loopback));
+    let resp_home = h.app.clone().oneshot(req_home).await.unwrap();
+    assert_eq!(resp_home.status(), StatusCode::OK);
+    let mut stream_home = resp_home.into_body().into_data_stream();
+
+    let mut req_pin = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/events/sse")
+        .header("Authorization", format!("Bearer {}", h.pin_device_token))
+        .body(Body::empty())
+        .unwrap();
+    req_pin
+        .extensions_mut()
+        .insert(michi_api::AirCatTlsVerifiedConnection);
+    req_pin.extensions_mut().insert(ConnectInfo(loopback));
+    let resp_pin = h.app.clone().oneshot(req_pin).await.unwrap();
+    assert_eq!(resp_pin.status(), StatusCode::OK);
+    let mut stream_pin = resp_pin.into_body().into_data_stream();
+
+    // V27: Emit a sync_state event (Home member lacks sync.read, PIN device has sync.read),
+    // followed by a playback_updated event (both have playback.read).
+    let _ = h.state.tx.send(json!({ "type": "sync_state", "secret_marker": "sync_only" }).to_string());
+    let _ = h.state.tx.send(json!({ "type": "playback_updated", "state": "paused" }).to_string());
+
+    let home_first = tokio::time::timeout(Duration::from_secs(3), stream_home.next())
+        .await
+        .expect("home stream event")
+        .expect("stream open")
+        .expect("valid bytes");
+    let home_text = String::from_utf8_lossy(&home_first);
+    assert!(
+        !home_text.contains("sync_only"),
+        "Home member without sync.read MUST NOT receive sync_state SSE event: {home_text}"
+    );
+    assert!(
+        home_text.contains("playback_updated"),
+        "Home member should receive playback_updated: {home_text}"
+    );
+
+    let pin_first = tokio::time::timeout(Duration::from_secs(3), stream_pin.next())
+        .await
+        .expect("pin stream event")
+        .expect("stream open")
+        .expect("valid bytes");
+    assert!(String::from_utf8_lossy(&pin_first).contains("sync_only"));
+
+    // V27: Revoke ONLY Home member's grant -> Home stream MUST terminate, PIN stream MUST remain alive!
+    let (st_rev, _) = send_json(
+        &h.app,
+        Method::DELETE,
+        &format!("/api/v1/admin/access/grants/{home_pid}"),
+        Some(&h.admin_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_rev, StatusCode::OK);
+
+    let home_terminated = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(chunk) = stream_home.next().await {
+            if let Ok(bytes) = chunk {
+                let s = String::from_utf8_lossy(&bytes);
+                assert!(!s.contains("after_home_revoke"));
+            }
+        }
+        true
+    })
+    .await
+    .expect("revoked home SSE stream must close promptly");
+    assert!(home_terminated);
+
+    // PIN device stream is STILL alive and receives new events!
+    let _ = h.state.tx.send(json!({ "type": "playback_updated", "marker": "pin_still_alive" }).to_string());
+    let mut saw_pin_alive = false;
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(bytes)) = stream_pin.next().await {
+            if String::from_utf8_lossy(&bytes).contains("pin_still_alive") {
+                saw_pin_alive = true;
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(
+        saw_pin_alive,
+        "revoking Home member must NOT disrupt PIN device SSE stream"
+    );
+
+    // V26: Saturate 64-slot SSE buffer with 90 burst events while stream_pin is paused, then drain ->
+    // MUST receive explicit `events_lagged` resync notification rather than silent event loss!
+    for i in 0..90u32 {
+        let _ = h.state.tx.send(json!({ "type": "playback_updated", "burst": i }).to_string());
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let mut saw_lagged = false;
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(bytes)) = stream_pin.next().await {
+            if String::from_utf8_lossy(&bytes).contains("events_lagged") {
+                saw_lagged = true;
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(
+        saw_lagged,
+        "saturated SSE consumer must receive explicit events_lagged resync frame (zero silent drop)"
+    );
+}
