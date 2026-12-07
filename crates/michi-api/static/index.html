@@ -292,7 +292,8 @@
 
                     <!-- Alternative method: Mobile-initiated Numeric PIN (SERVER_CODE, secondary refresh) -->
                     <div class="panel qh-link-card-secondary" id="pin-pairing-panel" role="tabpanel" aria-labelledby="qh-link-method-pin">
-                        <p class="qh-link-help" data-i18n="qh.compat.pin_help">In Michi Music Mobile, choose this server and start PIN pairing. The six-digit one-use code appears here once requested (never in the client start response, and never grants Home or AirCat membership).</p>
+                        <p class="qh-link-help" data-i18n="qh.compat.pin_help">In Michi Music Mobile, choose this server and start PIN pairing. The six-digit one-use code appears here only while a request is pending and unexpired (never in the client start response, and never grants Home or AirCat membership).</p>
+                        <p id="qh-pin-capability-note" class="qh-muted-help" data-qh-pin-capability="unknown" data-i18n="qh.compat.pin_cap_unknown">PIN start capability is not explicitly advertised in server info; Mobile may still open a manual PIN request over HTTPS.</p>
                         <div class="pairing-actions">
                             <button type="button" class="btn btn-ghost" id="btn-pin-sessions-refresh" data-qh-click="load-pairing-sessions" data-i18n="qh.compat.pin_refresh">Check PIN requests</button>
                         </div>
@@ -371,9 +372,9 @@
                     </div>
                 </div>
                 <details class="qh-link-details qh-legacy-disclosure" id="qh-legacy-compat-details">
-                    <summary data-i18n="qh.compat.legacy_devices">Legacy paired devices</summary>
+                    <summary data-i18n="qh.compat.legacy_disclosure">Legacy pairing (compatibility only)</summary>
                     <div class="panel qh-link-pair qh-link-legacy-compat" id="qr-pairing-panel">
-                        <div class="panel-header" data-i18n="qh.compat.legacy_qr">LEGACY · NO HOME / NO AIRCAT</div>
+                        <div class="panel-header"><span data-i18n="qh.compat.legacy_heading">Legacy compatibility pairing</span> <span class="badge disabled qh-legacy-scope-badge" data-i18n="qh.compat.legacy_qr">LEGACY · NO HOME / NO AIRCAT</span></div>
                         <p class="qh-link-help" data-i18n="qh.compat.legacy_help">Legacy pairing does not grant Home membership or AirCat access.</p>
                         <div id="qr-empty" class="qr-empty"><button type="button" class="btn btn-ghost" id="qh-qr-generate" data-qh-click="generate-qr" data-i18n="qh.compat.legacy_generate">Generate Legacy QR Code</button></div>
                         <div id="qr-code-container" class="qr-container">
@@ -656,6 +657,7 @@
                         </div>
                         <div class="panel">
                             <div class="panel-header" data-i18n="qh.legacy.upload">Upload File</div>
+                            <p id="qh-upload-truth-help" class="qh-muted-help" data-i18n="qh.legacy.upload_scope_help">Uploaded files are staged in server cache (/cache/uploads). When your music library (/music) is mounted read-only, use permanent import or add files to your music folder and run Update library.</p>
                             <div class="panel-row"><label for="settings-file-input" class="panel-label" data-i18n="qh.ui.import_file">File</label><input type="file" id="settings-file-input" class="panel-input"></div>
                             <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" id="qh-upload-submit" data-qh-click="upload-file" data-i18n="qh.legacy.upload">Upload</button></div>
                             <div id="upload-progress-wrap" class="settings-progress-wrap hidden">

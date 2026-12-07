@@ -344,8 +344,43 @@ function featureBadge(enabled, meta) {
 }
 window.featureBadge = featureBadge;
 
+function qhEvaluatePinCapability(info) {
+  if (!info || typeof info !== 'object') return 'unknown';
+  var svc = typeof info.service === 'string' ? info.service.toLowerCase() : '';
+  var strategy = typeof info.auth?.strategy === 'string' ? info.auth.strategy.toUpperCase() : '';
+  if (svc !== 'michi-micro-server' || strategy !== 'SERVER_CODE') return 'unsupported';
+  var hasKey = info.features && typeof info.features === 'object' && !Array.isArray(info.features) && Object.prototype.hasOwnProperty.call(info.features, 'pair_start_v1');
+  var decl = 'absent';
+  if (hasKey) {
+    var raw = info.features.pair_start_v1;
+    if (raw === true) decl = 'enabled';
+    else if (raw === false) decl = 'disabled';
+    else if (typeof raw === 'string' && raw.toLowerCase() === 'true') decl = 'enabled';
+    else if (typeof raw === 'string' && raw.toLowerCase() === 'false') decl = 'disabled';
+    else decl = 'invalid';
+  }
+  if (decl === 'disabled') return 'unsupported';
+  if (decl === 'invalid') return 'contract_mismatch';
+  var apiVer = typeof info.api_version === 'string' ? info.api_version.toLowerCase() : '';
+  if (apiVer !== 'v1') return 'contract_mismatch';
+  return decl === 'enabled' ? 'supported' : 'unknown';
+}
+window.qhEvaluatePinCapability = qhEvaluatePinCapability;
+
 function renderServerInfo() {
   const info = State.serverInfo;
+  const pinCapEl = $('#qh-pin-capability-note');
+  if (pinCapEl) {
+    const capState = qhEvaluatePinCapability(info);
+    pinCapEl.setAttribute('data-qh-pin-capability', capState);
+    const capKey = ({
+      supported: 'qh.compat.pin_cap_supported',
+      unsupported: 'qh.compat.pin_cap_unsupported',
+      unknown: 'qh.compat.pin_cap_unknown',
+      contract_mismatch: 'qh.compat.pin_cap_mismatch',
+    })[capState] || 'qh.compat.pin_cap_unknown';
+    qhLocaleText(pinCapEl, capKey);
+  }
   if(!info){for(const id of ['#sidebar-ver','#server-info-id']){const el=$(id);if(el)el.textContent='—';}const grid=$('#features-grid');if(grid)grid.replaceChildren();return;}
 
   const ver = $('#sidebar-ver');
