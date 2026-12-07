@@ -2975,6 +2975,11 @@ fn v1_link_routes() -> Router<AppState> {
         )
         .route("/api/v1/tracks", get(routes::v1::tracks::tracks_handler))
         .route("/api/v1/tracks/:id", get(routes::v1::tracks::track_handler))
+        .route("/api/v1/albums", get(routes::v1::tracks::albums_handler))
+        .route(
+            "/api/v1/albums/:id",
+            get(routes::v1::tracks::album_detail_handler),
+        )
         .route(
             "/api/v1/tracks/:id/stream",
             get(routes::v1::stream::stream_handler),
@@ -3036,11 +3041,13 @@ fn v1_link_routes() -> Router<AppState> {
             "/api/v1/playlists/:id",
             get(routes::v1::playlists::get_playlist_handler)
                 .put(routes::v1::playlists::update_playlist_handler)
+                .post(routes::v1::playlists::update_playlist_handler)
                 .delete(routes::v1::playlists::delete_playlist_handler),
         )
         .route(
             "/api/v1/playlists/:id/tracks",
-            get(routes::v1::playlists::get_playlist_tracks_handler),
+            get(routes::v1::playlists::get_playlist_tracks_handler)
+                .post(routes::v1::playlists::replace_playlist_tracks_handler),
         )
         .route(
             "/api/v1/playlists/:playlist_id/tracks/:track_id",

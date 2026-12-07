@@ -622,3 +622,337 @@ async fn test_msh01_v07_acl_store_error_fails_closed_503() {
     assert_eq!(st_drop, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body_drop["error"]["code"], "ACL_STORE_UNAVAILABLE");
 }
+
+async fn seed_msh_track(
+    pool: &SqlitePool,
+    idx: usize,
+    title: &str,
+    artist: &str,
+    album: &str,
+) -> Uuid {
+    let now = chrono::Utc::now();
+    let path = format!("/music/secret_root/{artist}/{album}/{idx:04}_{title}.flac");
+    let id = michi_core::track_id_from_path(&path);
+    let track = michi_core::Track {
+        id,
+        title: Some(title.to_string()),
+        artist: Some(artist.to_string()),
+        album: Some(album.to_string()),
+        album_artist: Some(artist.to_string()),
+        duration_ms: Some(180_000),
+        file_path: path,
+        format: michi_core::AudioFormat::Flac,
+        sample_rate: Some(96_000),
+        bit_depth: Some(24),
+        channels: Some(2),
+        artwork_id: None,
+        genre: Some("Jazz".to_string()),
+        year: Some(2024),
+        track_number: Some((idx as u32) + 1),
+        disc_number: Some(1),
+        content_hash: None,
+        file_size: None,
+        file_mtime_ns: None,
+        starred: false,
+        rating: 0,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: now,
+        updated_at: now,
+    };
+    michi_db::upsert_track(pool, &track).await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_etag() {
+    let h = setup_hub_harness().await;
+    let loopback: SocketAddr = "127.0.0.1:40010".parse().unwrap();
+
+    // Seed 2,500 tracks across 50 albums via a fast transaction for V43 synthetic scale check.
+    let now_str = chrono::Utc::now().to_rfc3339();
+    let mut tx = h.pool.begin().await.unwrap();
+    let mut first_track_id = Uuid::nil();
+    for i in 0..2500usize {
+        let album_idx = i / 50;
+        let track_num = (i % 50) + 1;
+        let path = format!("/music/vault/Artist{album_idx:02}/Album{album_idx:02}/t{track_num:02}.flac");
+        let id = michi_core::track_id_from_path(&path);
+        if i == 0 {
+            first_track_id = id;
+        }
+        sqlx::query(
+            "INSERT INTO tracks (id, title, artist, album, album_artist, duration_ms, file_path, format, sample_rate, bit_depth, channels, genre, year, track_number, disc_number, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 200000, ?, 'flac', 96000, 24, 2, 'Ambient', 2025, ?, 1, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(format!("Track {i:04}"))
+        .bind(format!("Artist {album_idx:02}"))
+        .bind(format!("Album {album_idx:02}"))
+        .bind(format!("Artist {album_idx:02}"))
+        .bind(&path)
+        .bind(track_num as i64)
+        .bind(&now_str)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    // V15 + V43: Bounded track pagination with cursor & revision
+    let started = std::time::Instant::now();
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/tracks?limit=50&offset=1000",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        started.elapsed().as_millis() < 2000,
+        "paged catalog query exceeded latency budget"
+    );
+    assert_eq!(body["total"], 2500);
+    assert_eq!(body["tracks"].as_array().unwrap().len(), 50);
+    assert_eq!(body["has_more"], true);
+    assert_eq!(body["next_cursor"], 1050);
+    assert!(body["catalog_revision"].as_str().unwrap().starts_with("cat-2500-"));
+    assert!(body["tracks"][0].get("file_path").is_none());
+
+    // Default unbounded GET /api/v1/tracks is safely capped at 500 items
+    let (st_cap, body_cap) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/tracks",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_cap, StatusCode::OK);
+    assert_eq!(body_cap["total"], 2500);
+    assert_eq!(body_cap["tracks"].as_array().unwrap().len(), 500);
+    assert_eq!(body_cap["has_more"], true);
+
+    // V16: GET /api/v1/albums and GET /api/v1/albums/:id (Mobile ListResponse<AlbumDto> & AlbumDetailDto)
+    let (st_alb, body_alb) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/albums?page=2&pageSize=10",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_alb, StatusCode::OK);
+    assert_eq!(body_alb["total"], 50);
+    assert_eq!(body_alb["page"], 2);
+    assert_eq!(body_alb["page_size"], 10);
+    assert_eq!(body_alb["items"].as_array().unwrap().len(), 10);
+    let album_id = body_alb["items"][0]["id"].as_str().unwrap().to_string();
+    assert!(album_id.starts_with("alb_"));
+
+    let (st_det, body_det) = send_json(
+        &h.app,
+        Method::GET,
+        &format!("/api/v1/albums/{album_id}"),
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_det, StatusCode::OK);
+    assert_eq!(body_det["album"]["id"], album_id);
+    assert_eq!(body_det["tracks"].as_array().unwrap().len(), 50);
+    assert!(body_det["tracks"][0].get("file_path").is_none());
+
+    // V16: GET /api/v1/search returns BOTH `tracks` and `results` (Mobile SearchResponseDto parity)
+    let (st_srch, body_srch) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/search?q=Album%2003&limit=10",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_srch, StatusCode::OK);
+    assert_eq!(body_srch["total"], 50);
+    assert_eq!(body_srch["tracks"].as_array().unwrap().len(), 10);
+    assert_eq!(body_srch["results"].as_array().unwrap().len(), 10);
+    assert_eq!(body_srch["has_more"], true);
+
+    // V16: Artwork ETag / 304 Not Modified & safe MIME validation
+    let art_dir = h.state.config.cache_path.join("artwork");
+    std::fs::create_dir_all(&art_dir).unwrap();
+    // Valid 1x1 PNG header bytes
+    let png_bytes: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    std::fs::write(art_dir.join(first_track_id.to_string()), png_bytes).unwrap();
+
+    let mut req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/artwork/{first_track_id}"))
+        .header("Authorization", format!("Bearer {}", h.home_member_token))
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(michi_api::AirCatTlsVerifiedConnection);
+    req.extensions_mut().insert(ConnectInfo(loopback));
+    let resp = h.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers().get("content-type").unwrap().to_str().unwrap(),
+        "image/png"
+    );
+    let etag = resp
+        .headers()
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let mut req_304 = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/artwork/{first_track_id}"))
+        .header("Authorization", format!("Bearer {}", h.home_member_token))
+        .header("If-None-Match", &etag)
+        .body(Body::empty())
+        .unwrap();
+    req_304
+        .extensions_mut()
+        .insert(michi_api::AirCatTlsVerifiedConnection);
+    req_304.extensions_mut().insert(ConnectInfo(loopback));
+    let resp_304 = h.app.clone().oneshot(req_304).await.unwrap();
+    assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
+}
+
+#[tokio::test]
+async fn test_msh04_v17_v18_v19_playlists_sanitized_dto_version_conflict_and_post_compat() {
+    let h = setup_hub_harness().await;
+    let loopback: SocketAddr = "127.0.0.1:40011".parse().unwrap();
+
+    let t1 = seed_msh_track(&h.pool, 1, "Nocturne", "Chopin", "Nocturnes").await;
+    let t2 = seed_msh_track(&h.pool, 2, "Prelude", "Chopin", "Preludes").await;
+
+    // Create playlist
+    let (st_c, created) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/playlists",
+        Some(&h.home_member_token),
+        Some(json!({ "name": "Evening Hi-Fi", "description": "Lossless" })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::OK);
+    let pl_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["version"], 1);
+
+    // V19: Mobile POST /api/v1/playlists/:id/tracks replaces track list atomically and bumps version
+    let (st_rep, rep_body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/playlists/{pl_id}/tracks"),
+        Some(&h.home_member_token),
+        Some(json!({ "track_ids": [t1, t2], "expected_version": 1 })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_rep, StatusCode::OK);
+    assert_eq!(rep_body["version"], 2);
+    assert_eq!(rep_body["tracks"].as_array().unwrap().len(), 2);
+
+    // V17: Sanitized DTO — NEVER leaks file_path, includes stable entry_id
+    let (st_tr, tr_body) = send_json(
+        &h.app,
+        Method::GET,
+        &format!("/api/v1/playlists/{pl_id}/tracks"),
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_tr, StatusCode::OK);
+    let raw_tr = serde_json::to_string(&tr_body).unwrap();
+    assert!(
+        !raw_tr.contains("file_path") && !raw_tr.contains("secret_root"),
+        "playlist tracks MUST NOT leak physical file_path: {raw_tr}"
+    );
+    assert!(tr_body["tracks"][0]["entry_id"].as_str().is_some());
+
+    // V18: Stale If-Match returns 409 PLAYLIST_VERSION_CONFLICT
+    let (st_conflict, conflict_body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/playlists/{pl_id}"),
+        Some(&h.home_member_token),
+        Some(json!({ "name": "Stale Update" })),
+        true,
+        Some(loopback),
+        &[("If-Match", &format!("\"pl-{pl_id}-v1\""))],
+    )
+    .await;
+    assert_eq!(st_conflict, StatusCode::CONFLICT);
+    assert_eq!(conflict_body["error"]["code"], "PLAYLIST_VERSION_CONFLICT");
+
+    // Matching If-Match succeeds via POST (Mobile LinkClient method compat)
+    let (st_ok, ok_body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/playlists/{pl_id}"),
+        Some(&h.home_member_token),
+        Some(json!({ "name": "Evening Hi-Fi v2" })),
+        true,
+        Some(loopback),
+        &[("If-Match", &format!("\"pl-{pl_id}-v2\""))],
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(ok_body["version"], 3);
+
+    // M3U export must NOT leak physical file_path
+    let mut m3u_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/playlists/{pl_id}/export/m3u"))
+        .header("Authorization", format!("Bearer {}", h.home_member_token))
+        .body(Body::empty())
+        .unwrap();
+    m3u_req
+        .extensions_mut()
+        .insert(michi_api::AirCatTlsVerifiedConnection);
+    m3u_req.extensions_mut().insert(ConnectInfo(loopback));
+    let m3u_resp = h.app.clone().oneshot(m3u_req).await.unwrap();
+    assert_eq!(m3u_resp.status(), StatusCode::OK);
+    let m3u_bytes = axum::body::to_bytes(m3u_resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let m3u_text = String::from_utf8(m3u_bytes.to_vec()).unwrap();
+    assert!(!m3u_text.contains("secret_root"));
+    assert!(m3u_text.contains(&format!("/api/v1/stream/{t1}")));
+}

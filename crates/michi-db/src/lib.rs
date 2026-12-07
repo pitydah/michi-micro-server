@@ -460,8 +460,16 @@ async fn run_migrations_on_conn(conn: &mut sqlx::SqliteConnection) -> Result<(),
             migration_056
         );
     }
+    if current < 57 {
+        run_migration_step!(
+            conn,
+            57,
+            "playlists version column and catalog album index for MSH03/MSH04",
+            migration_057
+        );
+    }
 
-    info!("database schema at version 56");
+    info!("database schema at version 57");
     Ok(())
 }
 
@@ -7373,6 +7381,205 @@ pub async fn list_device_access_audit(
     .fetch_all(pool)
     .await?;
     Ok(rows.iter().map(row_to_device_access_audit).collect())
+}
+
+// ── Migration 057: MSH03/MSH04 Catalog Pagination & Playlist Versioning ──────
+
+async fn migration_057(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), DbError> {
+    let has_version: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('playlists') WHERE name = 'version'",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+
+    if has_version == 0 {
+        sqlx::query("ALTER TABLE playlists ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+            .execute(&mut **tx)
+            .await?;
+    }
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_tracks_album_artist_title
+         ON tracks(album, album_artist, artist, disc_number, track_number, title)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct CatalogAlbumSummary {
+    pub title: String,
+    pub artist: String,
+    pub year: Option<i32>,
+    pub genre: Option<String>,
+    pub track_count: i64,
+    pub cover_id: Option<String>,
+    pub duration_ms: i64,
+    pub starred: bool,
+    pub rating: i32,
+}
+
+pub async fn count_tracks_and_revision(pool: &SqlitePool) -> Result<(i64, String), DbError> {
+    let row = sqlx::query(
+        "SELECT COUNT(*) as cnt, COALESCE(MAX(updated_at), '') as max_updated FROM tracks",
+    )
+    .fetch_one(pool)
+    .await?;
+    let total: i64 = row.get("cnt");
+    let max_updated: String = row.get("max_updated");
+    let revision = format!("cat-{total}-{max_updated}");
+    Ok((total, revision))
+}
+
+pub async fn search_tracks_paged(
+    pool: &SqlitePool,
+    q: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<Track>, i64), DbError> {
+    let pattern = format!("%{}%", q.trim());
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tracks
+         WHERE title LIKE ?1 COLLATE NOCASE
+            OR artist LIKE ?1 COLLATE NOCASE
+            OR album LIKE ?1 COLLATE NOCASE
+            OR album_artist LIKE ?1 COLLATE NOCASE",
+    )
+    .bind(&pattern)
+    .fetch_one(pool)
+    .await?;
+
+    let rows = sqlx::query(
+        "SELECT id, title, artist, album, album_artist, duration_ms, file_path, format,
+                sample_rate, bit_depth, channels, artwork_id, genre, year, track_number,
+                disc_number, content_hash, starred, rating, starred_at,
+                replaygain_track_gain, replaygain_track_peak, created_at, updated_at
+         FROM tracks
+         WHERE title LIKE ?1 COLLATE NOCASE
+            OR artist LIKE ?1 COLLATE NOCASE
+            OR album LIKE ?1 COLLATE NOCASE
+            OR album_artist LIKE ?1 COLLATE NOCASE
+         ORDER BY artist ASC, album ASC, disc_number ASC, track_number ASC, title ASC
+         LIMIT ?2 OFFSET ?3",
+    )
+    .bind(&pattern)
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
+    .fetch_all(pool)
+    .await?;
+
+    Ok((rows.iter().map(row_to_track).collect(), total))
+}
+
+pub async fn list_albums_grouped(
+    pool: &SqlitePool,
+    q: Option<&str>,
+) -> Result<Vec<CatalogAlbumSummary>, DbError> {
+    let rows = if let Some(filter) = q.map(str::trim).filter(|s| !s.is_empty()) {
+        let pattern = format!("%{filter}%");
+        sqlx::query(
+            "SELECT
+                COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album') as album_title,
+                COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist') as album_artist_eff,
+                MAX(year) as year,
+                MAX(genre) as genre,
+                COUNT(*) as track_count,
+                MIN(COALESCE(NULLIF(artwork_id, ''), id)) as cover_id,
+                COALESCE(SUM(COALESCE(duration_ms, 0)), 0) as duration_ms,
+                MAX(COALESCE(starred, 0)) as starred,
+                MAX(COALESCE(rating, 0)) as rating
+             FROM tracks
+             WHERE album LIKE ?1 COLLATE NOCASE
+                OR album_artist LIKE ?1 COLLATE NOCASE
+                OR artist LIKE ?1 COLLATE NOCASE
+             GROUP BY LOWER(COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album')),
+                      LOWER(COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist'))
+             ORDER BY album_title COLLATE NOCASE ASC, album_artist_eff COLLATE NOCASE ASC",
+        )
+        .bind(&pattern)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT
+                COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album') as album_title,
+                COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist') as album_artist_eff,
+                MAX(year) as year,
+                MAX(genre) as genre,
+                COUNT(*) as track_count,
+                MIN(COALESCE(NULLIF(artwork_id, ''), id)) as cover_id,
+                COALESCE(SUM(COALESCE(duration_ms, 0)), 0) as duration_ms,
+                MAX(COALESCE(starred, 0)) as starred,
+                MAX(COALESCE(rating, 0)) as rating
+             FROM tracks
+             GROUP BY LOWER(COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album')),
+                      LOWER(COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist'))
+             ORDER BY album_title COLLATE NOCASE ASC, album_artist_eff COLLATE NOCASE ASC",
+        )
+        .fetch_all(pool)
+        .await?
+    };
+
+    Ok(rows
+        .iter()
+        .map(|r| CatalogAlbumSummary {
+            title: r.get("album_title"),
+            artist: r.get("album_artist_eff"),
+            year: r.get::<Option<i64>, _>("year").map(|v| v as i32),
+            genre: r.get("genre"),
+            track_count: r.get("track_count"),
+            cover_id: r.get("cover_id"),
+            duration_ms: r.get("duration_ms"),
+            starred: r.get::<i64, _>("starred") != 0,
+            rating: r.get::<i64, _>("rating") as i32,
+        })
+        .collect())
+}
+
+pub async fn get_tracks_for_album_group(
+    pool: &SqlitePool,
+    album_title: &str,
+    album_artist_eff: &str,
+) -> Result<Vec<Track>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, title, artist, album, album_artist, duration_ms, file_path, format,
+                sample_rate, bit_depth, channels, artwork_id, genre, year, track_number,
+                disc_number, content_hash, starred, rating, starred_at,
+                replaygain_track_gain, replaygain_track_peak, created_at, updated_at
+         FROM tracks
+         WHERE LOWER(COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album')) = LOWER(?1)
+           AND LOWER(COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist')) = LOWER(?2)
+         ORDER BY COALESCE(disc_number, 1) ASC, COALESCE(track_number, 0) ASC, title COLLATE NOCASE ASC",
+    )
+    .bind(album_title)
+    .bind(album_artist_eff)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows.iter().map(row_to_track).collect())
+}
+
+pub async fn get_playlist_version(pool: &SqlitePool, id: &Uuid) -> Result<Option<i64>, DbError> {
+    let v: Option<i64> = sqlx::query_scalar("SELECT version FROM playlists WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_optional(pool)
+        .await?;
+    Ok(v)
+}
+
+pub async fn bump_playlist_version(pool: &SqlitePool, id: &Uuid) -> Result<i64, DbError> {
+    let p_id = id.to_string();
+    sqlx::query("UPDATE playlists SET version = version + 1 WHERE id = ?")
+        .bind(&p_id)
+        .execute(pool)
+        .await?;
+    let v: i64 = sqlx::query_scalar("SELECT version FROM playlists WHERE id = ?")
+        .bind(&p_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(v)
 }
 
 #[cfg(test)]
