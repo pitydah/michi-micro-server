@@ -362,40 +362,25 @@ fn auth_error(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
-fn is_admin_route(path: &str) -> bool {
-    if path.starts_with("/api/v1/pair/qr/") && (path.ends_with("/claim") || path.ends_with("/svg"))
-    {
-        return false;
-    }
-    [
-        "/api/v1/aircat/enrollment-qr",
-        "/api/v1/audit",
-        "/api/v1/backup",
-        "/api/v1/config",
-        "/api/v1/devices",
-        "/api/v1/diagnostics",
-        "/api/v1/health/mounts",
-        "/api/v1/health/storage",
-        "/api/v1/health/verify",
-        "/api/v1/home",
-        "/api/v1/import",
-        "/api/v1/jobs",
-        "/api/v1/library/scan",
-        "/api/v1/link/devices",
-        "/api/v1/modules",
-        "/api/v1/pair/sessions",
-        "/api/v1/pair/qr",
-        "/api/v1/receivers",
-        "/api/v1/rooms",
-        "/api/v1/settings",
-        "/api/v1/setup",
-        "/api/v1/sources",
-        "/api/v1/webhook",
-        "/api/v1/transcode",
-        "/api/v1/update",
-    ]
-    .iter()
-    .any(|prefix| path.starts_with(prefix))
+fn scope_error(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    details: serde_json::Value,
+) -> Response {
+    (
+        status,
+        Json(json!({
+            "status": "error",
+            "message": message,
+            "error": {
+                "code": code,
+                "message": message,
+                "details": details,
+            }
+        })),
+    )
+        .into_response()
 }
 
 fn is_home_tls_required_protected_route(path: &str) -> bool {
@@ -408,27 +393,267 @@ fn is_home_tls_required_protected_route(path: &str) -> bool {
             | "/api/v1/home/enrollment/pending"
             | "/api/v1/home/members/enroll"
     ) || path.starts_with("/api/v1/aircat/download/")
+        || path.starts_with("/api/v1/aircat/push")
         || path.starts_with("/api/v1/pair/sessions")
         || (path.starts_with("/api/v1/home/enrollment/")
             && (path.ends_with("/approve") || path.ends_with("/reject")))
 }
 
-/// V1 authorization policy:
+/// Resolves persisted ACL grant overrides for a non-admin principal.
+/// Fails closed with `503 ACL_STORE_UNAVAILABLE` if SQLite cannot be read or persisted scopes are corrupt.
+pub(crate) async fn hydrate_principal_acl(
+    state: &AppState,
+    principal_id: String,
+    raw_subject_id: String,
+    auth_kind: crate::access::PrincipalAuthKind,
+    home_id: Option<String>,
+) -> Result<crate::access::AuthenticatedPrincipal, Response> {
+    let server_identity = state.identity.michi_id().to_string();
+    if auth_kind == crate::access::PrincipalAuthKind::AdminUser {
+        return Ok(crate::access::AuthenticatedPrincipal {
+            principal_id,
+            raw_subject_id,
+            auth_kind,
+            server_identity,
+            home_id,
+            grant_revision: 0,
+            explicit_grant: false,
+            revoked: false,
+            scopes: crate::access::default_scopes_for_kind(auth_kind),
+            preset_profile: None,
+            expires_at: None,
+        });
+    }
+
+    let persisted = michi_db::get_device_access_grant(&state.db, &principal_id)
+        .await
+        .map_err(|_| {
+            scope_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ACL_STORE_UNAVAILABLE",
+                "unable to verify device access grants; access temporarily denied",
+                json!({}),
+            )
+        })?;
+
+    match persisted {
+        Some(rec) => {
+            if rec.revoked_at.is_some() {
+                return Ok(crate::access::AuthenticatedPrincipal {
+                    principal_id,
+                    raw_subject_id,
+                    auth_kind,
+                    server_identity,
+                    home_id,
+                    grant_revision: rec.grant_revision,
+                    explicit_grant: true,
+                    revoked: true,
+                    scopes: std::collections::BTreeSet::new(),
+                    preset_profile: rec.preset_profile,
+                    expires_at: rec.expires_at,
+                });
+            }
+            if crate::access::is_grant_expired(rec.expires_at.as_deref()) {
+                return Ok(crate::access::AuthenticatedPrincipal {
+                    principal_id,
+                    raw_subject_id,
+                    auth_kind,
+                    server_identity,
+                    home_id,
+                    grant_revision: rec.grant_revision,
+                    explicit_grant: true,
+                    revoked: true,
+                    scopes: std::collections::BTreeSet::new(),
+                    preset_profile: rec.preset_profile,
+                    expires_at: rec.expires_at,
+                });
+            }
+            let scopes = crate::access::parse_scopes_json(&rec.scopes_json).map_err(|_| {
+                scope_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "ACL_STORE_CORRUPT",
+                    "persisted device access grant is invalid; access denied fail-closed",
+                    json!({}),
+                )
+            })?;
+            Ok(crate::access::AuthenticatedPrincipal {
+                principal_id,
+                raw_subject_id,
+                auth_kind,
+                server_identity,
+                home_id,
+                grant_revision: rec.grant_revision,
+                explicit_grant: true,
+                revoked: false,
+                scopes,
+                preset_profile: rec.preset_profile,
+                expires_at: rec.expires_at,
+            })
+        }
+        None => Ok(crate::access::AuthenticatedPrincipal {
+            principal_id,
+            raw_subject_id,
+            auth_kind,
+            server_identity,
+            home_id,
+            grant_revision: 0,
+            explicit_grant: false,
+            revoked: false,
+            scopes: crate::access::default_scopes_for_kind(auth_kind),
+            preset_profile: None,
+            expires_at: None,
+        }),
+    }
+}
+
+/// Resolves a verified `AuthenticatedPrincipal` from a bearer/cookie token (reused by HTTP middleware & SSE/WS).
+pub(crate) async fn resolve_principal_from_token(
+    state: &AppState,
+    token: &str,
+    headers: Option<&axum::http::HeaderMap>,
+    extensions: Option<&axum::http::Extensions>,
+) -> Result<crate::access::AuthenticatedPrincipal, Response> {
+    if token.starts_with("michi_home_") {
+        if let (Some(hdrs), Some(exts)) = (headers, extensions) {
+            if let Err(err) =
+                crate::home_tls_policy::HomeTlsTransportPolicy::enforce(state, hdrs, exts).await
+            {
+                return Err(err.into_response());
+            }
+        }
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let Some(member_id) = state.aircat_security.lookup_home_session(token, now_ms) else {
+            return Err(crate::routes::v1::aircat::aircat_error(
+                StatusCode::UNAUTHORIZED,
+                "INVALID_TOKEN",
+                "invalid or expired Home session",
+            )
+            .into_response());
+        };
+
+        if let Some(hdrs) = headers {
+            if let Some(hdr_dev) = hdrs.get("X-Michi-Device-Id").and_then(|h| h.to_str().ok()) {
+                if !hdr_dev.is_empty() && hdr_dev != member_id {
+                    return Err(crate::routes::v1::aircat::aircat_error(
+                        StatusCode::FORBIDDEN,
+                        "IDENTITY_MISMATCH",
+                        "X-Michi-Device-Id header does not match verified Home member michi_id",
+                    )
+                    .into_response());
+                }
+            }
+        }
+
+        let home_id = state.home_root_authority.home_id();
+        match crate::routes::v1::aircat::check_home_member_authorization(
+            state, &home_id, &member_id,
+        )
+        .await
+        {
+            crate::routes::v1::aircat::HomeMemberAuthorizationState::Active => {}
+            crate::routes::v1::aircat::HomeMemberAuthorizationState::Revoked => {
+                return Err(crate::routes::v1::aircat::aircat_error(
+                    StatusCode::FORBIDDEN,
+                    "MEMBER_REVOKED",
+                    "authenticated member is revoked in this Home",
+                )
+                .into_response());
+            }
+            crate::routes::v1::aircat::HomeMemberAuthorizationState::Indeterminate => {
+                return Err(crate::routes::v1::aircat::aircat_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "REVOCATION_STORE_UNAVAILABLE",
+                    "unable to verify Home revocation state; access temporarily denied",
+                )
+                .into_response());
+            }
+        }
+
+        return hydrate_principal_acl(
+            state,
+            format!("home:{member_id}"),
+            member_id,
+            crate::access::PrincipalAuthKind::HomeMember,
+            Some(home_id),
+        )
+        .await;
+    }
+
+    // 1. Try WebUI/Auth user session
+    if let Some(user_id) = state.auth_sessions.extract_user_id(token).await {
+        let user_row = michi_db::get_user_by_id(&state.db, &user_id)
+            .await
+            .map_err(|_| {
+                scope_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "ACL_STORE_UNAVAILABLE",
+                    "unable to verify user privileges; access temporarily denied",
+                    json!({}),
+                )
+            })?;
+        let Some((_, _, _, is_admin)) = user_row else {
+            return Err(auth_error(
+                StatusCode::UNAUTHORIZED,
+                "invalid or expired token",
+            ));
+        };
+        let kind = if is_admin {
+            crate::access::PrincipalAuthKind::AdminUser
+        } else {
+            crate::access::PrincipalAuthKind::NonAdminUser
+        };
+        return hydrate_principal_acl(
+            state,
+            format!("user:{user_id}"),
+            user_id.to_string(),
+            kind,
+            None,
+        )
+        .await;
+    }
+
+    // 2. Try paired Link device token (SERVER_CODE / PIN)
+    if let Ok(device_id) = state
+        .token_store
+        .validate(token, michi_link::TokenType::Device)
+        .await
+    {
+        return hydrate_principal_acl(
+            state,
+            format!("device:{device_id}"),
+            device_id.to_string(),
+            crate::access::PrincipalAuthKind::PinDevice,
+            None,
+        )
+        .await;
+    }
+
+    Err(auth_error(
+        StatusCode::UNAUTHORIZED,
+        "invalid or expired token",
+    ))
+}
+
+/// V1 authorization policy (MSH01):
 /// - Home enrollment admin and AirCat routes fail closed on cleartext HTTP via
 ///   `HomeTlsTransportPolicy` before processing credentials;
 /// - `michi_home_*` bearer sessions NEVER travel over cleartext HTTP on ANY route,
 ///   are validated exclusively against the dedicated Home session store (never legacy
 ///   TokenStore), and fail closed on revocation or DB error (`Indeterminate` -> 503);
-/// - admin paths require an active administrator session;
-/// - other protected paths accept an active user session, paired device token, or
-///   verified HTTPS Home session.
+/// - Resolves a typed `AuthenticatedPrincipal` derived exclusively from verified credentials
+///   plus persisted `device_access_grants` (failing closed with 503 on DB failure);
+/// - Enforces default-deny granular `(method, path)` authorization and attaches
+///   `AuthenticatedPrincipal` to `request.extensions_mut()`.
 pub async fn v1_auth_middleware(
     State(state): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    let path = request.uri().path();
-    if is_home_tls_required_protected_route(path) {
+    let path = request.uri().path().to_string();
+    let method = request.method().clone();
+
+    if is_home_tls_required_protected_route(&path) {
         if let Err(err) = crate::home_tls_policy::HomeTlsTransportPolicy::enforce(
             &state,
             request.headers(),
@@ -445,102 +670,90 @@ pub async fn v1_auth_middleware(
         None => return auth_error(StatusCode::UNAUTHORIZED, "missing authorization header"),
     };
 
-    if is_admin_route(path) {
-        let Some(user_id) = state.auth_sessions.extract_user_id(&token).await else {
-            return auth_error(StatusCode::UNAUTHORIZED, "administrator session required");
-        };
-        let is_admin = michi_db::get_user_by_id(&state.db, &user_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|(_, _, _, is_admin)| is_admin)
-            .unwrap_or(false);
-        return if is_admin {
-            next.run(request).await
-        } else {
-            auth_error(StatusCode::FORBIDDEN, "administrator privileges required")
-        };
-    }
+    let policy = crate::access::route_policy_for(&method, &path);
 
-    if token.starts_with("michi_home_") {
-        // P0-A: A HOME_MEMBERSHIP bearer token MUST NEVER be accepted over cleartext HTTP,
-        // even on general library, playback, queue, or sync routes.
-        if let Err(err) = crate::home_tls_policy::HomeTlsTransportPolicy::enforce(
-            &state,
-            request.headers(),
-            request.extensions(),
-        )
-        .await
-        {
-            return err.into_response();
-        }
-
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let Some(member_id) = state.aircat_security.lookup_home_session(&token, now_ms) else {
-            return crate::routes::v1::aircat::aircat_error(
-                StatusCode::UNAUTHORIZED,
-                "INVALID_TOKEN",
-                "invalid or expired Home session",
-            )
-            .into_response();
-        };
-
-        // Header identity coherence on Home sessions: if X-Michi-Device-Id is sent,
-        // it MUST match the verified cryptographic client_michi_id.
-        if let Some(hdr_dev) = request
-            .headers()
-            .get("X-Michi-Device-Id")
-            .and_then(|h| h.to_str().ok())
-        {
-            if !hdr_dev.is_empty() && hdr_dev != member_id {
-                return crate::routes::v1::aircat::aircat_error(
-                    StatusCode::FORBIDDEN,
-                    "IDENTITY_MISMATCH",
-                    "X-Michi-Device-Id header does not match verified Home member michi_id",
-                )
-                .into_response();
-            }
-        }
-
-        let home_id = state.home_root_authority.home_id();
-        match crate::routes::v1::aircat::check_home_member_authorization(
-            &state, &home_id, &member_id,
-        )
-        .await
-        {
-            crate::routes::v1::aircat::HomeMemberAuthorizationState::Active => {
-                return next.run(request).await;
-            }
-            crate::routes::v1::aircat::HomeMemberAuthorizationState::Revoked => {
-                return crate::routes::v1::aircat::aircat_error(
-                    StatusCode::FORBIDDEN,
-                    "MEMBER_REVOKED",
-                    "authenticated member is revoked in this Home",
-                )
-                .into_response();
-            }
-            crate::routes::v1::aircat::HomeMemberAuthorizationState::Indeterminate => {
-                return crate::routes::v1::aircat::aircat_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "REVOCATION_STORE_UNAVAILABLE",
-                    "unable to verify Home revocation state; access temporarily denied",
-                )
-                .into_response();
-            }
-        }
-    }
-
-    if state.auth_sessions.validate(&token).await
-        || state
-            .token_store
-            .validate(&token, michi_link::TokenType::Device)
-            .await
-            .is_ok()
+    // Preserve exact admin-session check semantics when a non-user token hits an AdminOnly route
+    // while authenticating and attaching the typed principal cleanly.
+    let principal = match resolve_principal_from_token(
+        &state,
+        &token,
+        Some(request.headers()),
+        Some(request.extensions()),
+    )
+    .await
     {
-        next.run(request).await
-    } else {
-        auth_error(StatusCode::UNAUTHORIZED, "invalid or expired token")
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+
+    if principal.revoked {
+        return scope_error(
+            StatusCode::FORBIDDEN,
+            "GRANT_REVOKED",
+            "device access grant is revoked or expired",
+            json!({ "grant_revision": principal.grant_revision }),
+        );
     }
+
+    match policy {
+        crate::access::RoutePolicy::AdminOnly => {
+            if !principal.is_admin() {
+                return scope_error(
+                    StatusCode::FORBIDDEN,
+                    "ADMIN_REQUIRED",
+                    "administrator privileges required",
+                    json!({ "principal_id": principal.principal_id }),
+                );
+            }
+        }
+        crate::access::RoutePolicy::AnyAuthenticated => {}
+        crate::access::RoutePolicy::RequireScope(scope) => {
+            if matches!(scope, crate::access::AccessScope::AircatPull)
+                && path.starts_with("/api/v1/aircat/")
+                && path != "/api/v1/aircat/status"
+                && principal.auth_kind != crate::access::PrincipalAuthKind::HomeMember
+            {
+                if request
+                    .headers()
+                    .get(axum::http::header::AUTHORIZATION)
+                    .is_none()
+                {
+                    return auth_error(
+                        StatusCode::UNAUTHORIZED,
+                        "AirCat transfer endpoints require Bearer Home session authentication",
+                    );
+                }
+                return crate::routes::v1::aircat::aircat_error(
+                    StatusCode::FORBIDDEN,
+                    "HOME_SESSION_REQUIRED",
+                    "AirCat transfer endpoints require an authenticated Michi Home session",
+                )
+                .into_response();
+            }
+            if !principal.has_scope(scope) {
+                return scope_error(
+                    StatusCode::FORBIDDEN,
+                    "SCOPE_DENIED",
+                    &format!("missing required scope '{}'", scope.as_str()),
+                    json!({
+                        "required_scope": scope.as_str(),
+                        "grant_revision": principal.grant_revision,
+                    }),
+                );
+            }
+        }
+        crate::access::RoutePolicy::Deny => {
+            return scope_error(
+                StatusCode::FORBIDDEN,
+                "SCOPE_DENIED",
+                "route or method is denied by default policy",
+                json!({}),
+            );
+        }
+    }
+
+    request.extensions_mut().insert(principal);
+    next.run(request).await
 }
 
 pub async fn auth_middleware(

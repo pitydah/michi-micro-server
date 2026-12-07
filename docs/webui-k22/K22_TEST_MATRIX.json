@@ -1,0 +1,20 @@
+{
+  "schema": "michi.k22.test_matrix.v1",
+  "base_head": "00fd9faa925bf826a2d98bd132f8c748203f8ef0",
+  "suites": [
+    {"id": "rust_fmt", "command": "cargo fmt --all -- --check", "track": "C", "status": "PENDING"},
+    {"id": "rust_clippy", "command": "cargo clippy --workspace --all-targets -- -D warnings", "track": "C", "status": "PENDING"},
+    {"id": "rust_workspace_tests", "command": "cargo test --workspace", "track": "MSH/I/C", "status": "PENDING"},
+    {"id": "msh_security_and_hub_suite", "command": "cargo test -p michi-api --test msh_hub_server_tests", "track": "MSH", "status": "PENDING"},
+    {"id": "k19_48_suite", "command": "python3 scripts/verify_webui_post_integration.py", "track": "W/C", "status": "PENDING"},
+    {"id": "k201_certifier", "command": "python3 scripts/verify_webui_k201_integration.py", "track": "C", "status": "PENDING"},
+    {"id": "k202_certifier", "command": "python3 scripts/verify_webui_k202_integration.py", "track": "C", "status": "PENDING"},
+    {"id": "k21_certifier", "command": "python3 scripts/verify_webui_k21_main.py", "track": "C", "status": "PENDING"},
+    {"id": "k22_modal_hit_test", "command": "python3 scripts/test_webui_qh_modal_browser.py", "track": "W/C", "status": "PENDING"},
+    {"id": "k22_visual_3engine", "command": "python3 scripts/test_webui_k22_visual.py --compare-base 00fd9faa925bf826a2d98bd132f8c748203f8ef0", "track": "W/C", "status": "PENDING"},
+    {"id": "k22_correlator_tests", "command": "python3 -m pytest scripts/tests/test_correlate_pairing_diagnostics.py", "track": "I/C", "status": "PENDING"},
+    {"id": "k22_certifier", "command": "python3 scripts/verify_webui_k22_main.py", "track": "C", "status": "PENDING"},
+    {"id": "k22_certifier_selftest", "command": "python3 -O scripts/verify_webui_k22_main.py --self-test", "track": "C", "status": "PENDING"},
+    {"id": "docker_staging_amd64_tls_smoke", "command": "scripts/build_r17_release_image.sh --series k22-main-dev --expected-sha <HEAD> --export-tar", "track": "C", "status": "PENDING"}
+  ]
+}

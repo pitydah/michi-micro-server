@@ -1,0 +1,63 @@
+{
+  "schema": "michi.k22.base_manifest.v1",
+  "mandate_file": "MICHI_MICRO_SERVER_K22_SIGNATURE_HARDENING_MEGA_SPRINT_R2_MSH.md",
+  "mandate_sha256": "003759e71c278f712fe5f6d1e081f4343e4becd54728179551761894505d1948",
+  "mandate_lines": 1007,
+  "started_at_utc": "2026-12-07T16:15:00Z",
+  "repositories": {
+    "michi_micro_server": {
+      "path": "/home/cristian/michi-micro-server",
+      "branch": "main",
+      "base_head": "00fd9faa925bf826a2d98bd132f8c748203f8ef0",
+      "base_tree": "1c3e9711301fbd0cd1a3c0387ff6cf5be29e23dd",
+      "reference_ci_run_id": "47743994853",
+      "reference_ci_jobs_passed": "24/24 (3 publish jobs skipped)",
+      "writable": true
+    },
+    "michi_link_submodule": {
+      "path": "vendor/michi-link",
+      "base_head": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
+      "writable": false,
+      "policy": "frozen_contract_signoff_required"
+    },
+    "michi_music_stream_submodule": {
+      "path": "vendor/michi-music-stream",
+      "base_head": "c7b80f588369cb02179ebbc987944ff40eb9248b",
+      "writable": false
+    },
+    "michi_music_mobile": {
+      "path": "/home/cristian/michi-music-mobile",
+      "branch": "fix/r1732-physical-pairing-recovery",
+      "base_head": "7f98a046e307a3262d526f0ba61d078006387fad",
+      "apk_source_head": "4257549c",
+      "apk_build_code": 967,
+      "writable": false,
+      "policy": "read_only_reference_only"
+    }
+  },
+  "preserved_assets": {
+    "michi_hero_cat_webp": {
+      "path": "crates/michi-api/static/assets/michi-hero-cat.webp",
+      "sha256": "e6f37d05ef747f5e1004cb14dc9b30e2c51b53d0ba0c0b1e3e63060a633b410d",
+      "dimensions": "1600x800",
+      "policy": "immutable_byte_for_byte"
+    },
+    "fluent_svg_count": 49
+  },
+  "host_environment": {
+    "os": "linux",
+    "rustc": "1.96.0",
+    "cargo": "1.96.0",
+    "node": "v24.22.3",
+    "python": "3.11.15",
+    "docker": "29.10.1",
+    "coderabbit_cli": "not_installed"
+  },
+  "tracks": {
+    "W": {"name": "Signature WebUI", "max_points": 100, "tickets": 11},
+    "I": {"name": "Interop Convergence", "max_points": 100, "tickets": 10},
+    "MSH": {"name": "Michi Hub Server Backend", "max_points": 100, "tickets": 10},
+    "C": {"name": "Certification & Delivery", "max_points": 100, "tickets": 6}
+  },
+  "scoring_policy": "Four independent 100-point tracks (W/I/MSH/C). Never average across tracks."
+}

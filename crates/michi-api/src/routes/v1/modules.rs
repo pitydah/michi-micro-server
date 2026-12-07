@@ -600,8 +600,16 @@ pub async fn lan_policy_handler(
     headers: axum::http::HeaderMap,
     Json(_query): Json<PolicyQuery>,
 ) -> Json<serde_json::Value> {
-    let resolved_ip_str = crate::extract_client_ip(connect_info, &headers, &state.config);
-    let is_lan = is_lan_ip(&resolved_ip_str);
+    // MSV-F14: Never fall back to implicit 127.0.0.1 when ConnectInfo or proxy chain
+    // cannot be verified. Missing or untrusted peer identity fails closed as "remote".
+    let resolved_ip = crate::resolve_client_ip(connect_info, &headers, &state.config);
+    let (is_lan, client_ip_str) = match resolved_ip {
+        Some(ip) => {
+            let ip_str = ip.to_string();
+            (is_lan_ip(&ip_str), ip_str)
+        }
+        None => (false, "unknown".to_string()),
+    };
     let profile = if is_lan { "lan" } else { "remote" };
     let max_remote_bitrate: u32 = state.config.max_remote_bitrate;
     let max_bitrate = if is_lan {
@@ -620,7 +628,7 @@ pub async fn lan_policy_handler(
         "max_bitrate": max_bitrate,
         "allow_sync": allow_sync,
         "allow_stream": allow_stream,
-        "client_ip": resolved_ip_str,
+        "client_ip": client_ip_str,
     }))
 }
 

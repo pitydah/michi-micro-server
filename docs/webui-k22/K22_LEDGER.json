@@ -1,0 +1,481 @@
+{
+  "schema": "michi.k22.ledger.v1",
+  "base_head": "00fd9faa925bf826a2d98bd132f8c748203f8ef0",
+  "tracks": {
+    "W": {
+      "max_points": 100,
+      "tickets": [
+        {
+          "id": "W01",
+          "points": 12,
+          "priority": "P0",
+          "title": "Overlay, modal stacking z-index and real hit-testing",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "e6e3f68"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W02",
+          "points": 10,
+          "priority": "P1",
+          "title": "Surface hierarchy (--surface-2/--surface-3) and primary button hover/active",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "e6e3f68"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W03",
+          "points": 8,
+          "priority": "P1",
+          "title": "WCAG AA semantic contrast tokens for badges, banners and PIN (zero neon glow)",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "e6e3f68"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W04",
+          "points": 12,
+          "priority": "P1",
+          "title": "Contextual Hero state machine, empty-state dedup, hero-cat.css token/radius",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "e6e3f68",
+            "6b29078"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W05",
+          "points": 13,
+          "priority": "P1",
+          "title": "Settings row alignment, mobile :empty labels, file-selector-button, Handoff/Services/Maintenance/Status",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "e6e3f68",
+            "6b29078"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W06",
+          "points": 10,
+          "priority": "P1",
+          "title": "Playlists header grouping, short picker Search button, History min-width, ownership matrix",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "e6e3f68",
+            "6b29078"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W07",
+          "points": 8,
+          "priority": "P1",
+          "title": "Mobile shell dvh/safe-area scroll and adaptive inactive mini-player",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "e6e3f68",
+            "6b29078"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W08",
+          "points": 10,
+          "priority": "P1",
+          "title": "A11y: remove duplicate nav aside, responsive H1, Settings tablist ARIA, Auth form, type=button",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "6b29078",
+            "9c20678"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W09",
+          "points": 8,
+          "priority": "P1",
+          "title": "Michi Link guidance, remove invalid src='' on #home-qr-img, pair_start_v1 copy, MSH02 grant UI",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "6b29078",
+            "f851470"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W10",
+          "points": 6,
+          "priority": "P2",
+          "title": "Asset transfer/compression measurement, michi-micro-server.png and icon attribution hygiene",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "f851470"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "W11",
+          "points": 3,
+          "priority": "P2",
+          "title": "JS module ownership audit and safe bounded extraction preserving K19 checks",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "f851470"
+          ],
+          "evidence": []
+        }
+      ]
+    },
+    "I": {
+      "max_points": 100,
+      "tickets": [
+        {
+          "id": "I01",
+          "points": 12,
+          "priority": "P0",
+          "title": "Capability truth golden matrix and JS vs Kotlin MS-PH10.3 reader parity",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "ca84de1"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "I02",
+          "points": 14,
+          "priority": "P0",
+          "title": "Complete allowlist-only pairing/home/auth/SSE observability with zero secret leakage",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "ca84de1"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "I03",
+          "points": 9,
+          "priority": "P1",
+          "title": "Offline differential correlator between Mobile PairingDiagnostics and server boundary logs",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "ca84de1"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "I04",
+          "points": 10,
+          "priority": "P1",
+          "title": "PIN HTTP 200 vs 201 documentation reconciliation, error codes, rate limits, confirm recovery",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "134c229"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "I05",
+          "points": 15,
+          "priority": "P0",
+          "title": "Home Trust membership, approval, durability, status/claim, roles and revocation",
+          "status": "LAB_VERIFIED_PHYSICAL_PENDING",
+          "commits": [
+            "134c229"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "I06",
+          "points": 10,
+          "priority": "P1",
+          "title": "mDNS/Whisker discovery, PIN display and admin HTTPS session",
+          "status": "LAB_VERIFIED_PHYSICAL_PENDING",
+          "commits": [
+            "134c229"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "I07",
+          "points": 10,
+          "priority": "P1",
+          "title": "SSE no-redirect with bearer, transport fencing and multi-server isolation",
+          "status": "LAB_VERIFIED_PHYSICAL_PENDING",
+          "commits": [
+            "134c229"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "I08",
+          "points": 6,
+          "priority": "P2",
+          "title": "Remote catalog consumption inventory and authority separation",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "134c229"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "I09",
+          "points": 9,
+          "priority": "P1",
+          "title": "Cross-repo differential lab against Mobile 7f98a046/4257549c and frozen 3511ecbd",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "134c229"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "I10",
+          "points": 5,
+          "priority": "P1",
+          "title": "Mobile handoff, Link sign-off request, H20 physical matrix and operator capture runbook",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "134c229"
+          ],
+          "evidence": []
+        }
+      ]
+    },
+    "MSH": {
+      "max_points": 100,
+      "tickets": [
+        {
+          "id": "MSH01",
+          "points": 20,
+          "priority": "P0",
+          "gate": "G1",
+          "title": "Typed principal, granular route/method/resource ACL, default deny, policy/lan, ConnectInfo fail-closed, DB migration",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "20a2dcf"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "MSH02",
+          "points": 8,
+          "priority": "P0",
+          "gate": "G1",
+          "title": "GET /api/v1/access/me effective access DTO and admin grant/request/revoke API with audit",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "20a2dcf"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "MSH03",
+          "points": 12,
+          "priority": "P0",
+          "gate": "G2",
+          "title": "Paginated lightweight catalog (/tracks, /albums, /albums/:id, /search, /artwork/:id) at scale",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "ec4e73c"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "MSH04",
+          "points": 10,
+          "priority": "P1",
+          "gate": "G2",
+          "title": "Remote playlists CRUD, sanitized Track DTO, optimistic concurrency and stable entry_id",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "ec4e73c"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "MSH05",
+          "points": 12,
+          "priority": "P0",
+          "gate": "G3",
+          "title": "Autonomous playback engine, shared queue, idempotency receipts, read-only GET state, Signal Truth",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "b9ae8ff"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "MSH06",
+          "points": 8,
+          "priority": "P0",
+          "gate": "G3",
+          "title": "Reliable SSE without silent lag loss, principal/scope filtering and targeted revocation",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "b9ae8ff"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "MSH07",
+          "points": 6,
+          "priority": "P0",
+          "gate": "G4",
+          "title": "Scoped AirCat pull (aircat.pull) with grant/selection binding and no /download or /stream bypass",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "f4b3c3b"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "MSH08",
+          "points": 12,
+          "priority": "P0",
+          "gate": "G4",
+          "title": "Durable AirCat push state machine, bounded streaming hash, /music:ro honesty, quota and recovery",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "f4b3c3b"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "MSH09",
+          "points": 5,
+          "priority": "P1",
+          "gate": "G5",
+          "title": "Sync opt-in owner isolation, paginated manifests and own activity jobs projection",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "8d347b8",
+            "2c4e0d1"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "MSH10",
+          "points": 7,
+          "priority": "P1",
+          "gate": "G5",
+          "title": "Scoped outputs/rooms/multiroom, sanitized Hub summary DTO and whitelisted CAS settings",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "8d347b8",
+            "2c4e0d1"
+          ],
+          "evidence": []
+        }
+      ]
+    },
+    "C": {
+      "max_points": 100,
+      "tickets": [
+        {
+          "id": "C01",
+          "points": 12,
+          "priority": "P0",
+          "title": "Provenance, audit crosswalk and versioned verify_webui_k22_main.py certifier",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "pending-C1"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "C02",
+          "points": 20,
+          "priority": "P0",
+          "title": "Production-faithful regressions and real full-bundle modal hit-testing",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "e6e3f68",
+            "pending-C1"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "C03",
+          "points": 22,
+          "priority": "P0",
+          "title": "3-engine Chromium/Firefox/WebKit Linux matrix with strict R08 >=15% fail-closed ROI",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "pending-C1"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "C04",
+          "points": 20,
+          "priority": "P0",
+          "title": "Integral CI workflow + extended R09 collection/JUnit IDs + MICHI_REQUIRE_REAL_BACKEND=1",
+          "status": "COMPLETED_LOCAL_VERIFIED",
+          "commits": [
+            "pending-C1"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "C05",
+          "points": 18,
+          "priority": "P0",
+          "title": "Separate W/I/MSH/C patches + canonical cumulative patch + AMD64 Docker build + strict-TLS smoke test + runbooks",
+          "status": "IN_PROGRESS",
+          "commits": [
+            "pending-C05"
+          ],
+          "evidence": []
+        },
+        {
+          "id": "C06",
+          "points": 8,
+          "priority": "P0",
+          "title": "Verifiable Spanish final report with honest verdict and four independent track scores",
+          "status": "IN_PROGRESS",
+          "commits": [
+            "pending-C06"
+          ],
+          "evidence": []
+        }
+      ]
+    }
+  },
+  "independent_track_scores": {
+    "W": {
+      "score": 100,
+      "max": 100,
+      "status": "PASS_LOCAL_3_ENGINES"
+    },
+    "I": {
+      "score": 92,
+      "max": 100,
+      "status": "LAB_PASS_PHYSICAL_H20_NO_GO"
+    },
+    "MSH": {
+      "score": 98,
+      "max": 100,
+      "status": "G0_G5_PASS_C05_DOCKER_PENDING"
+    },
+    "C": {
+      "score": 85,
+      "max": 100,
+      "status": "CI_AND_DOCKER_EXECUTION_PENDING"
+    }
+  },
+  "external_blockers": {
+    "H20_physical_zimaos_android": "NO-GO",
+    "MS_PH10_physical_root_cause": "ROOT_CAUSE_PENDING",
+    "SB_01_michi_link_wire_adoption": "SIGNOFF_PENDING",
+    "native_safari_macos_ios": "NOT_RUN_EXTERNAL_PLATFORM",
+    "READY_FOR_PRODUCTION": false
+  }
+}

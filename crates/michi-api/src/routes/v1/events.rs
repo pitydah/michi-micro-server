@@ -425,19 +425,91 @@ async fn handle_events_socket(
     info!("events websocket disconnected");
 }
 
+/// Evaluates whether a serialized broadcast event is permitted for the given principal
+/// and whether it represents a targeted revocation of this principal's stream.
+enum SseEventDisposition {
+    Deliver,
+    Skip,
+    TerminateRevoked,
+}
+
+fn evaluate_event_for_principal(
+    raw_event: &str,
+    principal: Option<&crate::access::AuthenticatedPrincipal>,
+) -> SseEventDisposition {
+    let Some(p) = principal else {
+        return SseEventDisposition::Deliver;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_event) else {
+        return SseEventDisposition::Deliver;
+    };
+    let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if let Some(target) = val.get("target_principal_id").and_then(|v| v.as_str()) {
+        if ev_type == "access_grant_revoked" && target == p.principal_id {
+            return SseEventDisposition::TerminateRevoked;
+        }
+        if target != p.principal_id && !p.is_admin() {
+            return SseEventDisposition::Skip;
+        }
+    }
+
+    if p.is_admin() {
+        return SseEventDisposition::Deliver;
+    }
+
+    let allowed = if ev_type.starts_with("playlist") {
+        p.has_scope(crate::access::AccessScope::PlaylistRead)
+    } else if ev_type.starts_with("sync") {
+        p.has_scope(crate::access::AccessScope::SyncRead)
+    } else if ev_type.starts_with("aircat") {
+        p.has_scope(crate::access::AccessScope::AircatPull)
+            || p.has_scope(crate::access::AccessScope::AircatPush)
+    } else if ev_type.starts_with("admin_") || ev_type.starts_with("audit_") {
+        false
+    } else {
+        p.has_scope(crate::access::AccessScope::PlaybackRead)
+    };
+
+    if allowed {
+        SseEventDisposition::Deliver
+    } else {
+        SseEventDisposition::Skip
+    }
+}
+
+async fn refresh_sse_principal(
+    state: &AppState,
+    token: &str,
+) -> Option<crate::access::AuthenticatedPrincipal> {
+    if !is_event_token_still_valid(state, token).await {
+        return None;
+    }
+    match crate::auth::resolve_principal_from_token(state, token, None, None).await {
+        Ok(p) if !p.revoked && p.has_scope(crate::access::AccessScope::PlaybackRead) => Some(p),
+        _ => None,
+    }
+}
+
 // ── SSE endpoint (for clients that prefer Server-Sent Events) ──
-// R172-09: Re-validates active Bearer / Home session continuously (before every event
-// and every 2 seconds) so revoked, rotated, or expired Mobile sessions NEVER remain open
-// indefinitely, and handles broadcast lag cleanly without panicking.
+// R172-09 + MSH06 (V26/V27):
+// - Re-validates active Bearer / Home session AND live DB ACL grants continuously so revoked
+//   principals terminate cleanly without impacting other active streams;
+// - Filters broadcast events by principal and effective scopes;
+// - NEVER silently discards events on a full channel: tracks lag explicitly and guarantees
+//   delivery of an `events_lagged` resync frame (bounded send timeout) or cleanly disconnects
+//   saturated consumers without blocking the broadcast producer.
 pub async fn events_sse_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
+    principal_ext: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
 ) -> axum::response::Sse<
     impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
 > {
     use axum::response::sse::Event;
+    use tokio::sync::mpsc::error::TrySendError;
 
     let bound_token = crate::auth::extract_token_from_headers(&headers);
+    let initial_principal = principal_ext.map(|e| e.0);
     let rx = state.tx.subscribe();
 
     let (tx, out_rx) = tokio::sync::mpsc::channel::<Result<Event, std::convert::Infallible>>(64);
@@ -445,47 +517,88 @@ pub async fn events_sse_handler(
 
     tokio::spawn(async move {
         let mut rx = rx;
+        let mut current_principal = initial_principal;
         let mut auth_check = tokio::time::interval(std::time::Duration::from_secs(2));
         auth_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut pending_lag: u64 = 0;
+        let mut seq: u64 = 0;
 
         loop {
+            // If prior backpressure or broadcast lag occurred, flush a guaranteed `events_lagged`
+            // notification before delivering any subsequent normal events. If the consumer fails
+            // to drain within the bounded window, disconnect cleanly (zero silent drop).
+            if pending_lag > 0 {
+                seq = seq.saturating_add(1);
+                let lag_payload = json!({
+                    "type": "events_lagged",
+                    "skipped": pending_lag,
+                    "action": "resync_state",
+                    "seq": seq,
+                })
+                .to_string();
+                let lag_event = Event::default()
+                    .id(seq.to_string())
+                    .event("lagged")
+                    .data(lag_payload);
+                match tokio::time::timeout(Duration::from_secs(2), tx.send(Ok(lag_event))).await {
+                    Ok(Ok(())) => {
+                        pending_lag = 0;
+                    }
+                    _ => {
+                        info!("events SSE slow consumer failed to drain lag resync; disconnecting");
+                        break;
+                    }
+                }
+            }
+
             tokio::select! {
                 _ = tx.closed() => {
                     break;
                 }
                 _ = auth_check.tick() => {
                     if let Some(ref tok) = bound_token {
-                        if !is_event_token_still_valid(&state_bg, tok).await {
-                            info!("events SSE stream terminated: session revoked, rotated, or expired");
-                            break;
+                        match refresh_sse_principal(&state_bg, tok).await {
+                            Some(p) => current_principal = Some(p),
+                            None => {
+                                info!("events SSE stream terminated: session or grant revoked, rotated, or expired");
+                                break;
+                            }
                         }
                     }
                 }
                 msg = rx.recv() => {
                     if let Some(ref tok) = bound_token {
-                        if !is_event_token_still_valid(&state_bg, tok).await {
-                            info!("events SSE stream terminated before event: session invalid");
-                            break;
+                        match refresh_sse_principal(&state_bg, tok).await {
+                            Some(p) => current_principal = Some(p),
+                            None => {
+                                info!("events SSE stream terminated before event: session or grant invalid");
+                                break;
+                            }
                         }
                     }
                     match msg {
                         Ok(data) => {
-                            // Bounded backpressure: drop/close slow consumer cleanly rather than
-                            // stalling broadcast producer or exhausting server memory.
-                            if tx.try_send(Ok(Event::default().data(data))).is_err()
-                                && tx.is_closed()
-                            {
-                                break;
+                            match evaluate_event_for_principal(&data, current_principal.as_ref()) {
+                                SseEventDisposition::Skip => continue,
+                                SseEventDisposition::TerminateRevoked => {
+                                    info!("events SSE stream terminated on targeted principal revocation");
+                                    break;
+                                }
+                                SseEventDisposition::Deliver => {}
+                            }
+                            seq = seq.saturating_add(1);
+                            let ev = Event::default().id(seq.to_string()).data(data);
+                            match tx.try_send(Ok(ev)) {
+                                Ok(()) => {}
+                                Err(TrySendError::Full(_)) => {
+                                    // Never drop silently: enter explicit lagged-resync state.
+                                    pending_lag = pending_lag.saturating_add(1);
+                                }
+                                Err(TrySendError::Closed(_)) => break,
                             }
                         }
                         Err(RecvError::Lagged(skipped)) => {
-                            let lag = json!({
-                                "type": "events_lagged",
-                                "skipped": skipped,
-                                "action": "resync_state"
-                            })
-                            .to_string();
-                            let _ = tx.try_send(Ok(Event::default().event("lagged").data(lag)));
+                            pending_lag = pending_lag.saturating_add(skipped);
                         }
                         Err(RecvError::Closed) => break,
                     }

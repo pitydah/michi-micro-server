@@ -1,9 +1,11 @@
 use axum::{http::StatusCode, Json};
 use michi_playback::TrackResolver;
 use sqlx::SqlitePool;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::RwLock;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -51,6 +53,20 @@ fn v1_error_with_details(
 /// - Tracks explicit `degraded` state if an engine sync fails AND compensating
 ///   SQLite rollback also fails; rejects new mutations fail-closed with
 ///   `503 QUEUE_DEGRADED` until `reconcile_active_queue` verifies coherence.
+#[derive(Debug, Clone)]
+struct IdempotencyEntry {
+    payload_hash: String,
+    response: serde_json::Value,
+    recorded_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub enum IdempotencyLookup {
+    Miss,
+    Replay(serde_json::Value),
+    Conflict,
+}
+
 #[derive(Debug)]
 pub struct ActiveQueueCoordinator {
     /// R16-08: RwLock allows concurrent coherent `GET /api/v1/queue` snapshots
@@ -61,6 +77,8 @@ pub struct ActiveQueueCoordinator {
     version: AtomicU64,
     degraded: AtomicBool,
     degraded_reason: RwLock<Option<String>>,
+    /// MSH05: Bounded per-principal idempotency receipt cache (operation_id -> payload hash + receipt).
+    idempotency_receipts: RwLock<HashMap<(String, String), IdempotencyEntry>>,
 }
 
 impl Default for ActiveQueueCoordinator {
@@ -77,6 +95,61 @@ impl ActiveQueueCoordinator {
             version: AtomicU64::new(0),
             degraded: AtomicBool::new(false),
             degraded_reason: RwLock::new(None),
+            idempotency_receipts: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn lookup_idempotency(
+        &self,
+        principal_id: &str,
+        operation_id: &str,
+        payload_hash: &str,
+    ) -> IdempotencyLookup {
+        const TTL: Duration = Duration::from_secs(300);
+        let now = Instant::now();
+        let Ok(mut map) = self.idempotency_receipts.write() else {
+            return IdempotencyLookup::Miss;
+        };
+        map.retain(|_, v| now.duration_since(v.recorded_at) <= TTL);
+        let key = (principal_id.to_string(), operation_id.to_string());
+        match map.get(&key) {
+            None => IdempotencyLookup::Miss,
+            Some(entry) if entry.payload_hash == payload_hash => {
+                IdempotencyLookup::Replay(entry.response.clone())
+            }
+            Some(_) => IdempotencyLookup::Conflict,
+        }
+    }
+
+    pub fn record_idempotency(
+        &self,
+        principal_id: &str,
+        operation_id: &str,
+        payload_hash: String,
+        response: serde_json::Value,
+    ) {
+        const MAX_ENTRIES: usize = 256;
+        const TTL: Duration = Duration::from_secs(300);
+        let now = Instant::now();
+        if let Ok(mut map) = self.idempotency_receipts.write() {
+            map.retain(|_, v| now.duration_since(v.recorded_at) <= TTL);
+            if map.len() >= MAX_ENTRIES {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, v)| v.recorded_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
+            map.insert(
+                (principal_id.to_string(), operation_id.to_string()),
+                IdempotencyEntry {
+                    payload_hash,
+                    response,
+                    recorded_at: now,
+                },
+            );
         }
     }
 
@@ -385,6 +458,28 @@ pub async fn validate_and_load_tracks(
     }
 
     Ok(tracks)
+}
+
+/// Read-only lookup for the single canonical active queue (MSH05 / V20: never mutates SQLite on GET).
+pub async fn get_active_queue_readonly(pool: &SqlitePool) -> Result<Option<Uuid>, sqlx::Error> {
+    let row = sqlx::query_as::<_, (String,)>(
+        "SELECT id FROM queues WHERE name = 'active-queue' ORDER BY datetime(created_at) DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    match row {
+        Some((id_str,)) => {
+            let id = Uuid::parse_str(&id_str).map_err(|e| {
+                sqlx::Error::Decode(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("corrupt queue UUID '{id_str}': {e}"),
+                )))
+            })?;
+            Ok(Some(id))
+        }
+        None => Ok(None),
+    }
 }
 
 /// Helper to get or create the single canonical active queue

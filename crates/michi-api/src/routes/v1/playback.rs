@@ -10,7 +10,10 @@ use tracing::info;
 use uuid::Uuid;
 
 use crate::output::{resolve_output, PlaybackOutputSelection};
-use crate::playback_queue::{get_or_create_active_queue, validate_and_load_tracks};
+use crate::playback_queue::{
+    get_active_queue_readonly, get_or_create_active_queue, validate_and_load_tracks,
+    IdempotencyLookup,
+};
 use crate::AppState;
 
 pub use crate::scrobble::{
@@ -104,17 +107,9 @@ pub async fn playback_state_handler(
         snap.position_ms
     };
 
-    let current_track = if let Some(tid) = track_id {
+    let current_track_model = if let Some(tid) = track_id {
         match michi_db::get_track(&state.db, &tid).await {
-            Ok(Some(t)) => Some(serde_json::json!({
-                "id": t.id,
-                "title": t.title,
-                "artist": t.artist,
-                "album": t.album,
-                "duration_ms": t.duration_ms,
-                "format": t.format,
-            })),
-            Ok(None) => None,
+            Ok(opt) => opt,
             Err(e) => {
                 return Err(v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -127,7 +122,42 @@ pub async fn playback_state_handler(
         None
     };
 
-    let active_queue_id = get_or_create_active_queue(&state.db).await.ok();
+    let current_track = current_track_model.as_ref().map(|t| {
+        serde_json::json!({
+            "id": t.id,
+            "title": t.title,
+            "artist": t.artist,
+            "album": t.album,
+            "album_artist": t.album_artist,
+            "duration_ms": t.duration_ms,
+            "format": t.format,
+            "sample_rate": t.sample_rate,
+            "bit_depth": t.bit_depth,
+            "channels": t.channels,
+            "artwork_id": t.artwork_id,
+            "cover_id": t.artwork_id,
+            "genre": t.genre,
+            "year": t.year,
+            "track_number": t.track_number,
+            "disc_number": t.disc_number,
+            "stream_url": format!("/api/v1/stream/{}", t.id),
+            // MSH05 / V22: Additive Signal Truth nested inside `current_track` (schema-legal under
+            // frozen `playback-state.schema.json` which enforces top-level `additionalProperties: false`).
+            "signal_truth": {
+                "source_format": t.format.as_str(),
+                "source_sample_rate": t.sample_rate,
+                "source_bit_depth": t.bit_depth,
+                "source_channels": t.channels,
+                "output_selected": snap.output.is_some(),
+                "output_active": is_playing && snap.output.is_some(),
+                "sinks_count": snap.sinks.len(),
+                "transcoding_active": false,
+            },
+        })
+    });
+
+    // MSH05 / V20: Strictly read-only active queue lookup (never INSERT into queues on GET).
+    let active_queue_id = get_active_queue_readonly(&state.db).await.ok().flatten();
     let (current_index, current_item_id) =
         if let (Some(qid), Some(cur_tid)) = (active_queue_id, track_id) {
             let items_rows = sqlx::query_as::<_, (String, String)>(
@@ -373,10 +403,30 @@ pub struct PlaybackControlBody {
     pub enabled: Option<bool>,
     pub mode: Option<String>,
     pub value: Option<PlaybackControlValue>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+}
+
+fn hash_playback_control_payload(body: &PlaybackControlBody) -> String {
+    use sha2::{Digest, Sha256};
+    let canonical = serde_json::json!({
+        "command": body.command,
+        "track_id": body.track_id,
+        "position_ms": body.position_ms,
+        "volume": body.volume,
+        "enabled": body.enabled,
+        "mode": body.mode,
+        "value": body.value,
+    });
+    hex::encode(Sha256::digest(
+        serde_json::to_vec(&canonical).unwrap_or_default(),
+    ))
 }
 
 pub async fn playback_control_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(body): Json<PlaybackControlBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("playback") {
@@ -386,6 +436,73 @@ pub async fn playback_control_handler(
             "playback module is disabled",
         ));
     }
+
+    // MSH05 / V21: Optional Idempotency-Key header or operation_id body field.
+    let op_id = headers
+        .get("Idempotency-Key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(ToString::to_string)
+        .or_else(|| {
+            body.operation_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .map(ToString::to_string)
+        });
+    let principal_key = principal
+        .as_ref()
+        .map(|p| p.0.principal_id.clone())
+        .unwrap_or_else(|| "anonymous".to_string());
+    let payload_hash = op_id.as_ref().map(|_| hash_playback_control_payload(&body));
+
+    if let (Some(ref key), Some(ref hash)) = (&op_id, &payload_hash) {
+        match state
+            .queue_coordinator
+            .lookup_idempotency(&principal_key, key, hash)
+        {
+            IdempotencyLookup::Replay(mut cached) => {
+                if let Some(obj) = cached.as_object_mut() {
+                    obj.insert("idempotent_replay".to_string(), serde_json::json!(true));
+                    obj.insert("operation_id".to_string(), serde_json::json!(key));
+                }
+                return Ok(Json(cached));
+            }
+            IdempotencyLookup::Conflict => {
+                return Err(v1_error(
+                    StatusCode::CONFLICT,
+                    "IDEMPOTENCY_KEY_CONFLICT",
+                    "operation_id / Idempotency-Key was already used with a different command payload",
+                ));
+            }
+            IdempotencyLookup::Miss => {}
+        }
+    }
+
+    let res = playback_control_execute(&state, body).await;
+
+    match res {
+        Ok(Json(mut val)) => {
+            if let (Some(key), Some(hash)) = (op_id, payload_hash) {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("operation_id".to_string(), serde_json::json!(key));
+                    obj.insert("idempotent_replay".to_string(), serde_json::json!(false));
+                }
+                state
+                    .queue_coordinator
+                    .record_idempotency(&principal_key, &key, hash, val.clone());
+            }
+            Ok(Json(val))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn playback_control_execute(
+    state: &AppState,
+    body: PlaybackControlBody,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let cmd = body.command.as_str();
     const VALID_COMMANDS: &[&str] = &[
         "play",
@@ -539,7 +656,7 @@ pub async fn playback_control_handler(
                     )
                 })?;
 
-            let plan = resolve_output(&selection, &state)
+            let plan = resolve_output(&selection, state)
                 .await
                 .map_err(|e| v1_error(StatusCode::BAD_GATEWAY, e.error_code(), &e.to_string()))?;
 

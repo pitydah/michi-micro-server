@@ -498,6 +498,23 @@ const MichiAPI = {
   auditLog() { return this.request('/api/v1/audit/log'); },
   changeJournal() { return this.request('/api/v1/changes'); },
 
+  // MSH02 Granular Access Grants & Requests
+  accessMe() { return this.request('/api/v1/access/me'); },
+  listAccessGrants() { return this.request('/api/v1/admin/access/grants'); },
+  updateAccessGrant(principalId, payload) {
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'PUT', body: payload });
+  },
+  revokeAccessGrant(principalId) {
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE' });
+  },
+  listAccessRequests() { return this.request('/api/v1/admin/access/requests'); },
+  approveAccessRequest(requestId, payload) {
+    return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/approve', { method: 'POST', body: payload || {} });
+  },
+  rejectAccessRequest(requestId) {
+    return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/reject', { method: 'POST', body: {} });
+  },
+
   // Import Workflow
   importPreflight(tracks) { return this.request('/api/v1/import/preflight', { method: 'POST', body: { tracks } }); },
   createImportSession(total_tracks, total_playlists) {
@@ -1427,6 +1444,7 @@ function qhRenderShell() {
   const next = qhPlayerMode(currentSection, wide, !!State.currentTrack, qhPlayerChoice);
   document.body.dataset.qhSection = currentSection;
   document.body.dataset.qhPlayer = next;
+  document.body.dataset.qhHasTrack = State.currentTrack ? 'true' : 'false';
   const canPlay = typeof qhCanTogglePlayback === 'function'
     ? qhCanTogglePlayback()
     : (AuthSession.state === 'authenticated' && (typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget !== 'server' || ServerPlayback.playing !== null) && !!State.currentTrack);
@@ -2122,8 +2140,12 @@ function qhEvaluatePinCapability(info) {
   if (!info || typeof info !== 'object') return 'unknown';
   var svc = typeof info.service === 'string' ? info.service.toLowerCase() : '';
   var strategy = typeof info.auth?.strategy === 'string' ? info.auth.strategy.toUpperCase() : '';
-  if (svc !== 'michi-micro-server' || strategy !== 'SERVER_CODE') return 'unsupported';
-  var hasKey = info.features && typeof info.features === 'object' && !Array.isArray(info.features) && Object.prototype.hasOwnProperty.call(info.features, 'pair_start_v1');
+  var isServerCodeStrategy = strategy === 'SERVER_CODE' || strategy === 'CODE' || strategy === 'PIN';
+  if (svc !== 'michi-micro-server' || !isServerCodeStrategy) return 'unsupported';
+  if (info.features !== undefined && info.features !== null && (typeof info.features !== 'object' || Array.isArray(info.features))) {
+    return 'contract_mismatch';
+  }
+  var hasKey = info.features && typeof info.features === 'object' && Object.prototype.hasOwnProperty.call(info.features, 'pair_start_v1');
   var decl = 'absent';
   if (hasKey) {
     var raw = info.features.pair_start_v1;
@@ -2222,14 +2244,28 @@ function renderDashboard() {
   const guide=$('#qh-dashboard-setup');if(guide)guide.hidden=!(AuthSession.state==='authenticated'&&qhDashboardState==='ready'&&d?.library?.tracks===0);
   qhRenderScan();
 
+  const heroCta = $('#hero-primary-cta');
   if (!d) {
     const allowed=AuthSession.state==='authenticated';
-    for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
-    const detail=$('#dashboard-now-detail'),meta=$('#dashboard-meta');if(detail)detail.textContent=t(allowed?'qh.ui.choose_song':'auth.signin_required_title');if(meta)meta.textContent='';
-    renderEmpty(cd,fluentIcon(allowed&&qhDashboardState==='error'?'warning':'overview'),t(!allowed?'auth.signin_required_title':qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
-    if(allowed&&qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
+    const stateEl=$('#dashboard-now-state'), titleEl=$('#dashboard-now-title'), detail=$('#dashboard-now-detail'), meta=$('#dashboard-meta');
+    if (!allowed) {
+      // W04 contextual Hero state machine: show explicit Sign-in guidance instead of generic Unverified.
+      if (stateEl) stateEl.textContent = t('qh.ui.auth_title');
+      if (titleEl) titleEl.textContent = t('auth.signin_required_title');
+      if (detail) detail.textContent = t('auth.signin_required_desc');
+      if (meta) meta.textContent = '';
+      if (heroCta) { heroCta.textContent = t('qh.ui.sign_in'); heroCta.dataset.qhHeroMode = 'signin'; }
+      cd.replaceChildren();
+    } else {
+      for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
+      if(detail)detail.textContent=t('qh.ui.choose_song');if(meta)meta.textContent='';
+      if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
+      renderEmpty(cd,fluentIcon(qhDashboardState==='error'?'warning':'overview'),t(qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
+      if(qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
+    }
     return;
   }
+  if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
 
   const lib = d.library || {};
   const health = d.health || {};
@@ -3494,6 +3530,122 @@ function bindMichiHomeQrControls() {
     copyBtn.addEventListener('click', function () {
       copyHomeEnrollmentQrJson();
     });
+  }
+  var grantsRefreshBtn = $('#btn-msh-grants-refresh');
+  if (grantsRefreshBtn) {
+    grantsRefreshBtn.addEventListener('click', function () {
+      loadMshAccessGrants();
+    });
+  }
+  var grantsPanel = $('#msh-access-grants-panel');
+  if (grantsPanel) {
+    grantsPanel.addEventListener('toggle', function () {
+      if (grantsPanel.open && AuthSession.state === 'authenticated') {
+        loadMshAccessGrants();
+      }
+    });
+  }
+}
+
+async function loadMshAccessGrants() {
+  var container = $('#msh-access-grants-list');
+  if (!container) return;
+  if (AuthSession.state !== 'authenticated') {
+    container.textContent = '';
+    var p = document.createElement('p');
+    p.className = 'qh-muted-help';
+    p.dataset.i18n = 'qh.compat.admin_help';
+    p.textContent = t('qh.compat.admin_help');
+    container.appendChild(p);
+    return;
+  }
+  var authGen = AuthSession.generation;
+  try {
+    var resp = await MichiAPI.listAccessGrants();
+    if (authGen !== AuthSession.generation) return;
+    var grants = Array.isArray(resp && resp.grants) ? resp.grants : [];
+    container.textContent = '';
+    if (!grants.length) {
+      var empty = document.createElement('p');
+      empty.className = 'qh-muted-help';
+      empty.dataset.i18n = 'qh.device.roster_empty';
+      empty.textContent = t('qh.device.roster_empty');
+      container.appendChild(empty);
+      return;
+    }
+    var presets = ['read_only', 'listener', 'controller', 'contributor', 'admin'];
+    grants.forEach(function (g) {
+      var card = document.createElement('div');
+      card.className = 'device-card qh-grant-row';
+
+      var info = document.createElement('div');
+      info.className = 'device-card__info';
+      var title = document.createElement('div');
+      title.className = 'device-card__name';
+      title.textContent = (g.device_name || g.principal_id || 'device') + ' [' + (g.preset_profile || 'custom') + ']';
+      var meta = document.createElement('div');
+      meta.className = 'device-card__meta panel-mono';
+      meta.textContent = String(g.principal_id || '') + ' · ' + (g.revoked_at ? 'revoked' : 'active');
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      var actions = document.createElement('div');
+      actions.className = 'device-card__actions';
+      var select = document.createElement('select');
+      select.className = 'panel-select panel-select--sm';
+      select.setAttribute('aria-label', String(g.principal_id || 'preset'));
+      presets.forEach(function (preset) {
+        var opt = document.createElement('option');
+        opt.value = preset;
+        opt.textContent = preset;
+        if (g.preset_profile === preset) opt.selected = true;
+        select.appendChild(opt);
+      });
+
+      var saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'btn btn-sm btn-ghost';
+      saveBtn.textContent = t('common.save');
+      saveBtn.addEventListener('click', async function () {
+        try {
+          await MichiAPI.updateAccessGrant(g.principal_id, {
+            preset_profile: select.value,
+            device_name: g.device_name || g.principal_id,
+          });
+          loadMshAccessGrants();
+        } catch (err) {
+          showToast(qhCompatDetail(err), 'error');
+        }
+      });
+
+      var revokeBtn = document.createElement('button');
+      revokeBtn.type = 'button';
+      revokeBtn.className = 'btn btn-sm btn-danger';
+      revokeBtn.textContent = t('qh.link.revoke');
+      revokeBtn.disabled = !!g.revoked_at;
+      revokeBtn.addEventListener('click', async function () {
+        try {
+          await MichiAPI.revokeAccessGrant(g.principal_id);
+          loadMshAccessGrants();
+        } catch (err) {
+          showToast(qhCompatDetail(err), 'error');
+        }
+      });
+
+      actions.appendChild(select);
+      actions.appendChild(saveBtn);
+      actions.appendChild(revokeBtn);
+      card.appendChild(info);
+      card.appendChild(actions);
+      container.appendChild(card);
+    });
+  } catch (err) {
+    if (authGen !== AuthSession.generation) return;
+    container.textContent = '';
+    var errEl = document.createElement('p');
+    errEl.className = 'qh-muted-help';
+    errEl.textContent = qhCompatDetail(err);
+    container.appendChild(errEl);
   }
 }
 
@@ -7088,7 +7240,7 @@ window.rateTrack = rateTrack;
 const QH_STATIC_ACTIONS=Object.freeze({
   'toggle-navigation-false': function(event) { toggleNavigation(false); },
   'show-section-dashboard': function(event) { showSection('dashboard'); },
-  'show-section-library': function(event) { showSection('library'); },
+  'show-section-library': function(event) { if (event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.qhHeroMode === 'signin') { openAuthModal(); return; } showSection('library'); },
   'show-section-playlists': function(event) { showSection('playlists'); },
   'show-section-broadcast': function(event) { showSection('broadcast'); },
   'show-section-scan': function(event) { showSection('scan'); },
@@ -7154,7 +7306,7 @@ const QH_STATIC_ACTIONS=Object.freeze({
   'toggle-output-target': function(event) { toggleOutputTarget(); },
   'toggle-shuffle': function(event) { toggleShuffle(); },
   'toggle-repeat': function(event) { toggleRepeat(); },
-  'submit-auth': function(event) { submitAuth(); },
+  'submit-auth': function(event) { if (event && typeof event.preventDefault === 'function') event.preventDefault(); submitAuth(); },
   'handle-logout': function(event) { handleLogout(); },
   'close-receiver-diagnostics-modal': function(event) { closeReceiverDiagnosticsModal(); },
 
@@ -7211,6 +7363,31 @@ const QH_STATIC_ACTIONS=Object.freeze({
 const qhStaticBound=new WeakMap();
 function qhBindStaticActions(){
   if(typeof bindMichiHomeQrControls==='function')bindMichiHomeQrControls();
+  const authForm=document.getElementById('auth-form-container');
+  if(authForm&&authForm.tagName==='FORM'&&!qhStaticBound.has(authForm)){
+    authForm.addEventListener('submit',function(event){event.preventDefault();if(typeof submitAuth==='function')submitAuth();});
+    qhStaticBound.set(authForm,new Set(['submit']));
+  }
+  const settingsRail=document.querySelector('.settings-rail[role="tablist"]');
+  if(settingsRail&&!qhStaticBound.has(settingsRail)){
+    settingsRail.addEventListener('keydown',function(event){
+      const tabs=Array.from(settingsRail.querySelectorAll('[role="tab"]'));
+      const idx=tabs.indexOf(document.activeElement);
+      if(idx===-1||!tabs.length)return;
+      let next=-1;
+      if(event.key==='ArrowDown'||event.key==='ArrowRight')next=(idx+1)%tabs.length;
+      else if(event.key==='ArrowUp'||event.key==='ArrowLeft')next=(idx-1+tabs.length)%tabs.length;
+      else if(event.key==='Home')next=0;
+      else if(event.key==='End')next=tabs.length-1;
+      if(next>=0){
+        event.preventDefault();
+        tabs[next].focus();
+        const stab=tabs[next].getAttribute('data-stab');
+        if(stab&&typeof switchSettingsTab==='function')switchSettingsTab(stab);
+      }
+    });
+    qhStaticBound.set(settingsRail,new Set(['keydown']));
+  }
   for(const eventName of ['click','change','input','keydown']){
     for(const node of document.querySelectorAll('[data-qh-'+eventName+']')){
       const bound=qhStaticBound.get(node)||new Set();if(bound.has(eventName))continue;

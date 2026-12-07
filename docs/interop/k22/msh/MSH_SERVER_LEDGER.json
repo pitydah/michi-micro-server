@@ -1,0 +1,337 @@
+{
+  "schema": "michi.k22.msh_ledger.v1",
+  "base_head": "00fd9faa925bf826a2d98bd132f8c748203f8ef0",
+  "gates": [
+    {
+      "id": "G0",
+      "name": "Contract & permission audit",
+      "status": "PASS"
+    },
+    {
+      "id": "G1",
+      "name": "Principal, ACL, migrations, access/me & admin grant API",
+      "tickets": [
+        "MSH01",
+        "MSH02"
+      ],
+      "status": "PASS"
+    },
+    {
+      "id": "G2",
+      "name": "Paginated catalog & versioned remote playlists",
+      "tickets": [
+        "MSH03",
+        "MSH04"
+      ],
+      "status": "PASS"
+    },
+    {
+      "id": "G3",
+      "name": "Autonomous playback, shared queue, Signal Truth & reliable SSE",
+      "tickets": [
+        "MSH05",
+        "MSH06"
+      ],
+      "status": "PASS"
+    },
+    {
+      "id": "G4",
+      "name": "Scoped AirCat pull & durable AirCat push",
+      "tickets": [
+        "MSH07",
+        "MSH08"
+      ],
+      "status": "PASS"
+    },
+    {
+      "id": "G5",
+      "name": "Sync opt-in isolation, outputs/rooms, Hub summary & CAS settings",
+      "tickets": [
+        "MSH09",
+        "MSH10"
+      ],
+      "status": "PASS"
+    },
+    {
+      "id": "G6",
+      "name": "Full MSH verification, CI, patches & Docker strict-TLS",
+      "tickets": [
+        "C04",
+        "C05"
+      ],
+      "status": "IN_PROGRESS"
+    }
+  ],
+  "criteria_v01_v45": [
+    {
+      "id": "V01",
+      "ticket": "MSH01",
+      "description": "Unauthenticated requests denied fail-closed on all protected routes including POST /api/v1/policy/lan",
+      "status": "PENDING"
+    },
+    {
+      "id": "V02",
+      "ticket": "MSH01",
+      "description": "Typed AuthenticatedPrincipal derived solely from verified credential, never X-Michi-Device-Id/body",
+      "status": "PENDING"
+    },
+    {
+      "id": "V03",
+      "ticket": "MSH01",
+      "description": "Admin routes remain inaccessible to non-admin users, PIN devices and Home members",
+      "status": "PENDING"
+    },
+    {
+      "id": "V04",
+      "ticket": "MSH01",
+      "description": "PIN device token cannot escalate to Home, admin, or ungranted scopes",
+      "status": "PENDING"
+    },
+    {
+      "id": "V05",
+      "ticket": "MSH01",
+      "description": "Home member bearer token rejected over cleartext HTTP on all routes",
+      "status": "PENDING"
+    },
+    {
+      "id": "V06",
+      "ticket": "MSH01",
+      "description": "Default-deny enforcement for ungranted scopes per route/method",
+      "status": "PENDING"
+    },
+    {
+      "id": "V07",
+      "ticket": "MSH01",
+      "description": "DB/ACL store failure fails closed with recoverable 503 error",
+      "status": "PENDING"
+    },
+    {
+      "id": "V08",
+      "ticket": "MSH01",
+      "description": "Missing ConnectInfo and malformed trusted-proxy headers fail closed (no implicit 127.0.0.1)",
+      "status": "PENDING"
+    },
+    {
+      "id": "V09",
+      "ticket": "MSH01",
+      "description": "Grant revocation immediately blocks access without deleting pairing/library",
+      "status": "PENDING"
+    },
+    {
+      "id": "V10",
+      "ticket": "MSH01",
+      "description": "Migration 056 preserves existing DB data and rolls back cleanly",
+      "status": "PENDING"
+    },
+    {
+      "id": "V11",
+      "ticket": "MSH02",
+      "description": "GET /api/v1/access/me returns truthful principal, scopes, revision, services and deny reasons",
+      "status": "PENDING"
+    },
+    {
+      "id": "V12",
+      "ticket": "MSH02",
+      "description": "Admin grant CRUD (list/upsert/revoke) increments grant_revision and writes audit log",
+      "status": "PENDING"
+    },
+    {
+      "id": "V13",
+      "ticket": "MSH02",
+      "description": "Device access requests can be created by authenticated device and approved/rejected by admin",
+      "status": "PENDING"
+    },
+    {
+      "id": "V14",
+      "ticket": "MSH02",
+      "description": "Preset profiles (library_only, music_control, playlist_collab, transfers, limited_manage) expand to explicit scopes",
+      "status": "PENDING"
+    },
+    {
+      "id": "V15",
+      "ticket": "MSH03",
+      "description": "GET /api/v1/tracks supports bounded pagination (limit/offset/cursor), total and revision",
+      "status": "PENDING"
+    },
+    {
+      "id": "V16",
+      "ticket": "MSH03",
+      "description": "GET /api/v1/albums, /api/v1/albums/:id, /api/v1/search (tracks+results) and /api/v1/artwork/:id with ETag/304",
+      "status": "PENDING"
+    },
+    {
+      "id": "V17",
+      "ticket": "MSH04",
+      "description": "Playlist tracks DTO omits physical file_path and internal secrets across all playlist endpoints",
+      "status": "PENDING"
+    },
+    {
+      "id": "V18",
+      "ticket": "MSH04",
+      "description": "Playlists support versioned optimistic concurrency (If-Match/version -> 409) and stable entry_id",
+      "status": "PENDING"
+    },
+    {
+      "id": "V19",
+      "ticket": "MSH04",
+      "description": "Playlist CRUD reconciles PUT/POST update and paginated listing with Mobile LinkClient and WebUI",
+      "status": "PENDING"
+    },
+    {
+      "id": "V20",
+      "ticket": "MSH05",
+      "description": "GET /api/v1/playback/state is strictly read-only (zero SQLite INSERT/UPDATE side effects)",
+      "status": "PENDING"
+    },
+    {
+      "id": "V21",
+      "ticket": "MSH05",
+      "description": "Playback control and queue mutations support Idempotency-Key/operation_id receipt replay and 409 payload conflict",
+      "status": "PENDING"
+    },
+    {
+      "id": "V22",
+      "ticket": "MSH05",
+      "description": "Playback state exposes additive Signal Truth metadata (artwork_id, sample_rate, bit_depth, channels, format)",
+      "status": "PENDING"
+    },
+    {
+      "id": "V23",
+      "ticket": "MSH05",
+      "description": "Shared queue converges deterministically across multiple authorized controllers with version fencing",
+      "status": "PENDING"
+    },
+    {
+      "id": "V24",
+      "ticket": "MSH05",
+      "description": "Playback read scope allows state/queue read while blocking playback.control and queue.write",
+      "status": "PENDING"
+    },
+    {
+      "id": "V25",
+      "ticket": "MSH05",
+      "description": "Disabling playback module neutralizes playback control cleanly with 503 MODULE_DISABLED",
+      "status": "PENDING"
+    },
+    {
+      "id": "V26",
+      "ticket": "MSH06",
+      "description": "SSE never silently drops events on saturated channel; guarantees lagged resync or clean disconnect",
+      "status": "PENDING"
+    },
+    {
+      "id": "V27",
+      "ticket": "MSH06",
+      "description": "SSE filters events by principal effective scopes and terminates only the revoked principal stream",
+      "status": "PENDING"
+    },
+    {
+      "id": "V28",
+      "ticket": "MSH07",
+      "description": "AirCat pull routes require aircat.pull scope plus valid Home session/grant",
+      "status": "PENDING"
+    },
+    {
+      "id": "V29",
+      "ticket": "MSH07",
+      "description": "catalog.read principal cannot bypass AirCat grant via /api/v1/tracks/:id/download or /api/v1/download/:id",
+      "status": "PENDING"
+    },
+    {
+      "id": "V30",
+      "ticket": "MSH08",
+      "description": "AirCat push requires aircat.push scope and enforces durable state machine PROPOSED->ADMITTED->RECEIVING->VERIFIED->COMMITTING->PUBLISHED/IMPORT_PENDING",
+      "status": "PENDING"
+    },
+    {
+      "id": "V31",
+      "ticket": "MSH08",
+      "description": "AirCat push derives owner strictly from AuthenticatedPrincipal (ignores body uploaded_by/original_path)",
+      "status": "PENDING"
+    },
+    {
+      "id": "V32",
+      "ticket": "MSH08",
+      "description": "AirCat push rejects path traversal, symlinks, disallowed extensions and oversized payloads",
+      "status": "PENDING"
+    },
+    {
+      "id": "V33",
+      "ticket": "MSH08",
+      "description": "AirCat push verifies streaming SHA-256 hash and handles duplicate hashes idempotently",
+      "status": "PENDING"
+    },
+    {
+      "id": "V34",
+      "ticket": "MSH08",
+      "description": "AirCat push enforces transactional staging quota and cleans failed/cancelled temp files",
+      "status": "PENDING"
+    },
+    {
+      "id": "V35",
+      "ticket": "MSH08",
+      "description": "When /music is read-only, AirCat push transitions honestly to IMPORT_PENDING without mutating /music",
+      "status": "PENDING"
+    },
+    {
+      "id": "V36",
+      "ticket": "MSH08",
+      "description": "AirCat push session persists across restart and fences writes upon principal revocation",
+      "status": "PENDING"
+    },
+    {
+      "id": "V37",
+      "ticket": "MSH09",
+      "description": "Sync upload/state/playlist enforce sync.read/sync.write scopes and principal ownership isolation",
+      "status": "PENDING"
+    },
+    {
+      "id": "V38",
+      "ticket": "MSH10",
+      "description": "Receivers and rooms enforce output.read/output.control/rooms.manage while blocking admin takeover/pair/test_pcm/delete",
+      "status": "PENDING"
+    },
+    {
+      "id": "V39",
+      "ticket": "MSH10",
+      "description": "GET /api/v1/hub/summary returns sanitized Hub operational DTO without raw paths/secrets",
+      "status": "PENDING"
+    },
+    {
+      "id": "V40",
+      "ticket": "MSH09",
+      "description": "GET /api/v1/activity/my returns only the authenticated principal's own transfer/sync jobs",
+      "status": "PENDING"
+    },
+    {
+      "id": "V41",
+      "ticket": "MSH10",
+      "description": "Whitelisted delegated settings endpoint enforces settings.write.safe + CAS revision and blocks security/auth/network fields",
+      "status": "PENDING"
+    },
+    {
+      "id": "V42",
+      "ticket": "MSH01",
+      "description": "Zero secret material (tokens, PINs, passwords, file paths) in ACL/audit/observability logs",
+      "status": "PENDING"
+    },
+    {
+      "id": "V43",
+      "ticket": "MSH03",
+      "description": "Synthetic large-catalog pagination benchmark passes within bounded latency and memory",
+      "status": "PENDING"
+    },
+    {
+      "id": "V44",
+      "ticket": "C04",
+      "description": "All MSH tests pass in workspace cargo test and GitHub Actions CI without regressions",
+      "status": "PENDING"
+    },
+    {
+      "id": "V45",
+      "ticket": "C05",
+      "description": "AMD64 Docker staging build + strict-TLS smoke test verifies /music:ro honesty and MSH endpoints",
+      "status": "PENDING"
+    }
+  ]
+}

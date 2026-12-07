@@ -737,6 +737,8 @@ jobs:
             --junitxml=target/release-evidence/junit-browser-e2e-k21.xml
           python3 -O scripts/verify_webui_k21_main.py \
             --verify-junit target/release-evidence/junit-browser-e2e-k21.xml
+          python3 -O scripts/verify_webui_k22_main.py \
+            --verify-junit target/release-evidence/junit-browser-e2e-k21.xml
       - name: Record release evidence
         if: always()
         run: |
@@ -811,29 +813,36 @@ jobs:
         run: |
           pip install playwright pytest pillow jsonschema cryptography blake3
           playwright install --with-deps chromium firefox webkit
-      - name: Run full K19 48-gate suite, K21 R08/R09/R04 multi-engine + K20.2/K21 gates & versioned certification
+      - name: Run full K19 48-gate suite, K22 R08/R09/R04 multi-engine + K20-K22 gates & versioned certification
         run: |
           set -euo pipefail
           CHROMIUM_BIN="$(python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           LOGS_DIR="${RUNNER_TEMP}/webui-k19-48-gates"
           rm -rf "${LOGS_DIR}"
+          python3 scripts/verify_webui_k22_main.py --self-test
+          python3 -O scripts/verify_webui_k22_main.py --self-test
           python3 scripts/verify_webui_k21_main.py --self-test
           python3 -O scripts/verify_webui_k21_main.py --self-test
           python3 scripts/verify_webui_k202_integration.py --self-test
           python3 -O scripts/verify_webui_k202_integration.py --self-test
           python3 -O scripts/verify_webui_k201_integration.py --self-test
           python3 -O scripts/verify_webui_post_integration.py --self-test
+          python3 scripts/tests/test_k22_capability_parity.py
+          python3 scripts/tests/test_correlate_pairing_diagnostics.py
           python3 scripts/run_webui_qh_checks.py \
             --chromium "${CHROMIUM_BIN}" \
             --jobs 4 \
             --timeout 360 \
             --logs "${LOGS_DIR}"
-          python3 -O scripts/verify_webui_k21_main.py \
+          MICHI_CHROMIUM="${CHROMIUM_BIN}" python3 scripts/test_webui_qh_modal_browser.py --engine chromium
+          python3 scripts/test_webui_qh_modal_browser.py --engine firefox
+          python3 scripts/test_webui_qh_modal_browser.py --engine webkit
+          python3 -O scripts/verify_webui_k22_main.py \
             --repo "${GITHUB_WORKSPACE}" \
             --summary "${LOGS_DIR}/summary.json" \
             --write-binding "${LOGS_DIR}/execution_binding.json"
-          python3 scripts/test_webui_k21_visual.py \
-            --compare-base a8aab73c6a2ce99dc64b70ee0b947fe98fb0624a \
+          python3 scripts/test_webui_k22_visual.py \
+            --compare-base 00fd9faa925bf826a2d98bd132f8c748203f8ef0 \
             --engines chromium firefox webkit \
             --out-dir "${LOGS_DIR}/visual"
           pytest -v tests/e2e/test_webui_k21_gates.py -k "not test_k21_17_real_https_backend_pin_eco_directplay_and_sanitized_logs" \
@@ -846,7 +855,7 @@ jobs:
             --junitxml="${LOGS_DIR}/junit-k201-gates.xml"
           pytest -v tests/e2e/test_webui_k20_gates.py -k "not test_g20_01 and not test_g20_02" \
             --junitxml="${LOGS_DIR}/junit-k20-gates.xml"
-          python3 -O scripts/verify_webui_k21_main.py \
+          python3 -O scripts/verify_webui_k22_main.py \
             --repo "${GITHUB_WORKSPACE}" \
             --summary "${LOGS_DIR}/summary.json" \
             --binding "${LOGS_DIR}/execution_binding.json" \
@@ -861,30 +870,30 @@ jobs:
             --verify-files \
               "${LOGS_DIR}/summary.json" \
               "${LOGS_DIR}/execution_binding.json" \
-              "${LOGS_DIR}/visual/K21_VISUAL_DIFF_REPORT.json" \
-              "${LOGS_DIR}/visual/K21_ICON_CANON.json" \
-              "${LOGS_DIR}/visual/K21_BROWSER_ENGINE_MATRIX.json" \
+              "${LOGS_DIR}/visual/K22_VISUAL_DIFF_REPORT.json" \
+              "${LOGS_DIR}/visual/K22_ICON_CANON.json" \
+              "${LOGS_DIR}/visual/K22_BROWSER_ENGINE_MATRIX.json" \
             | tee "${LOGS_DIR}/certification.json"
-          python3 -O scripts/verify_webui_k21_main.py \
+          python3 -O scripts/verify_webui_k22_main.py \
             --verify-files \
               "${LOGS_DIR}/summary.json" \
               "${LOGS_DIR}/execution_binding.json" \
               "${LOGS_DIR}/certification.json" \
-              "${LOGS_DIR}/visual/K21_VISUAL_DIFF_REPORT.json" \
-              "${LOGS_DIR}/visual/K21_ICON_CANON.json" \
-              "${LOGS_DIR}/visual/K21_BROWSER_ENGINE_MATRIX.json"
-      - name: Upload mandatory K21 certification evidence
+              "${LOGS_DIR}/visual/K22_VISUAL_DIFF_REPORT.json" \
+              "${LOGS_DIR}/visual/K22_ICON_CANON.json" \
+              "${LOGS_DIR}/visual/K22_BROWSER_ENGINE_MATRIX.json"
+      - name: Upload mandatory K22 certification evidence
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: webui-k21-certification-evidence-${{ github.sha }}
+          name: webui-k22-certification-evidence-${{ github.sha }}
           path: |
             ${{ runner.temp }}/webui-k19-48-gates/summary.json
             ${{ runner.temp }}/webui-k19-48-gates/execution_binding.json
             ${{ runner.temp }}/webui-k19-48-gates/certification.json
-            ${{ runner.temp }}/webui-k19-48-gates/visual/K21_VISUAL_DIFF_REPORT.json
-            ${{ runner.temp }}/webui-k19-48-gates/visual/K21_ICON_CANON.json
-            ${{ runner.temp }}/webui-k19-48-gates/visual/K21_BROWSER_ENGINE_MATRIX.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/K22_VISUAL_DIFF_REPORT.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/K22_ICON_CANON.json
+            ${{ runner.temp }}/webui-k19-48-gates/visual/K22_BROWSER_ENGINE_MATRIX.json
             ${{ runner.temp }}/webui-k19-48-gates/visual/mosaics/*.png
             ${{ runner.temp }}/webui-k19-48-gates/junit-*.xml
             ${{ runner.temp }}/webui-k19-48-gates/*.log

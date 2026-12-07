@@ -20,7 +20,7 @@
     <button class="nav-backdrop" id="nav-backdrop" type="button" aria-label="Close navigation" data-i18n-label="common.close" data-qh-click="toggle-navigation-false"></button>
 
     <!-- Sidebar -->
-    <aside class="sidebar" id="sidebar" role="navigation" aria-label="Main navigation" data-i18n-label="qh.ui.nav">
+    <aside class="sidebar" id="sidebar" aria-label="Main navigation" data-i18n-label="qh.ui.nav">
         <div class="sidebar-header">
             <div class="brand-mark"><img src="/static/assets/michi-micro-server.svg" alt="Michi Micro Server" class="sidebar-logo-img"></div>
             <div class="sidebar-brand">
@@ -32,49 +32,49 @@
         <nav class="sidebar-nav" aria-label="Sections" data-i18n-label="qh.ui.nav">
             <div class="nav-section">
                 <h3 data-i18n="nav_section.main">Listen</h3>
-                <button class="nav-item active" data-section="dashboard" data-qh-click="show-section-dashboard" aria-current="page">
+                <button type="button" class="nav-item active" data-section="dashboard" data-qh-click="show-section-dashboard" aria-current="page">
                     <span class="ui-icon fluent-overview" aria-hidden="true"></span>
                     <span data-i18n="nav.dashboard">Dashboard</span>
                 </button>
-                <button class="nav-item" data-section="library" data-requires-auth="true" data-qh-click="show-section-library">
+                <button type="button" class="nav-item" data-section="library" data-requires-auth="true" data-qh-click="show-section-library">
                     <span class="ui-icon fluent-library" aria-hidden="true"></span>
                     <span data-i18n="nav.library">Library</span>
                 </button>
-                <button class="nav-item" data-section="playlists" data-requires-auth="true" data-qh-click="show-section-playlists">
+                <button type="button" class="nav-item" data-section="playlists" data-requires-auth="true" data-qh-click="show-section-playlists">
                     <span class="ui-icon fluent-list" aria-hidden="true"></span>
                     <span data-i18n="nav.playlists">Playlists</span>
                 </button>
-                <button class="nav-item" data-section="broadcast" data-requires-auth="true" data-qh-click="show-section-broadcast">
+                <button type="button" class="nav-item" data-section="broadcast" data-requires-auth="true" data-qh-click="show-section-broadcast">
                     <span class="ui-icon fluent-cast" aria-hidden="true"></span>
                     <span data-i18n="nav.broadcast">Broadcast</span>
                 </button>
             </div>
             <div class="nav-section">
                 <h3 data-i18n="nav_section.server">Server</h3>
-                <button class="nav-item" data-section="scan" data-requires-auth="true" data-qh-click="show-section-scan">
+                <button type="button" class="nav-item" data-section="scan" data-requires-auth="true" data-qh-click="show-section-scan">
                     <span class="ui-icon fluent-scan" aria-hidden="true"></span>
                     <span data-i18n="nav.scan">Scan</span>
                 </button>
-                <button class="nav-item" data-section="michilink" data-requires-auth="true" data-qh-click="show-section-michilink">
+                <button type="button" class="nav-item" data-section="michilink" data-requires-auth="true" data-qh-click="show-section-michilink">
                     <span class="ui-icon fluent-link" aria-hidden="true"></span>
                     <span data-i18n="nav.michilink">Michi Link</span>
                 </button>
-                <button class="nav-item" data-section="status" data-qh-click="show-section-status">
+                <button type="button" class="nav-item" data-section="status" data-qh-click="show-section-status">
                     <span class="ui-icon fluent-pulse" aria-hidden="true"></span>
                     <span data-i18n="nav.status">Status</span>
                 </button>
             </div>
             <div class="nav-section">
                 <h3 data-i18n="nav_section.system">System</h3>
-                <button class="nav-item" data-section="settings" data-requires-auth="true" data-qh-click="show-section-settings">
+                <button type="button" class="nav-item" data-section="settings" data-requires-auth="true" data-qh-click="show-section-settings">
                     <span class="ui-icon fluent-general" aria-hidden="true"></span>
                     <span data-i18n="nav.settings">Settings</span>
                 </button>
-                <button class="nav-item" data-section="history" data-requires-auth="true" data-qh-click="show-section-history">
+                <button type="button" class="nav-item" data-section="history" data-requires-auth="true" data-qh-click="show-section-history">
                     <span class="ui-icon fluent-history" aria-hidden="true"></span>
                     <span data-i18n="nav.history">History</span>
                 </button>
-                <button class="nav-item" data-section="chains" data-requires-auth="true" data-qh-click="show-section-chains">
+                <button type="button" class="nav-item" data-section="chains" data-requires-auth="true" data-qh-click="show-section-chains">
                     <span class="ui-icon fluent-flow" aria-hidden="true"></span>
                     <span data-i18n="nav.chains">Chains</span>
                 </button>
@@ -112,9 +112,9 @@
                 <span class="ui-icon fluent-sun theme-icon-sun" aria-hidden="true"></span>
                 <span class="ui-icon fluent-moon theme-icon-moon" aria-hidden="true"></span>
             </button>
-            <button class="btn btn-ghost btn-sm" id="auth-user-btn" aria-label="Account" data-i18n-label="qh.ui.account" data-qh-click="open-auth-modal"><span class="ui-icon fluent-person" aria-hidden="true"></span><span id="auth-btn-label">—</span></button>
-            <button class="btn btn-ghost btn-sm qh-scan-action" data-qh-click="handle-scan" data-qh-top-action="scan"><span class="ui-icon fluent-scan" aria-hidden="true"></span><span data-i18n="nav.scan">Scan</span></button>
-            <button class="btn btn-ghost btn-sm" data-qh-click="test-michi-link" data-qh-top-action="michilink"><span class="ui-icon fluent-check" aria-hidden="true"></span><span data-i18n="qh.link.test">Test</span></button>
+            <button type="button" class="btn btn-ghost btn-sm" id="auth-user-btn" aria-label="Account" data-i18n-label="qh.ui.account" data-qh-click="open-auth-modal"><span class="ui-icon fluent-person" aria-hidden="true"></span><span id="auth-btn-label">—</span></button>
+            <button type="button" class="btn btn-ghost btn-sm qh-scan-action" data-qh-click="handle-scan" data-qh-top-action="scan"><span class="ui-icon fluent-scan" aria-hidden="true"></span><span data-i18n="nav.scan">Scan</span></button>
+            <button type="button" class="btn btn-ghost btn-sm" data-qh-click="test-michi-link" data-qh-top-action="michilink"><span class="ui-icon fluent-check" aria-hidden="true"></span><span data-i18n="qh.link.test">Test</span></button>
         </div>
     </header>
 
@@ -138,8 +138,8 @@
                     <h2 id="dashboard-now-title">—</h2>
                     <p id="dashboard-now-detail">—</p>
                     <div class="listening-actions">
-                        <button class="btn btn-primary" data-qh-click="show-section-library" data-i18n="qh.legacy.browse_library">Browse library</button>
-                        <button class="btn btn-ghost" data-qh-click="play-pause" data-i18n="qh.ui.play_pause">Play or pause</button>
+                        <button type="button" id="hero-primary-cta" class="btn btn-primary" data-qh-click="show-section-library" data-i18n="qh.legacy.browse_library">Browse library</button>
+                        <button type="button" class="btn btn-ghost" data-qh-click="play-pause" data-i18n="qh.ui.play_pause">Play or pause</button>
                     </div>
                     <span class="dashboard-meta" id="dashboard-meta"></span>
                 </div>
@@ -168,7 +168,7 @@
                 <h2 data-i18n="nav.library">Library</h2>
                 <p data-i18n="hero.library_sub">Browse your music collection</p>
                 <div class="hero-meta" id="library-meta"></div>
-                <button class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
+                <button type="button" class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
                 <div class="qh-scan-result" role="status" aria-live="polite"></div>
             </div>
             <div class="section">
@@ -196,7 +196,7 @@
             <div class="panel">
                 <div class="panel-header" data-i18n="settings.library_tab">Library</div>
                 <div class="panel-row qh-scan-control-row">
-                    <button class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
+                    <button type="button" class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
                 </div>
                 <div class="qh-scan-result" role="status" aria-live="polite"></div>
             </div>
@@ -246,7 +246,7 @@
                         <div id="home-qr-container" class="home-qr-layout hidden">
                             <div class="home-qr-frame">
                                 <div class="home-qr-canvas" id="home-qr-svg-wrap">
-                                    <img id="home-qr-img" src="" alt="Administrative Michi Home QR" data-i18n-alt="qh.compat.home_qr_alt">
+                                    <img id="home-qr-img" alt="Administrative Michi Home QR" data-i18n-alt="qh.compat.home_qr_alt">
                                 </div>
                                 <div class="qr-countdown" id="home-qr-countdown" role="status" aria-live="off">--</div>
                             </div>
@@ -329,6 +329,16 @@
                         <div id="ecosystem-devices" class="panel-result" aria-live="polite"></div>
                     </div>
                 </div>
+                <details class="panel qh-mt-4" id="msh-access-grants-panel">
+                    <summary class="panel-header" data-i18n="qh.legacy.roster">Home Device Roster &amp; Revocations</summary>
+                    <div class="pairing-subpanel-header qh-mt-3">
+                        <p class="qh-link-help" data-i18n="qh.compat.roster_help">Discovered, pending, authorized, authenticated and revoked are different states.</p>
+                        <button type="button" class="btn btn-sm btn-ghost" id="btn-msh-grants-refresh" data-i18n="qh.link.refresh">Refresh devices</button>
+                    </div>
+                    <div id="msh-access-grants-list" class="qh-roster-list" aria-live="polite">
+                        <p class="qh-muted-help" data-i18n="qh.compat.admin_help">Sign in as an administrator over HTTPS to manage Home and PIN requests.</p>
+                    </div>
+                </details>
             </div>
 
             <!-- Area 3: Diagnostics, security & collapsed legacy compatibility (P41/P42/P50) -->
@@ -339,7 +349,7 @@
                 <div class="qh-link-diag-grid">
                     <div class="panel">
                         <div class="panel-header" data-i18n="qh.link.address">Server address</div>
-                        <div class="copy-field"><input id="server-url-input" value="" readonly aria-label="Server URL" data-i18n-label="qh.ui.server_url"><button class="btn btn-sm btn-ghost" data-qh-click="copy-server-url" data-i18n="common.copy">Copy</button></div>
+                        <div class="copy-field"><input id="server-url-input" value="" readonly aria-label="Server URL" data-i18n-label="qh.ui.server_url"><button type="button" class="btn btn-sm btn-ghost" data-qh-click="copy-server-url" data-i18n="common.copy">Copy</button></div>
                         <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary>
                             <div class="panel-row"><span class="panel-label" data-i18n="qh.ui.server_id">Server ID</span><span class="panel-mono" id="server-info-id">--</span></div>
                             <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.api_version">API Version</span><span>v1</span></div>
@@ -349,7 +359,7 @@
                     <div class="panel" id="aircat-producer-panel">
                         <div class="pairing-subpanel-header">
                             <div class="panel-header" data-i18n="qh.link.aircat">File transfer and security</div>
-                            <button class="btn btn-sm btn-ghost" data-qh-click="load-air-cat-status" data-i18n="qh.link.inspect">Inspect AirCat and TLS</button>
+                            <button type="button" class="btn btn-sm btn-ghost" data-qh-click="load-air-cat-status" data-i18n="qh.link.inspect">Inspect AirCat and TLS</button>
                         </div>
                         <p id="qh-aircat-summary" role="status" class="panel-result"></p>
                         <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="aircat-status-panel" class="panel-result"></div></details>
@@ -365,7 +375,7 @@
                     <div class="panel">
                         <div class="pairing-subpanel-header">
                             <div class="panel-header" data-i18n="qh.link.test">Check server</div>
-                            <button class="btn btn-sm btn-ghost" data-qh-click="test-michi-link" data-i18n="qh.link.test">Check server</button>
+                            <button type="button" class="btn btn-sm btn-ghost" data-qh-click="test-michi-link" data-i18n="qh.link.test">Check server</button>
                         </div>
                         <p id="qh-link-test-summary" role="status" class="panel-result"></p>
                         <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="michilink-self-test-results" class="panel-result"></div></details>
@@ -393,14 +403,14 @@
                 <h2 data-i18n="nav.playlists">Playlists</h2>
                 <p data-i18n="hero.playlists_sub">Manage your playlists</p>
                 <div class="tabs qh-mt-3" id="qh-playlist-tabs" role="tablist" aria-label="Playlists" data-i18n-label="nav.playlists">
-                    <button class="tab active" id="qh-playlist-tab-browse" role="tab" aria-controls="playlist-tab-browse" aria-selected="true" tabindex="0" data-tab="browse" data-qh-click="switch-playlist-tab-browse" data-i18n="qh.ui.playlist_browse">Browse</button>
-                    <button class="tab" id="qh-playlist-tab-smart" role="tab" aria-controls="playlist-tab-smart" aria-selected="false" tabindex="-1" data-tab="smart" data-qh-click="switch-playlist-tab-smart" data-i18n="qh.ui.playlist_smart">Smart</button>
-                    <button class="tab" id="qh-playlist-tab-backup" role="tab" aria-controls="playlist-tab-backup" aria-selected="false" tabindex="-1" data-tab="backup" data-qh-click="switch-playlist-tab-backup" data-i18n="qh.ui.playlist_backup">Backup</button>
+                    <button type="button" class="tab active" id="qh-playlist-tab-browse" role="tab" aria-controls="playlist-tab-browse" aria-selected="true" tabindex="0" data-tab="browse" data-qh-click="switch-playlist-tab-browse" data-i18n="qh.ui.playlist_browse">Browse</button>
+                    <button type="button" class="tab" id="qh-playlist-tab-smart" role="tab" aria-controls="playlist-tab-smart" aria-selected="false" tabindex="-1" data-tab="smart" data-qh-click="switch-playlist-tab-smart" data-i18n="qh.ui.playlist_smart">Smart</button>
+                    <button type="button" class="tab" id="qh-playlist-tab-backup" role="tab" aria-controls="playlist-tab-backup" aria-selected="false" tabindex="-1" data-tab="backup" data-qh-click="switch-playlist-tab-backup" data-i18n="qh.ui.playlist_backup">Backup</button>
                 </div>
             </div>
             <div class="tab-content active" id="playlist-tab-browse" role="tabpanel" aria-labelledby="qh-playlist-tab-browse">
                 <div class="section">
-                    <div class="section-header"><h3 data-i18n="qh.legacy.all_playlists">All Playlists</h3><span class="sub" id="playlist-count">--</span><button type="button" class="btn btn-primary" id="qh-playlist-new" data-i18n="qh.playlist.new_empty">New empty playlist</button><button type="button" class="btn btn-ghost" data-qh-click="show-section-settings-qh-find-navigate-library-sync-playlist-name" data-i18n="qh.playlist.choose_songs">Create with songs</button></div>
+                    <div class="section-header"><h3 data-i18n="qh.legacy.all_playlists">All Playlists</h3><span class="sub" id="playlist-count">--</span><div class="section-actions"><button type="button" class="btn btn-primary" id="qh-playlist-new" data-i18n="qh.playlist.new_empty">New empty playlist</button><button type="button" class="btn btn-ghost" data-qh-click="show-section-settings-qh-find-navigate-library-sync-playlist-name" data-i18n="qh.playlist.choose_songs">Create with songs</button></div></div>
                     <form id="qh-playlist-editor" class="panel qh-playlist-editor" hidden aria-labelledby="qh-playlist-editor-title">
                         <h4 id="qh-playlist-editor-title" data-i18n="qh.playlist.new_empty">New empty playlist</h4>
                         <label for="qh-playlist-name" data-i18n="qh.legacy.playlist_name">Playlist name</label>
@@ -448,7 +458,7 @@
                         </div>
                         <div class="panel-row">
                             <span class="panel-label"></span>
-                            <button class="btn btn-primary" id="qh-smart-create" data-qh-click="create-smart-playlist" data-i18n="qh.operation.playlist">Create</button>
+                            <button type="button" class="btn btn-primary" id="qh-smart-create" data-qh-click="create-smart-playlist" data-i18n="qh.operation.playlist">Create</button>
                         </div>
                         <div id="qh-smart-result" role="status" aria-live="polite"></div>
                     </div>
@@ -464,7 +474,7 @@
                     <div class="panel">
                         <div class="panel-row">
                             <span class="panel-label"></span>
-                            <button class="btn btn-primary" data-qh-click="download-backup" data-i18n="qh.operation.backup">Download Backup</button>
+                            <button type="button" class="btn btn-primary" data-qh-click="download-backup" data-i18n="qh.operation.backup">Download Backup</button>
                         </div>
                         <p data-i18n="qh.maint.backup_help" class="qh-backup-hint">Export all tracks, playlists, stars, and play history as a JSON file.</p>
                     </div>
@@ -528,35 +538,35 @@
                         </select>
                     </div>
                     <nav class="settings-rail-nav" role="tablist" aria-label="Settings categories" data-i18n-label="qh.ui.categories">
-                        <button class="settings-rail-item active" role="tab" aria-selected="true" data-stab="overview" data-qh-click="switch-settings-tab-overview">
+                        <button type="button" id=\"settings-tab-overview\" class="settings-rail-item active" role="tab" aria-selected="true" aria-controls="stab-overview" data-stab="overview" data-qh-click="switch-settings-tab-overview">
                             <span class="rail-icon fluent-icon fluent-overview" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_overview">Overview</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="general" data-qh-click="switch-settings-tab-general">
+                        <button type="button" id=\"settings-tab-general\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-general" data-stab="general" data-qh-click="switch-settings-tab-general">
                             <span class="rail-icon fluent-icon fluent-general" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_general">General</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="library" data-qh-click="switch-settings-tab-library">
+                        <button type="button" id=\"settings-tab-library\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-library" data-stab="library" data-qh-click="switch-settings-tab-library">
                             <span class="rail-icon fluent-icon fluent-library" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_library">Library</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="streaming" data-qh-click="switch-settings-tab-streaming">
+                        <button type="button" id=\"settings-tab-streaming\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-streaming" data-stab="streaming" data-qh-click="switch-settings-tab-streaming">
                             <span class="rail-icon fluent-icon fluent-streaming" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_streaming">Playback & Streaming</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="devices" data-qh-click="switch-settings-tab-devices">
+                        <button type="button" id=\"settings-tab-devices\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-devices" data-stab="devices" data-qh-click="switch-settings-tab-devices">
                             <span class="rail-icon fluent-icon fluent-devices" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_devices">Devices & Multiroom</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="integrations" data-qh-click="switch-settings-tab-integrations">
+                        <button type="button" id=\"settings-tab-integrations\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-integrations" data-stab="integrations" data-qh-click="switch-settings-tab-integrations">
                             <span class="rail-icon fluent-icon fluent-integrations" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_integrations">Integrations</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="maintenance" data-qh-click="switch-settings-tab-maintenance">
+                        <button type="button" id=\"settings-tab-maintenance\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-maintenance" data-stab="maintenance" data-qh-click="switch-settings-tab-maintenance">
                             <span class="rail-icon fluent-icon fluent-maintenance" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_maintenance">Maintenance</span>
                         </button>
-                        <button class="settings-rail-item" role="tab" aria-selected="false" data-stab="advanced" data-qh-click="switch-settings-tab-advanced">
+                        <button type="button" id=\"settings-tab-advanced\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-advanced" data-stab="advanced" data-qh-click="switch-settings-tab-advanced">
                             <span class="rail-icon fluent-icon fluent-advanced" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_advanced">Advanced</span>
                         </button>
@@ -566,7 +576,7 @@
                 <!-- Content Panes -->
                 <div class="settings-content">
                     <!-- 1. Overview -->
-                    <div class="stab-content active" id="stab-overview">
+                    <div class="stab-content active" id="stab-overview" role="tabpanel" aria-labelledby="settings-tab-overview">
                         <div class="panel">
                             <div class="panel-header" data-i18n="qh.legacy.server_identity">Server Identity</div>
                             <div class="panel-row"><span class="panel-label" data-i18n="qh.ui.version">Version</span><span class="panel-mono qh-fill" id="settings-version">--</span></div>
@@ -582,7 +592,7 @@
                     </div>
 
                     <!-- 2. General -->
-                    <div class="stab-content hidden" id="stab-general">
+                    <div class="stab-content hidden" id="stab-general" role="tabpanel" aria-labelledby="settings-tab-general">
                         <div class="panel">
                             <div class="panel-header" data-i18n="settings.language">Language</div>
                             <div class="panel-row">
@@ -628,7 +638,7 @@
                     </div>
 
                     <!-- 3. Library -->
-                    <div class="stab-content hidden" id="stab-library">
+                    <div class="stab-content hidden" id="stab-library" role="tabpanel" aria-labelledby="settings-tab-library">
                         <div class="panel">
                             <div class="panel-header" data-i18n="settings.music_paths">Music Paths</div>
                             <div id="settings-music-paths" class="panel-mono">--</div>
@@ -636,7 +646,7 @@
                         <div class="panel">
                             <div class="panel-header" data-i18n="nav.scan">Scan</div>
                             <div class="panel-row"><span class="panel-label" data-i18n="qh.ui.watcher">Watcher</span><span id="settings-watcher-status" class="badge">--</span></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm qh-scan-action" id="qh-settings-scan" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-primary btn-sm qh-scan-action" id="qh-settings-scan" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button></div>
                             <div class="qh-scan-result" role="status" aria-live="polite"></div>
                         </div>
                         <div class="panel">
@@ -659,7 +669,7 @@
                             <div class="panel-header" data-i18n="qh.legacy.upload">Upload File</div>
                             <p id="qh-upload-truth-help" class="qh-muted-help" data-i18n="qh.legacy.upload_scope_help">Uploaded files are staged in server cache (/cache/uploads). When your music library (/music) is mounted read-only, use permanent import or add files to your music folder and run Update library.</p>
                             <div class="panel-row"><label for="settings-file-input" class="panel-label" data-i18n="qh.ui.import_file">File</label><input type="file" id="settings-file-input" class="panel-input"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" id="qh-upload-submit" data-qh-click="upload-file" data-i18n="qh.legacy.upload">Upload</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-primary btn-sm" id="qh-upload-submit" data-qh-click="upload-file" data-i18n="qh.legacy.upload">Upload</button></div>
                             <div id="upload-progress-wrap" class="settings-progress-wrap hidden">
                                 <div class="progress-bar"><div class="fill" id="upload-progress-fill"></div></div>
                                 <span class="settings-progress-text" id="upload-progress-text" role="status" aria-live="polite"></span>
@@ -670,18 +680,18 @@
                             <div class="panel-row"><label for="sync-playlist-name" class="panel-label" data-i18n="qh.chain.name">Name</label><input type="text" id="sync-playlist-name" class="panel-input" placeholder="Playlist name" data-i18n="qh.legacy.playlist_name"></div>
                             <div class="qh-picker">
                                 <label for="qh-picker-query" data-i18n="search_placeholder">Search your library</label>
-                                <div class="qh-picker-search"><input id="qh-picker-query" type="search" class="panel-input" data-i18n="search_placeholder" placeholder="Search your library" data-qh-keydown="if-event-key-enter-event-prevent-default-qh-load-playlist-picker"><button type="button" class="btn btn-ghost" data-qh-click="qh-load-playlist-picker" data-i18n="search_placeholder">Search your library</button></div>
+                                <div class="qh-picker-search"><input id="qh-picker-query" type="search" class="panel-input" data-i18n="search_placeholder" placeholder="Search your library" data-qh-keydown="if-event-key-enter-event-prevent-default-qh-load-playlist-picker"><button type="button" class="btn btn-ghost" data-qh-click="qh-load-playlist-picker" data-i18n="qh.feature.search">Search</button></div>
                                 <div class="qh-picker-note"><span data-i18n="qh.music.show_limit">Up to 100 songs per result</span> · <span data-i18n="qh.music.selected">Selected</span>: <span id="qh-picker-count" role="status">0</span></div>
                                 <div id="qh-playlist-picker"></div>
                             </div>
                             <details><summary data-i18n="qh.legacy.track_ids_advanced">Track IDs (advanced)</summary><div class="panel-row"><label class="panel-label" for="sync-playlist-tracks" data-i18n="qh.legacy.track_ids">Track IDs</label><textarea id="sync-playlist-tracks" class="panel-input qh-track-ids-input" placeholder="One UUID per line" data-i18n="qh.legacy.valid_uuid" rows="3" data-qh-change="qh-reset-picker"></textarea></div></details>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" id="qh-local-playlist-create" data-qh-click="sync-playlist" data-i18n="qh.operation.playlist">Create playlist</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-primary btn-sm" id="qh-local-playlist-create" data-qh-click="sync-playlist" data-i18n="qh.operation.playlist">Create playlist</button></div>
                             <div id="sync-playlist-result" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                     </div>
 
                     <!-- 4. Playback & Streaming -->
-                    <div class="stab-content hidden" id="stab-streaming">
+                    <div class="stab-content hidden" id="stab-streaming" role="tabpanel" aria-labelledby="settings-tab-streaming">
                         <div class="panel">
                             <div class="panel-header" data-i18n="settings.stream_config">Stream Configuration</div>
                             <div class="panel-row">
@@ -734,7 +744,7 @@
                             <div class="panel-row"><label for="handoff-track-id" class="panel-label" data-i18n="qh.ui.handoff_track">Track ID</label><input type="text" id="handoff-track-id" class="panel-input" placeholder="UUID"></div>
                             <div class="panel-row"><label for="handoff-position" class="panel-label" data-i18n="qh.ui.handoff_position">Position</label><input type="number" id="handoff-position" class="panel-input qh-input-120" value="0"></div>
                             <div class="panel-row"><label for="handoff-playing" class="panel-label" data-i18n="qh.ui.handoff_playing">Playing</label><input type="checkbox" id="handoff-playing" checked class="qh-checkbox"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-ghost" id="qh-handoff-manual" data-qh-click="transfer-handoff" data-i18n="qh.handoff.send">Transfer State to Server</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-ghost" id="qh-handoff-manual" data-qh-click="transfer-handoff" data-i18n="qh.handoff.send">Transfer State to Server</button></div>
                             </details>
                             <div id="handoff-result" class="panel-result" role="status"></div>
                         </div>
@@ -745,7 +755,7 @@
                     </div>
 
                     <!-- 5. Devices & Multiroom -->
-                    <div class="stab-content hidden" id="stab-devices">
+                    <div class="stab-content hidden" id="stab-devices" role="tabpanel" aria-labelledby="settings-tab-devices">
 
                         <!-- Trust Architecture V2: Michi Home Trust & Roster -->
                         <div class="panel" id="home-trust-panel">
@@ -771,7 +781,7 @@
                         <div class="panel" id="home-roster-panel">
                             <div class="panel-header devices-panel-header">
                                 <span data-i18n="qh.legacy.roster">Home Device Roster & Revocations</span>
-                                <button class="btn btn-ghost btn-sm" id="btn-refresh-roster" data-qh-click="refresh-home-roster" data-i18n="qh.legacy.refresh_roster">Refresh Roster</button>
+                                <button type="button" class="btn btn-ghost btn-sm" id="btn-refresh-roster" data-qh-click="refresh-home-roster" data-i18n="qh.legacy.refresh_roster">Refresh Roster</button>
                             </div>
                             <div id="home-roster-list" class="panel-result qh-roster-list"></div>
                         </div>
@@ -784,7 +794,7 @@
                             <div class="panel-row">
                                 <span class="panel-label"></span>
                                 <div class="devices-refresh-controls">
-                                    <button class="btn btn-primary btn-sm" id="btn-refresh-devices" data-qh-action="receivers.discover" data-qh-click="discover-devices-false" data-i18n="qh.link.refresh">Refresh Devices</button>
+                                    <button type="button" class="btn btn-primary btn-sm" id="btn-refresh-devices" data-qh-action="receivers.discover" data-qh-click="discover-devices-false" data-i18n="qh.link.refresh">Refresh Devices</button>
                                     <span id="devices-last-updated" class="device-card__meta devices-last-updated"></span>
                                 </div>
                             </div>
@@ -797,7 +807,7 @@
                             <div class="panel-row"><span class="panel-label" data-i18n="qh.room.receivers">Choose receivers</span><button type="button" class="btn btn-ghost" data-qh-click="qh-load-room-picker" data-i18n="qh.link.refresh">Refresh devices</button></div>
                             <div id="qh-room-picker" aria-live="polite"></div>
                             <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><label for="rg-receivers" data-i18n="qh.legacy.receiver_ids">Receiver IDs</label><input type="text" id="rg-receivers" class="panel-input" placeholder="comma-separated IDs" data-i18n="qh.legacy.ids_hint"></details>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary" id="qh-room-create" data-qh-click="create-room-group" data-i18n="qh.room.create">Create room group</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-primary" id="qh-room-create" data-qh-click="create-room-group" data-i18n="qh.room.create">Create room group</button></div>
                             <p id="qh-room-result" role="status" class="panel-result"></p>
                         </div>
                         <div class="section">
@@ -834,9 +844,9 @@
                             <div class="panel-row">
                                 <span class="panel-label"></span>
                                 <div class="qh-wrap-actions">
-                                    <button class="btn btn-primary btn-sm" data-qh-click="save-listen-brainz-token" disabled data-i18n="qh.legacy.listenbrainz_connect">Connect ListenBrainz</button>
-                                    <button class="btn btn-ghost btn-sm" data-qh-click="test-listen-brainz" disabled data-i18n="qh.service.test">Test Connection</button>
-                                    <button id="settings-lb-disconnect" class="btn btn-danger btn-sm" data-qh-click="disconnect-listen-brainz" disabled hidden data-i18n="qh.service.remove">Disconnect</button>
+                                    <button type="button" class="btn btn-primary btn-sm" data-qh-click="save-listen-brainz-token" disabled data-i18n="qh.legacy.listenbrainz_connect">Connect ListenBrainz</button>
+                                    <button type="button" class="btn btn-ghost btn-sm" data-qh-click="test-listen-brainz" disabled data-i18n="qh.service.test">Test Connection</button>
+                                    <button type="button" id="settings-lb-disconnect" class="btn btn-danger btn-sm" data-qh-click="disconnect-listen-brainz" disabled hidden data-i18n="qh.service.remove">Disconnect</button>
                                 </div>
                             </div>
                             <div id="settings-lb-result" class="panel-result" role="status" aria-live="polite"></div>
@@ -854,9 +864,9 @@
                             <div class="panel-row">
                                 <span class="panel-label"></span>
                                 <div class="qh-wrap-actions">
-                                    <button class="btn btn-primary btn-sm" data-qh-click="save-last-fm-token" disabled data-i18n="qh.legacy.lastfm_save">Save Last.fm Session</button>
-                                    <button class="btn btn-ghost btn-sm" data-qh-click="test-last-fm" disabled data-i18n="qh.service.test">Test Connection</button>
-                                    <button id="settings-lfm-disconnect" class="btn btn-danger btn-sm" data-qh-click="disconnect-last-fm" disabled hidden data-i18n="qh.service.remove">Disconnect</button>
+                                    <button type="button" class="btn btn-primary btn-sm" data-qh-click="save-last-fm-token" disabled data-i18n="qh.legacy.lastfm_save">Save Last.fm Session</button>
+                                    <button type="button" class="btn btn-ghost btn-sm" data-qh-click="test-last-fm" disabled data-i18n="qh.service.test">Test Connection</button>
+                                    <button type="button" id="settings-lfm-disconnect" class="btn btn-danger btn-sm" data-qh-click="disconnect-last-fm" disabled hidden data-i18n="qh.service.remove">Disconnect</button>
                                 </div>
                             </div>
                             <div class="panel-row qh-small-muted">
@@ -869,7 +879,7 @@
                             <p data-i18n="qh.service.webhook_help">The destination may contain secrets and is not displayed. Testing sends a real request.</p>
                             <p id="qh-webhook-state" role="status">—</p>
                             <div class="panel-row"><label for="webhook-url" class="panel-label" data-i18n="qh.service.destination">URL</label><input type="password" id="webhook-url" autocomplete="off" disabled class="panel-input" placeholder="https://example.com/hook"></div>
-                            <div class="panel-row"><span class="panel-label"></span><div class="qh-wrap-actions"><button class="btn btn-primary btn-sm" data-qh-click="set-webhook" disabled data-i18n="qh.service.save">Set</button><button class="btn btn-ghost btn-sm" data-qh-click="test-webhook" disabled data-i18n="qh.service.test">Test</button><button class="btn btn-ghost btn-sm" data-qh-click="delete-webhook" disabled hidden data-i18n="qh.service.remove">Clear</button></div></div>
+                            <div class="panel-row"><span class="panel-label"></span><div class="qh-wrap-actions"><button type="button" class="btn btn-primary btn-sm" data-qh-click="set-webhook" disabled data-i18n="qh.service.save">Set</button><button type="button" class="btn btn-ghost btn-sm" data-qh-click="test-webhook" disabled data-i18n="qh.service.test">Test</button><button type="button" class="btn btn-ghost btn-sm" data-qh-click="delete-webhook" disabled hidden data-i18n="qh.service.remove">Clear</button></div></div>
                             <div id="webhook-status" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                         <div class="panel">
@@ -881,7 +891,7 @@
                     </div>
 
                     <!-- 7. Maintenance & Updates -->
-                    <div class="stab-content hidden" id="stab-maintenance">
+                    <div class="stab-content hidden" id="stab-maintenance" role="tabpanel" aria-labelledby="settings-tab-maintenance">
                         <div class="panel">
                             <div class="panel-header" data-i18n="settings.updates">Updates & System</div>
                             <div class="panel-row">
@@ -914,7 +924,7 @@
                             <div class="panel-row">
                                 <span class="panel-label" data-i18n="qh.maint.last_checked">Last check reported</span><span id="qh-update-last">—</span>
                                 <div class="qh-wrap-actions">
-                                    <button class="btn btn-primary btn-sm" id="update-check-btn" data-qh-click="check-for-updates" data-i18n="settings.check_updates" disabled>Check for Updates</button>
+                                    <button type="button" class="btn btn-primary btn-sm" id="update-check-btn" data-qh-click="check-for-updates" data-i18n="settings.check_updates" disabled>Check for Updates</button>
                                     <a id="update-release-link" class="btn btn-ghost btn-sm qh-initial-hidden" href="#" target="_blank" rel="noopener noreferrer"><span data-i18n="qh.legacy.release_notes">View Release Notes</span> <span class="ui-icon fluent-open" aria-hidden="true"></span></a>
                                 </div>
                             </div>
@@ -937,7 +947,7 @@
                         <div class="panel">
                             <div class="panel-header" data-i18n="qh.legacy.snapshot_export">Library Snapshot & Export</div>
                             <p class="qh-help-compact"><span data-i18n="qh.maint.snapshot_help">Statistics only; not a recoverable backup.</span> <span data-i18n="qh.maint.backup_help">JSON export of server data; does not include music files.</span></p>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-primary btn-sm" data-qh-click="create-snapshot" data-i18n="qh.legacy.snapshot">Create Library Snapshot</button><button class="btn btn-ghost btn-sm" id="qh-settings-backup" data-qh-click="download-backup" data-i18n="qh.operation.backup">Download Full Backup</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-primary btn-sm" data-qh-click="create-snapshot" data-i18n="qh.legacy.snapshot">Create Library Snapshot</button><button type="button" class="btn btn-ghost btn-sm" id="qh-settings-backup" data-qh-click="download-backup" data-i18n="qh.operation.backup">Download Full Backup</button></div>
                             <div id="snapshot-result" class="panel-result" role="status" aria-live="polite"></div>
                             <div id="qh-backup-feedback" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
@@ -945,7 +955,7 @@
                             <div class="panel-header" data-i18n="qh.operation.restore">Restore Backup</div>
                             <p class="qh-help-compact" data-i18n="qh.legacy.restore_help">Restore database data from a canonical backup; music files are not included.</p>
                             <div class="panel-row"><label for="backup-restore-file" class="panel-label" data-i18n="qh.ui.backup_file">Backup JSON</label><input type="file" id="backup-restore-file" class="panel-input" accept=".json"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-danger btn-sm" id="qh-settings-restore" data-qh-click="restore-backup" data-i18n="qh.maint.restore_action">Restore Database</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-danger btn-sm" id="qh-settings-restore" data-qh-click="restore-backup" data-i18n="qh.maint.restore_action">Restore Database</button></div>
                             <div id="backup-restore-result" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                         <div class="panel">
@@ -957,7 +967,7 @@
                     </div>
 
                     <!-- 8. Advanced -->
-                    <div class="stab-content hidden" id="stab-advanced">
+                    <div class="stab-content hidden" id="stab-advanced" role="tabpanel" aria-labelledby="settings-tab-advanced">
                         <div class="panel">
                             <div class="panel-header" data-i18n="qh.legacy.resource_concurrency">Resource Profile & Concurrency</div>
                             <div class="panel-row">
@@ -1033,7 +1043,7 @@
                             <div class="panel-row"><span class="panel-label" data-i18n="settings.ffmpeg">FFmpeg Audio Core</span><span id="diag-ffmpeg" class="panel-mono">--</span></div>
                             <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.active_transcodes">Active Transcodes</span><span id="diag-transcodes" class="panel-mono">--</span></div>
                             <div class="panel-row"><span class="panel-label" data-i18n="qh.legacy.pool">Database Pool</span><span id="diag-db-pool" class="panel-mono">--</span></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-ghost btn-sm" data-qh-click="load-diagnostics" data-i18n="qh.operation.diagnostics">Refresh Diagnostics</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-ghost btn-sm" data-qh-click="load-diagnostics" data-i18n="qh.operation.diagnostics">Refresh Diagnostics</button></div>
                         </div>
                         <div class="panel">
                             <div class="panel-header" data-i18n="qh.legacy.caps">Capability Flags</div>
@@ -1042,7 +1052,7 @@
                         <div class="panel">
                             <div class="panel-header" data-i18n="qh.legacy.jobs_workers">Job Queue & Workers</div>
                             <div class="panel-row"><span class="panel-label" data-i18n="settings.max_jobs">Max Concurrency</span><span id="jobs-max-concurrent" class="panel-mono">--</span></div>
-                            <div class="panel-row"><span class="panel-label"></span><button class="btn btn-ghost btn-sm" data-qh-click="load-jobs" data-i18n="qh.operation.jobs">Refresh Jobs</button></div>
+                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-ghost btn-sm" data-qh-click="load-jobs" data-i18n="qh.operation.jobs">Refresh Jobs</button></div>
                         </div>
                         <div class="section">
                             <div class="section-header"><h3 data-i18n="qh.legacy.recent_jobs">Active & Recent Jobs</h3></div>
@@ -1066,8 +1076,8 @@
                 <div class="section-header">
                     <h3 data-i18n="nav.history">History</h3>
                     <div class="section-actions">
-                        <button class="btn btn-ghost btn-sm" data-qh-click="export-history" data-i18n="qh.legacy.export">Export</button>
-                        <button class="btn btn-ghost btn-sm qh-danger-text" data-qh-click="clear-history" data-i18n="qh.history.clear">Clear</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-qh-click="export-history" data-i18n="qh.legacy.export">Export</button>
+                        <button type="button" class="btn btn-ghost btn-sm qh-danger-text" data-qh-click="clear-history" data-i18n="qh.history.clear">Clear</button>
                     </div>
                 </div>
                 <div id="history-stats" class="history-stats"></div>
@@ -1153,13 +1163,13 @@
             <div class="progress-labels"><span id="np-current">0:00</span><span id="np-duration">--:--</span></div>
         </div>
         <div class="np-controls">
-            <button class="btn btn-ghost btn-sm" id="btn-shuffle" data-qh-click="toggle-shuffle" title="Shuffle" aria-label="Shuffle" data-i18n-label="qh.ui.shuffle" data-i18n-title="qh.ui.shuffle"><span class="ui-icon fluent-shuffle" aria-hidden="true"></span></button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-shuffle" data-qh-click="toggle-shuffle" title="Shuffle" aria-label="Shuffle" data-i18n-label="qh.ui.shuffle" data-i18n-title="qh.ui.shuffle"><span class="ui-icon fluent-shuffle" aria-hidden="true"></span></button>
             <button type="button" class="btn btn-ghost qh-player-step" data-qh-step="-1" disabled aria-label="Previous" title="Previous" data-i18n-label="qh.history.prev" data-i18n-title="qh.history.prev"><span class="ui-icon fluent-back" aria-hidden="true"></span></button>
-            <button class="btn-circle" data-qh-click="play-pause" title="Play/Pause" data-i18n-title="qh.ui.play_pause" aria-label="Play or pause" data-i18n-label="qh.ui.play_pause" data-play-icon>
+            <button type="button" class="btn-circle" data-qh-click="play-pause" title="Play/Pause" data-i18n-title="qh.ui.play_pause" aria-label="Play or pause" data-i18n-label="qh.ui.play_pause" data-play-icon>
                 <span class="ui-icon fluent-play" aria-hidden="true"></span>
             </button>
             <button type="button" class="btn btn-ghost qh-player-step" data-qh-step="1" disabled aria-label="Next" title="Next" data-i18n-label="qh.history.next" data-i18n-title="qh.history.next"><span class="ui-icon fluent-back qh-next-icon" aria-hidden="true"></span></button>
-            <button class="btn btn-ghost btn-sm" id="btn-repeat" data-qh-click="toggle-repeat" title="Repeat" aria-label="Repeat" data-i18n-label="qh.ui.repeat" data-i18n-title="qh.ui.repeat"><span class="ui-icon fluent-repeat" aria-hidden="true"></span></button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-repeat" data-qh-click="toggle-repeat" title="Repeat" aria-label="Repeat" data-i18n-label="qh.ui.repeat" data-i18n-title="qh.ui.repeat"><span class="ui-icon fluent-repeat" aria-hidden="true"></span></button>
         </div>
         <div class="qh-browser-volume" id="qh-browser-volume" hidden>
             <label for="qh-player-volume" data-i18n="qh.chain.volume">Volume</label>
@@ -1182,7 +1192,7 @@
         <div class="np-mini-progress" aria-hidden="true"><div class="fill" id="mini-progress-fill"></div></div>
         <div class="np-mini-controls">
             <button type="button" class="btn btn-ghost qh-player-step" data-qh-step="-1" disabled aria-label="Previous" title="Previous" data-i18n-label="qh.history.prev" data-i18n-title="qh.history.prev"><span class="ui-icon fluent-back" aria-hidden="true"></span></button>
-            <button class="btn-circle" data-qh-click="play-pause" title="Play/Pause" data-i18n-title="qh.ui.play_pause" aria-label="Play or pause" data-i18n-label="qh.ui.play_pause" data-play-icon>
+            <button type="button" class="btn-circle" data-qh-click="play-pause" title="Play/Pause" data-i18n-title="qh.ui.play_pause" aria-label="Play or pause" data-i18n-label="qh.ui.play_pause" data-play-icon>
                 <span class="ui-icon fluent-play" aria-hidden="true"></span>
             </button>
             <button type="button" class="btn btn-ghost qh-player-step" data-qh-step="1" disabled aria-label="Next" title="Next" data-i18n-label="qh.history.next" data-i18n-title="qh.history.next"><span class="ui-icon fluent-back qh-next-icon" aria-hidden="true"></span></button>
@@ -1196,8 +1206,8 @@
             <h2 id="modal-title">—</h2>
             <p id="modal-message">—</p>
             <div class="modal-actions">
-                <button class="btn" data-qh-click="close-modal" data-i18n="common.cancel">Cancel</button>
-                <button class="btn btn-primary" id="modal-confirm-btn" data-i18n="common.confirm">Confirm</button>
+                <button type="button" class="btn" data-qh-click="close-modal" data-i18n="common.cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="modal-confirm-btn" data-i18n="common.confirm">Confirm</button>
             </div>
         </div>
     </div>
@@ -1206,10 +1216,10 @@
     <div class="modal-overlay hidden" id="auth-overlay" data-qh-click="close-auth-modal">
         <div class="modal qh-auth-dialog" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" data-qh-click="event-stop-propagation">
             <h2 id="auth-modal-title" data-i18n="qh.ui.auth_title">Authentication</h2>
-            <div id="auth-form-container">
+            <form id="auth-form-container" novalidate>
                 <div class="tabs qh-mb-4">
-                    <button class="tab active" id="auth-tab-login" aria-pressed="true" data-qh-click="switch-auth-tab-login" data-i18n="qh.ui.sign_in">Sign In</button>
-                    <button class="tab" id="auth-tab-register" aria-pressed="false" data-qh-click="switch-auth-tab-register" data-i18n="qh.ui.register">Register</button>
+                    <button type="button" class="tab active" id="auth-tab-login" aria-pressed="true" data-qh-click="switch-auth-tab-login" data-i18n="qh.ui.sign_in">Sign In</button>
+                    <button type="button" class="tab" id="auth-tab-register" aria-pressed="false" data-qh-click="switch-auth-tab-register" data-i18n="qh.ui.register">Register</button>
                 </div>
                 <div class="panel-row qh-mb-3">
                     <label for="auth-username" class="panel-label" data-i18n="qh.ui.username">Username</label>
@@ -1221,15 +1231,15 @@
                 </div>
                 <div id="auth-error-msg" role="alert" class="qh-auth-error"></div>
                 <div class="modal-actions">
-                    <button class="btn" id="auth-cancel-btn" data-qh-click="close-auth-modal" data-i18n="common.cancel">Cancel</button>
-                    <button class="btn btn-primary" id="auth-submit-btn" data-qh-click="submit-auth">—</button>
+                    <button type="button" class="btn" id="auth-cancel-btn" data-qh-click="close-auth-modal" data-i18n="common.cancel">Cancel</button>
+                    <button type="submit" class="btn btn-primary" id="auth-submit-btn" data-qh-click="submit-auth">—</button>
                 </div>
-            </div>
+            </form>
             <div id="auth-session-container" class="qh-initial-hidden">
                 <p class="qh-session-copy"><span id="auth-signed-in-prefix" data-i18n="qh.ui.signed_in_as">Signed in as</span> <strong id="auth-current-username">—</strong>.</p>
                 <div class="modal-actions">
-                    <button class="btn" id="auth-close-btn" data-qh-click="close-auth-modal" data-i18n="common.close">Close</button>
-                    <button class="btn btn-danger" id="auth-logout-btn" data-qh-click="handle-logout" data-i18n="qh.ui.sign_out">Sign Out</button>
+                    <button type="button" class="btn" id="auth-close-btn" data-qh-click="close-auth-modal" data-i18n="common.close">Close</button>
+                    <button type="button" class="btn btn-danger" id="auth-logout-btn" data-qh-click="handle-logout" data-i18n="qh.ui.sign_out">Sign Out</button>
                 </div>
             </div>
         </div>
@@ -1241,7 +1251,7 @@
             <h2 id="td-modal-title" data-i18n="qh.ui.track_details">Track Details</h2>
             <div id="td-modal-body" class="qh-detail-copy"></div>
             <div class="modal-actions">
-                <button class="btn btn-primary" data-qh-click="close-track-detail-modal" data-i18n="common.close">Close</button>
+                <button type="button" class="btn btn-primary" data-qh-click="close-track-detail-modal" data-i18n="common.close">Close</button>
             </div>
         </div>
     </div>
@@ -1252,7 +1262,7 @@
             <h2 id="rd-modal-title" data-i18n="qh.discovery.diagnostics">Receiver Diagnostics</h2>
             <div id="rd-modal-body" class="qh-receiver-detail-copy"></div>
             <div class="modal-actions" id="rd-modal-actions">
-                <button class="btn btn-ghost" data-qh-click="close-receiver-diagnostics-modal" data-i18n="common.close">Close</button>
+                <button type="button" class="btn btn-ghost" data-qh-click="close-receiver-diagnostics-modal" data-i18n="common.close">Close</button>
             </div>
         </div>
     </div>

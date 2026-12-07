@@ -498,6 +498,23 @@ const MichiAPI = {
   auditLog() { return this.request('/api/v1/audit/log'); },
   changeJournal() { return this.request('/api/v1/changes'); },
 
+  // MSH02 Granular Access Grants & Requests
+  accessMe() { return this.request('/api/v1/access/me'); },
+  listAccessGrants() { return this.request('/api/v1/admin/access/grants'); },
+  updateAccessGrant(principalId, payload) {
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'PUT', body: payload });
+  },
+  revokeAccessGrant(principalId) {
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE' });
+  },
+  listAccessRequests() { return this.request('/api/v1/admin/access/requests'); },
+  approveAccessRequest(requestId, payload) {
+    return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/approve', { method: 'POST', body: payload || {} });
+  },
+  rejectAccessRequest(requestId) {
+    return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/reject', { method: 'POST', body: {} });
+  },
+
   // Import Workflow
   importPreflight(tracks) { return this.request('/api/v1/import/preflight', { method: 'POST', body: { tracks } }); },
   createImportSession(total_tracks, total_playlists) {

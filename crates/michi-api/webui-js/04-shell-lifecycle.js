@@ -62,6 +62,7 @@ function qhRenderShell() {
   const next = qhPlayerMode(currentSection, wide, !!State.currentTrack, qhPlayerChoice);
   document.body.dataset.qhSection = currentSection;
   document.body.dataset.qhPlayer = next;
+  document.body.dataset.qhHasTrack = State.currentTrack ? 'true' : 'false';
   const canPlay = typeof qhCanTogglePlayback === 'function'
     ? qhCanTogglePlayback()
     : (AuthSession.state === 'authenticated' && (typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget !== 'server' || ServerPlayback.playing !== null) && !!State.currentTrack);

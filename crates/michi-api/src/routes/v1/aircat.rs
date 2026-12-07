@@ -2123,19 +2123,44 @@ pub async fn home_enrollment_request_handler(
         &challenge_nonce,
     )
     .map_err(|e| match e {
-        michi_identity::HomeAuthError::IdentityMismatch => aircat_error(
-            StatusCode::FORBIDDEN,
-            "IDENTITY_MISMATCH",
-            "client_michi_id does not derive from client_public_key",
-        ),
-        _ => aircat_error(
-            StatusCode::FORBIDDEN,
-            "BAD_SIGNATURE",
-            "invalid enrollment proof-of-possession signature",
-        ),
+        michi_identity::HomeAuthError::IdentityMismatch => {
+            crate::routes::v1::pair::emit_pairing_boundary_rejection(
+                "home_request",
+                "/api/v1/home/enrollment/request",
+                StatusCode::FORBIDDEN.as_u16(),
+                "IDENTITY_MISMATCH",
+                Some(&body.client_michi_id),
+            );
+            aircat_error(
+                StatusCode::FORBIDDEN,
+                "IDENTITY_MISMATCH",
+                "client_michi_id does not derive from client_public_key",
+            )
+        }
+        _ => {
+            crate::routes::v1::pair::emit_pairing_boundary_rejection(
+                "home_request",
+                "/api/v1/home/enrollment/request",
+                StatusCode::FORBIDDEN.as_u16(),
+                "BAD_SIGNATURE",
+                Some(&body.client_michi_id),
+            );
+            aircat_error(
+                StatusCode::FORBIDDEN,
+                "BAD_SIGNATURE",
+                "invalid enrollment proof-of-possession signature",
+            )
+        }
     })?;
 
     if !pop_ok {
+        crate::routes::v1::pair::emit_pairing_boundary_rejection(
+            "home_request",
+            "/api/v1/home/enrollment/request",
+            StatusCode::FORBIDDEN.as_u16(),
+            "BAD_SIGNATURE",
+            Some(&body.client_michi_id),
+        );
         return Err(aircat_error(
             StatusCode::FORBIDDEN,
             "BAD_SIGNATURE",
@@ -2179,18 +2204,43 @@ pub async fn home_enrollment_request_handler(
     )
     .await
     .map_err(|e| match e {
-        michi_db::HomeEnrollmentDbError::MemberRevoked => aircat_error(
-            StatusCode::FORBIDDEN,
-            "MEMBER_REVOKED",
-            "device identity is revoked in this Home",
-        ),
-        michi_db::HomeEnrollmentDbError::QueueFull => aircat_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "ENROLLMENT_QUEUE_FULL",
-            "pending Home enrollment queue is full",
-        ),
+        michi_db::HomeEnrollmentDbError::MemberRevoked => {
+            crate::routes::v1::pair::emit_pairing_boundary_rejection(
+                "home_request",
+                "/api/v1/home/enrollment/request",
+                StatusCode::FORBIDDEN.as_u16(),
+                "MEMBER_REVOKED",
+                Some(&body.client_michi_id),
+            );
+            aircat_error(
+                StatusCode::FORBIDDEN,
+                "MEMBER_REVOKED",
+                "device identity is revoked in this Home",
+            )
+        }
+        michi_db::HomeEnrollmentDbError::QueueFull => {
+            crate::routes::v1::pair::emit_pairing_boundary_rejection(
+                "home_request",
+                "/api/v1/home/enrollment/request",
+                StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                "ENROLLMENT_QUEUE_FULL",
+                Some(&body.client_michi_id),
+            );
+            aircat_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "ENROLLMENT_QUEUE_FULL",
+                "pending Home enrollment queue is full",
+            )
+        }
         other => {
             tracing::error!("durable home enrollment insert failed: {other:?}");
+            crate::routes::v1::pair::emit_pairing_boundary_rejection(
+                "home_request",
+                "/api/v1/home/enrollment/request",
+                StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+                "ENROLLMENT_STORE_UNAVAILABLE",
+                Some(&body.client_michi_id),
+            );
             aircat_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "ENROLLMENT_STORE_UNAVAILABLE",

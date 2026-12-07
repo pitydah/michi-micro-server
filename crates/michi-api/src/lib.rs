@@ -26,6 +26,7 @@ use tracing::{info, warn};
 use utoipa::OpenApi;
 use uuid::Uuid;
 
+pub mod access;
 pub mod aircat_grants;
 pub mod aircat_original_file;
 pub mod aircat_producer_security;
@@ -2898,6 +2899,58 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
 fn v1_link_routes() -> Router<AppState> {
     let api_v1 = Router::new()
         .route(
+            "/api/v1/policy/lan",
+            post(routes::v1::modules::lan_policy_handler),
+        )
+        .route(
+            "/api/v1/hub/summary",
+            get(routes::v1::hub::hub_summary_handler),
+        )
+        .route(
+            "/api/v1/activity/my",
+            get(routes::v1::hub::activity_my_handler),
+        )
+        .route(
+            "/api/v1/settings/safe",
+            get(routes::v1::hub::get_safe_settings_handler)
+                .put(routes::v1::hub::update_safe_settings_handler),
+        )
+        .route(
+            "/api/v1/access/me",
+            get(routes::v1::access::access_me_handler),
+        )
+        .route(
+            "/api/v1/access/requests",
+            post(routes::v1::access::create_access_request_handler),
+        )
+        .route(
+            "/api/v1/admin/access/grants",
+            get(routes::v1::access::admin_list_grants_handler)
+                .post(routes::v1::access::admin_upsert_grant_handler),
+        )
+        .route(
+            "/api/v1/admin/access/grants/:principal_id",
+            get(routes::v1::access::admin_get_grant_handler)
+                .put(routes::v1::access::admin_put_grant_handler)
+                .delete(routes::v1::access::admin_revoke_grant_handler),
+        )
+        .route(
+            "/api/v1/admin/access/requests",
+            get(routes::v1::access::admin_list_requests_handler),
+        )
+        .route(
+            "/api/v1/admin/access/requests/:request_id/approve",
+            post(routes::v1::access::admin_approve_request_handler),
+        )
+        .route(
+            "/api/v1/admin/access/requests/:request_id/reject",
+            post(routes::v1::access::admin_reject_request_handler),
+        )
+        .route(
+            "/api/v1/admin/access/audit",
+            get(routes::v1::access::admin_list_audit_handler),
+        )
+        .route(
             "/api/v1/pair/sessions",
             get(routes::v1::pair::list_pairing_sessions_handler),
         )
@@ -2935,6 +2988,11 @@ fn v1_link_routes() -> Router<AppState> {
         )
         .route("/api/v1/tracks", get(routes::v1::tracks::tracks_handler))
         .route("/api/v1/tracks/:id", get(routes::v1::tracks::track_handler))
+        .route("/api/v1/albums", get(routes::v1::tracks::albums_handler))
+        .route(
+            "/api/v1/albums/:id",
+            get(routes::v1::tracks::album_detail_handler),
+        )
         .route(
             "/api/v1/tracks/:id/stream",
             get(routes::v1::stream::stream_handler),
@@ -2984,6 +3042,30 @@ fn v1_link_routes() -> Router<AppState> {
             get(routes::v1::aircat::aircat_status_handler),
         )
         .route(
+            "/api/v1/aircat/push/propose",
+            post(routes::v1::aircat_push::aircat_push_propose_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id",
+            get(routes::v1::aircat_push::aircat_push_status_handler),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id/upload",
+            put(routes::v1::aircat_push::aircat_push_upload_handler)
+                .post(routes::v1::aircat_push::aircat_push_upload_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(260 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id/commit",
+            post(routes::v1::aircat_push::aircat_push_commit_handler),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id/cancel",
+            post(routes::v1::aircat_push::aircat_push_cancel_handler)
+                .delete(routes::v1::aircat_push::aircat_push_cancel_handler),
+        )
+        .route(
             "/api/v1/artwork/:id",
             get(routes::v1::artwork::artwork_handler),
         )
@@ -2996,11 +3078,13 @@ fn v1_link_routes() -> Router<AppState> {
             "/api/v1/playlists/:id",
             get(routes::v1::playlists::get_playlist_handler)
                 .put(routes::v1::playlists::update_playlist_handler)
+                .post(routes::v1::playlists::update_playlist_handler)
                 .delete(routes::v1::playlists::delete_playlist_handler),
         )
         .route(
             "/api/v1/playlists/:id/tracks",
-            get(routes::v1::playlists::get_playlist_tracks_handler),
+            get(routes::v1::playlists::get_playlist_tracks_handler)
+                .post(routes::v1::playlists::replace_playlist_tracks_handler),
         )
         .route(
             "/api/v1/playlists/:playlist_id/tracks/:track_id",
@@ -3620,10 +3704,6 @@ fn v1_public_routes() -> Router<AppState> {
             get(routes::v1::modules::capabilities_handler),
         )
         .route("/api/v1/policy", get(routes::v1::modules::policy_handler))
-        .route(
-            "/api/v1/policy/lan",
-            post(routes::v1::modules::lan_policy_handler),
-        )
         .route(
             "/api/v1/pair/qr/:qr_code/claim",
             post(routes::v1::pair::qr_claim_handler),

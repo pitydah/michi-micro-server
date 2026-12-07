@@ -452,8 +452,32 @@ async fn run_migrations_on_conn(conn: &mut sqlx::SqliteConnection) -> Result<(),
             migration_055
         );
     }
+    if current < 56 {
+        run_migration_step!(
+            conn,
+            56,
+            "device_access_grants, device_access_requests, and device_access_audit for MSH Hub ACL",
+            migration_056
+        );
+    }
+    if current < 57 {
+        run_migration_step!(
+            conn,
+            57,
+            "playlists version column and catalog album index for MSH03/MSH04",
+            migration_057
+        );
+    }
+    if current < 58 {
+        run_migration_step!(
+            conn,
+            58,
+            "aircat_push_sessions durable staging state machine for MSH08",
+            migration_058
+        );
+    }
 
-    info!("database schema at version 55");
+    info!("database schema at version 58");
     Ok(())
 }
 
@@ -6794,6 +6818,999 @@ fn parse_format(s: &str) -> AudioFormat {
         "wav" => AudioFormat::Wav,
         _ => AudioFormat::Unknown,
     }
+}
+
+// ── Migration 056: MSH Hub Device Access Grants, Requests & Audit ────────────
+
+async fn migration_056(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), DbError> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS device_access_grants (
+            principal_id TEXT PRIMARY KEY,
+            server_identity TEXT NOT NULL,
+            auth_kind TEXT NOT NULL,
+            grant_revision INTEGER NOT NULL DEFAULT 1,
+            scopes_json TEXT NOT NULL,
+            resources_json TEXT NOT NULL DEFAULT '{}',
+            preset_profile TEXT,
+            issued_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            expires_at TEXT,
+            revoked_at TEXT,
+            revocation_reason TEXT
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_device_access_grants_auth_kind
+         ON device_access_grants(auth_kind, revoked_at)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS device_access_requests (
+            request_id TEXT PRIMARY KEY,
+            principal_id TEXT NOT NULL,
+            auth_kind TEXT NOT NULL,
+            requested_scopes_json TEXT NOT NULL,
+            requested_profile TEXT,
+            reason TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            resolved_at TEXT,
+            resolved_by TEXT,
+            resolution_note TEXT
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_device_access_requests_status
+         ON device_access_requests(status, created_at)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_device_access_requests_principal
+         ON device_access_requests(principal_id, status)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS device_access_audit (
+            id TEXT PRIMARY KEY,
+            principal_id TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            grant_revision INTEGER NOT NULL,
+            scopes_json TEXT NOT NULL,
+            details_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_device_access_audit_principal
+         ON device_access_audit(principal_id, created_at)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeviceAccessGrantRecord {
+    pub principal_id: String,
+    pub server_identity: String,
+    pub auth_kind: String,
+    pub grant_revision: i64,
+    pub scopes_json: String,
+    pub resources_json: String,
+    pub preset_profile: Option<String>,
+    pub issued_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: Option<String>,
+    pub revoked_at: Option<String>,
+    pub revocation_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeviceAccessRequestRecord {
+    pub request_id: String,
+    pub principal_id: String,
+    pub auth_kind: String,
+    pub requested_scopes_json: String,
+    pub requested_profile: Option<String>,
+    pub reason: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+    pub resolved_by: Option<String>,
+    pub resolution_note: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeviceAccessAuditRecord {
+    pub id: String,
+    pub principal_id: String,
+    pub actor_id: String,
+    pub action: String,
+    pub grant_revision: i64,
+    pub scopes_json: String,
+    pub details_json: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpsertDeviceAccessGrantInput {
+    pub principal_id: String,
+    pub server_identity: String,
+    pub auth_kind: String,
+    pub scopes_json: String,
+    pub resources_json: String,
+    pub preset_profile: Option<String>,
+    pub issued_by: String,
+    pub expires_at: Option<String>,
+    pub audit_details_json: String,
+}
+
+fn row_to_device_access_grant(row: &sqlx::sqlite::SqliteRow) -> DeviceAccessGrantRecord {
+    DeviceAccessGrantRecord {
+        principal_id: row.get("principal_id"),
+        server_identity: row.get("server_identity"),
+        auth_kind: row.get("auth_kind"),
+        grant_revision: row.get("grant_revision"),
+        scopes_json: row.get("scopes_json"),
+        resources_json: row.get("resources_json"),
+        preset_profile: row.get("preset_profile"),
+        issued_by: row.get("issued_by"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        expires_at: row.get("expires_at"),
+        revoked_at: row.get("revoked_at"),
+        revocation_reason: row.get("revocation_reason"),
+    }
+}
+
+fn row_to_device_access_request(row: &sqlx::sqlite::SqliteRow) -> DeviceAccessRequestRecord {
+    DeviceAccessRequestRecord {
+        request_id: row.get("request_id"),
+        principal_id: row.get("principal_id"),
+        auth_kind: row.get("auth_kind"),
+        requested_scopes_json: row.get("requested_scopes_json"),
+        requested_profile: row.get("requested_profile"),
+        reason: row.get("reason"),
+        status: row.get("status"),
+        created_at: row.get("created_at"),
+        resolved_at: row.get("resolved_at"),
+        resolved_by: row.get("resolved_by"),
+        resolution_note: row.get("resolution_note"),
+    }
+}
+
+fn row_to_device_access_audit(row: &sqlx::sqlite::SqliteRow) -> DeviceAccessAuditRecord {
+    DeviceAccessAuditRecord {
+        id: row.get("id"),
+        principal_id: row.get("principal_id"),
+        actor_id: row.get("actor_id"),
+        action: row.get("action"),
+        grant_revision: row.get("grant_revision"),
+        scopes_json: row.get("scopes_json"),
+        details_json: row.get("details_json"),
+        created_at: row.get("created_at"),
+    }
+}
+
+pub async fn get_device_access_grant(
+    pool: &SqlitePool,
+    principal_id: &str,
+) -> Result<Option<DeviceAccessGrantRecord>, DbError> {
+    let row = sqlx::query(
+        "SELECT principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+         FROM device_access_grants
+         WHERE principal_id = ?",
+    )
+    .bind(principal_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_device_access_grant))
+}
+
+pub async fn list_device_access_grants(
+    pool: &SqlitePool,
+) -> Result<Vec<DeviceAccessGrantRecord>, DbError> {
+    let rows = sqlx::query(
+        "SELECT principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+         FROM device_access_grants
+         ORDER BY updated_at DESC, principal_id ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_device_access_grant).collect())
+}
+
+pub async fn upsert_device_access_grant(
+    pool: &SqlitePool,
+    input: &UpsertDeviceAccessGrantInput,
+) -> Result<DeviceAccessGrantRecord, DbError> {
+    let now = Utc::now().to_rfc3339();
+    let mut tx = pool.begin().await?;
+
+    let existing_rev: Option<i64> = sqlx::query_scalar(
+        "SELECT grant_revision FROM device_access_grants WHERE principal_id = ?",
+    )
+    .bind(&input.principal_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let new_rev = existing_rev.map(|r| r + 1).unwrap_or(1);
+    let action = if existing_rev.is_some() {
+        "grant_updated"
+    } else {
+        "grant_created"
+    };
+
+    if existing_rev.is_some() {
+        sqlx::query(
+            "UPDATE device_access_grants
+             SET server_identity = ?,
+                 auth_kind = ?,
+                 grant_revision = ?,
+                 scopes_json = ?,
+                 resources_json = ?,
+                 preset_profile = ?,
+                 issued_by = ?,
+                 updated_at = ?,
+                 expires_at = ?,
+                 revoked_at = NULL,
+                 revocation_reason = NULL
+             WHERE principal_id = ?",
+        )
+        .bind(&input.server_identity)
+        .bind(&input.auth_kind)
+        .bind(new_rev)
+        .bind(&input.scopes_json)
+        .bind(&input.resources_json)
+        .bind(&input.preset_profile)
+        .bind(&input.issued_by)
+        .bind(&now)
+        .bind(&input.expires_at)
+        .bind(&input.principal_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO device_access_grants (
+                principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+        )
+        .bind(&input.principal_id)
+        .bind(&input.server_identity)
+        .bind(&input.auth_kind)
+        .bind(new_rev)
+        .bind(&input.scopes_json)
+        .bind(&input.resources_json)
+        .bind(&input.preset_profile)
+        .bind(&input.issued_by)
+        .bind(&now)
+        .bind(&now)
+        .bind(&input.expires_at)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query(
+        "INSERT INTO device_access_audit (
+            id, principal_id, actor_id, action, grant_revision, scopes_json, details_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&input.principal_id)
+    .bind(&input.issued_by)
+    .bind(action)
+    .bind(new_rev)
+    .bind(&input.scopes_json)
+    .bind(&input.audit_details_json)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    let row = sqlx::query(
+        "SELECT principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+         FROM device_access_grants
+         WHERE principal_id = ?",
+    )
+    .bind(&input.principal_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row_to_device_access_grant(&row))
+}
+
+pub async fn revoke_device_access_grant(
+    pool: &SqlitePool,
+    principal_id: &str,
+    server_identity: &str,
+    auth_kind: &str,
+    actor_id: &str,
+    reason: Option<&str>,
+) -> Result<DeviceAccessGrantRecord, DbError> {
+    let now = Utc::now().to_rfc3339();
+    let reason_clean = reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(240).collect::<String>());
+    let mut tx = pool.begin().await?;
+
+    let existing_rev: Option<i64> = sqlx::query_scalar(
+        "SELECT grant_revision FROM device_access_grants WHERE principal_id = ?",
+    )
+    .bind(principal_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let new_rev = existing_rev.map(|r| r + 1).unwrap_or(1);
+
+    if existing_rev.is_some() {
+        sqlx::query(
+            "UPDATE device_access_grants
+             SET grant_revision = ?,
+                 scopes_json = '[]',
+                 preset_profile = NULL,
+                 updated_at = ?,
+                 revoked_at = ?,
+                 revocation_reason = ?
+             WHERE principal_id = ?",
+        )
+        .bind(new_rev)
+        .bind(&now)
+        .bind(&now)
+        .bind(&reason_clean)
+        .bind(principal_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO device_access_grants (
+                principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+             ) VALUES (?, ?, ?, ?, '[]', '{}', NULL, ?, ?, ?, NULL, ?, ?)",
+        )
+        .bind(principal_id)
+        .bind(server_identity)
+        .bind(auth_kind)
+        .bind(new_rev)
+        .bind(actor_id)
+        .bind(&now)
+        .bind(&now)
+        .bind(&now)
+        .bind(&reason_clean)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let details_json = serde_json::json!({
+        "reason": reason_clean,
+    })
+    .to_string();
+
+    sqlx::query(
+        "INSERT INTO device_access_audit (
+            id, principal_id, actor_id, action, grant_revision, scopes_json, details_json, created_at
+         ) VALUES (?, ?, ?, 'grant_revoked', ?, '[]', ?, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(principal_id)
+    .bind(actor_id)
+    .bind(new_rev)
+    .bind(&details_json)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    let row = sqlx::query(
+        "SELECT principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+         FROM device_access_grants
+         WHERE principal_id = ?",
+    )
+    .bind(principal_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row_to_device_access_grant(&row))
+}
+
+pub async fn create_device_access_request(
+    pool: &SqlitePool,
+    principal_id: &str,
+    auth_kind: &str,
+    requested_scopes_json: &str,
+    requested_profile: Option<&str>,
+    reason: Option<&str>,
+) -> Result<DeviceAccessRequestRecord, DbError> {
+    let request_id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    let reason_clean = reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(240).collect::<String>());
+
+    let mut tx = pool.begin().await?;
+    // Supersede any existing pending request from the same principal to prevent unbounded queue flooding.
+    sqlx::query(
+        "UPDATE device_access_requests
+         SET status = 'superseded', resolved_at = ?
+         WHERE principal_id = ? AND status = 'pending'",
+    )
+    .bind(&now)
+    .bind(principal_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO device_access_requests (
+            request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+            reason, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
+    )
+    .bind(&request_id)
+    .bind(principal_id)
+    .bind(auth_kind)
+    .bind(requested_scopes_json)
+    .bind(requested_profile)
+    .bind(&reason_clean)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    let row = sqlx::query(
+        "SELECT request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+                reason, status, created_at, resolved_at, resolved_by, resolution_note
+         FROM device_access_requests
+         WHERE request_id = ?",
+    )
+    .bind(&request_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row_to_device_access_request(&row))
+}
+
+pub async fn list_device_access_requests(
+    pool: &SqlitePool,
+    status_filter: Option<&str>,
+) -> Result<Vec<DeviceAccessRequestRecord>, DbError> {
+    let rows = if let Some(status) = status_filter {
+        sqlx::query(
+            "SELECT request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+                    reason, status, created_at, resolved_at, resolved_by, resolution_note
+             FROM device_access_requests
+             WHERE status = ?
+             ORDER BY created_at DESC LIMIT 200",
+        )
+        .bind(status)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+                    reason, status, created_at, resolved_at, resolved_by, resolution_note
+             FROM device_access_requests
+             ORDER BY created_at DESC LIMIT 200",
+        )
+        .fetch_all(pool)
+        .await?
+    };
+    Ok(rows.iter().map(row_to_device_access_request).collect())
+}
+
+pub async fn get_device_access_request(
+    pool: &SqlitePool,
+    request_id: &str,
+) -> Result<Option<DeviceAccessRequestRecord>, DbError> {
+    let row = sqlx::query(
+        "SELECT request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+                reason, status, created_at, resolved_at, resolved_by, resolution_note
+         FROM device_access_requests
+         WHERE request_id = ?",
+    )
+    .bind(request_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_device_access_request))
+}
+
+pub async fn mark_device_access_request_resolved(
+    pool: &SqlitePool,
+    request_id: &str,
+    status: &str,
+    resolved_by: &str,
+    resolution_note: Option<&str>,
+) -> Result<Option<DeviceAccessRequestRecord>, DbError> {
+    let now = Utc::now().to_rfc3339();
+    let note_clean = resolution_note
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(240).collect::<String>());
+    let affected = sqlx::query(
+        "UPDATE device_access_requests
+         SET status = ?, resolved_at = ?, resolved_by = ?, resolution_note = ?
+         WHERE request_id = ? AND status = 'pending'",
+    )
+    .bind(status)
+    .bind(&now)
+    .bind(resolved_by)
+    .bind(&note_clean)
+    .bind(request_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    if affected == 0 {
+        return Ok(None);
+    }
+    get_device_access_request(pool, request_id).await
+}
+
+pub async fn list_device_access_audit(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<DeviceAccessAuditRecord>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, principal_id, actor_id, action, grant_revision, scopes_json, details_json, created_at
+         FROM device_access_audit
+         ORDER BY created_at DESC LIMIT ?",
+    )
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_device_access_audit).collect())
+}
+
+// ── Migration 057: MSH03/MSH04 Catalog Pagination & Playlist Versioning ──────
+
+async fn migration_057(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), DbError> {
+    let has_version: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('playlists') WHERE name = 'version'",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+
+    if has_version == 0 {
+        sqlx::query("ALTER TABLE playlists ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+            .execute(&mut **tx)
+            .await?;
+    }
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_tracks_album_artist_title
+         ON tracks(album, album_artist, artist, disc_number, track_number, title)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct CatalogAlbumSummary {
+    pub title: String,
+    pub artist: String,
+    pub year: Option<i32>,
+    pub genre: Option<String>,
+    pub track_count: i64,
+    pub cover_id: Option<String>,
+    pub duration_ms: i64,
+    pub starred: bool,
+    pub rating: i32,
+}
+
+pub async fn count_tracks_and_revision(pool: &SqlitePool) -> Result<(i64, String), DbError> {
+    let row = sqlx::query(
+        "SELECT COUNT(*) as cnt, COALESCE(MAX(updated_at), '') as max_updated FROM tracks",
+    )
+    .fetch_one(pool)
+    .await?;
+    let total: i64 = row.get("cnt");
+    let max_updated: String = row.get("max_updated");
+    let revision = format!("cat-{total}-{max_updated}");
+    Ok((total, revision))
+}
+
+pub async fn search_tracks_paged(
+    pool: &SqlitePool,
+    q: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<Track>, i64), DbError> {
+    let pattern = format!("%{}%", q.trim());
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tracks
+         WHERE title LIKE ?1 COLLATE NOCASE
+            OR artist LIKE ?1 COLLATE NOCASE
+            OR album LIKE ?1 COLLATE NOCASE
+            OR album_artist LIKE ?1 COLLATE NOCASE",
+    )
+    .bind(&pattern)
+    .fetch_one(pool)
+    .await?;
+
+    let rows = sqlx::query(
+        "SELECT id, title, artist, album, album_artist, duration_ms, file_path, format,
+                sample_rate, bit_depth, channels, artwork_id, genre, year, track_number,
+                disc_number, content_hash, starred, rating, starred_at,
+                replaygain_track_gain, replaygain_track_peak, created_at, updated_at
+         FROM tracks
+         WHERE title LIKE ?1 COLLATE NOCASE
+            OR artist LIKE ?1 COLLATE NOCASE
+            OR album LIKE ?1 COLLATE NOCASE
+            OR album_artist LIKE ?1 COLLATE NOCASE
+         ORDER BY artist ASC, album ASC, disc_number ASC, track_number ASC, title ASC
+         LIMIT ?2 OFFSET ?3",
+    )
+    .bind(&pattern)
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
+    .fetch_all(pool)
+    .await?;
+
+    Ok((rows.iter().map(row_to_track).collect(), total))
+}
+
+pub async fn list_albums_grouped(
+    pool: &SqlitePool,
+    q: Option<&str>,
+) -> Result<Vec<CatalogAlbumSummary>, DbError> {
+    let rows = if let Some(filter) = q.map(str::trim).filter(|s| !s.is_empty()) {
+        let pattern = format!("%{filter}%");
+        sqlx::query(
+            "SELECT
+                COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album') as album_title,
+                COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist') as album_artist_eff,
+                MAX(year) as year,
+                MAX(genre) as genre,
+                COUNT(*) as track_count,
+                MIN(COALESCE(NULLIF(artwork_id, ''), id)) as cover_id,
+                COALESCE(SUM(COALESCE(duration_ms, 0)), 0) as duration_ms,
+                MAX(COALESCE(starred, 0)) as starred,
+                MAX(COALESCE(rating, 0)) as rating
+             FROM tracks
+             WHERE album LIKE ?1 COLLATE NOCASE
+                OR album_artist LIKE ?1 COLLATE NOCASE
+                OR artist LIKE ?1 COLLATE NOCASE
+             GROUP BY LOWER(COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album')),
+                      LOWER(COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist'))
+             ORDER BY album_title COLLATE NOCASE ASC, album_artist_eff COLLATE NOCASE ASC",
+        )
+        .bind(&pattern)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT
+                COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album') as album_title,
+                COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist') as album_artist_eff,
+                MAX(year) as year,
+                MAX(genre) as genre,
+                COUNT(*) as track_count,
+                MIN(COALESCE(NULLIF(artwork_id, ''), id)) as cover_id,
+                COALESCE(SUM(COALESCE(duration_ms, 0)), 0) as duration_ms,
+                MAX(COALESCE(starred, 0)) as starred,
+                MAX(COALESCE(rating, 0)) as rating
+             FROM tracks
+             GROUP BY LOWER(COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album')),
+                      LOWER(COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist'))
+             ORDER BY album_title COLLATE NOCASE ASC, album_artist_eff COLLATE NOCASE ASC",
+        )
+        .fetch_all(pool)
+        .await?
+    };
+
+    Ok(rows
+        .iter()
+        .map(|r| CatalogAlbumSummary {
+            title: r.get("album_title"),
+            artist: r.get("album_artist_eff"),
+            year: r.get::<Option<i64>, _>("year").map(|v| v as i32),
+            genre: r.get("genre"),
+            track_count: r.get("track_count"),
+            cover_id: r.get("cover_id"),
+            duration_ms: r.get("duration_ms"),
+            starred: r.get::<i64, _>("starred") != 0,
+            rating: r.get::<i64, _>("rating") as i32,
+        })
+        .collect())
+}
+
+pub async fn get_tracks_for_album_group(
+    pool: &SqlitePool,
+    album_title: &str,
+    album_artist_eff: &str,
+) -> Result<Vec<Track>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, title, artist, album, album_artist, duration_ms, file_path, format,
+                sample_rate, bit_depth, channels, artwork_id, genre, year, track_number,
+                disc_number, content_hash, starred, rating, starred_at,
+                replaygain_track_gain, replaygain_track_peak, created_at, updated_at
+         FROM tracks
+         WHERE LOWER(COALESCE(NULLIF(TRIM(album), ''), 'Unknown Album')) = LOWER(?1)
+           AND LOWER(COALESCE(NULLIF(TRIM(album_artist), ''), NULLIF(TRIM(artist), ''), 'Unknown Artist')) = LOWER(?2)
+         ORDER BY COALESCE(disc_number, 1) ASC, COALESCE(track_number, 0) ASC, title COLLATE NOCASE ASC",
+    )
+    .bind(album_title)
+    .bind(album_artist_eff)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows.iter().map(row_to_track).collect())
+}
+
+pub async fn get_playlist_version(pool: &SqlitePool, id: &Uuid) -> Result<Option<i64>, DbError> {
+    let v: Option<i64> = sqlx::query_scalar("SELECT version FROM playlists WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_optional(pool)
+        .await?;
+    Ok(v)
+}
+
+pub async fn bump_playlist_version(pool: &SqlitePool, id: &Uuid) -> Result<i64, DbError> {
+    let p_id = id.to_string();
+    sqlx::query("UPDATE playlists SET version = version + 1 WHERE id = ?")
+        .bind(&p_id)
+        .execute(pool)
+        .await?;
+    let v: i64 = sqlx::query_scalar("SELECT version FROM playlists WHERE id = ?")
+        .bind(&p_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(v)
+}
+
+// ── Migration 058: MSH08 Durable AirCat Push Sessions ────────────────────────
+
+async fn migration_058(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), DbError> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS aircat_push_sessions (
+            session_id TEXT PRIMARY KEY,
+            owner_principal_id TEXT NOT NULL,
+            owner_auth_kind TEXT NOT NULL,
+            state TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            safe_filename TEXT NOT NULL,
+            declared_size_bytes INTEGER NOT NULL,
+            received_bytes INTEGER NOT NULL DEFAULT 0,
+            expected_sha256 TEXT NOT NULL,
+            computed_sha256 TEXT,
+            staging_rel_path TEXT NOT NULL,
+            published_track_id TEXT,
+            duplicate_of_track_id TEXT,
+            error_code TEXT,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_aircat_push_owner_state
+         ON aircat_push_sessions(owner_principal_id, state, created_at)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_aircat_push_sha256
+         ON aircat_push_sessions(expected_sha256)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AircatPushSessionRecord {
+    pub session_id: String,
+    pub owner_principal_id: String,
+    pub owner_auth_kind: String,
+    pub state: String,
+    pub filename: String,
+    pub safe_filename: String,
+    pub declared_size_bytes: i64,
+    pub received_bytes: i64,
+    pub expected_sha256: String,
+    pub computed_sha256: Option<String>,
+    pub staging_rel_path: String,
+    pub published_track_id: Option<String>,
+    pub duplicate_of_track_id: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: String,
+}
+
+fn row_to_aircat_push_session(row: &sqlx::sqlite::SqliteRow) -> AircatPushSessionRecord {
+    AircatPushSessionRecord {
+        session_id: row.get("session_id"),
+        owner_principal_id: row.get("owner_principal_id"),
+        owner_auth_kind: row.get("owner_auth_kind"),
+        state: row.get("state"),
+        filename: row.get("filename"),
+        safe_filename: row.get("safe_filename"),
+        declared_size_bytes: row.get("declared_size_bytes"),
+        received_bytes: row.get("received_bytes"),
+        expected_sha256: row.get("expected_sha256"),
+        computed_sha256: row.get("computed_sha256"),
+        staging_rel_path: row.get("staging_rel_path"),
+        published_track_id: row.get("published_track_id"),
+        duplicate_of_track_id: row.get("duplicate_of_track_id"),
+        error_code: row.get("error_code"),
+        error_message: row.get("error_message"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        expires_at: row.get("expires_at"),
+    }
+}
+
+pub async fn create_aircat_push_session(
+    pool: &SqlitePool,
+    rec: &AircatPushSessionRecord,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO aircat_push_sessions (
+            session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename,
+            declared_size_bytes, received_bytes, expected_sha256, computed_sha256,
+            staging_rel_path, published_track_id, duplicate_of_track_id, error_code,
+            error_message, created_at, updated_at, expires_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&rec.session_id)
+    .bind(&rec.owner_principal_id)
+    .bind(&rec.owner_auth_kind)
+    .bind(&rec.state)
+    .bind(&rec.filename)
+    .bind(&rec.safe_filename)
+    .bind(rec.declared_size_bytes)
+    .bind(rec.received_bytes)
+    .bind(&rec.expected_sha256)
+    .bind(&rec.computed_sha256)
+    .bind(&rec.staging_rel_path)
+    .bind(&rec.published_track_id)
+    .bind(&rec.duplicate_of_track_id)
+    .bind(&rec.error_code)
+    .bind(&rec.error_message)
+    .bind(&rec.created_at)
+    .bind(&rec.updated_at)
+    .bind(&rec.expires_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_aircat_push_session(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> Result<Option<AircatPushSessionRecord>, DbError> {
+    let row = sqlx::query(
+        "SELECT session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename,
+                declared_size_bytes, received_bytes, expected_sha256, computed_sha256,
+                staging_rel_path, published_track_id, duplicate_of_track_id, error_code,
+                error_message, created_at, updated_at, expires_at
+         FROM aircat_push_sessions
+         WHERE session_id = ?",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_aircat_push_session))
+}
+
+pub async fn list_aircat_push_sessions_for_owner(
+    pool: &SqlitePool,
+    owner_principal_id: &str,
+    limit: i64,
+) -> Result<Vec<AircatPushSessionRecord>, DbError> {
+    let rows = sqlx::query(
+        "SELECT session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename,
+                declared_size_bytes, received_bytes, expected_sha256, computed_sha256,
+                staging_rel_path, published_track_id, duplicate_of_track_id, error_code,
+                error_message, created_at, updated_at, expires_at
+         FROM aircat_push_sessions
+         WHERE owner_principal_id = ?
+         ORDER BY created_at DESC LIMIT ?",
+    )
+    .bind(owner_principal_id)
+    .bind(limit.clamp(1, 200))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_aircat_push_session).collect())
+}
+
+pub async fn sum_active_aircat_push_bytes(pool: &SqlitePool) -> Result<i64, DbError> {
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(declared_size_bytes), 0)
+         FROM aircat_push_sessions
+         WHERE state IN ('PROPOSED', 'ADMITTED', 'RECEIVING', 'VERIFIED', 'COMMITTING', 'IMPORT_PENDING')",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(total)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_aircat_push_session_state(
+    pool: &SqlitePool,
+    session_id: &str,
+    new_state: &str,
+    received_bytes: i64,
+    computed_sha256: Option<&str>,
+    published_track_id: Option<&str>,
+    error_code: Option<&str>,
+    error_message: Option<&str>,
+) -> Result<(), DbError> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE aircat_push_sessions
+         SET state = ?,
+             received_bytes = ?,
+             computed_sha256 = COALESCE(?, computed_sha256),
+             published_track_id = COALESCE(?, published_track_id),
+             error_code = ?,
+             error_message = ?,
+             updated_at = ?
+         WHERE session_id = ?",
+    )
+    .bind(new_state)
+    .bind(received_bytes)
+    .bind(computed_sha256)
+    .bind(published_track_id)
+    .bind(error_code)
+    .bind(error_message)
+    .bind(&now)
+    .bind(session_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn find_track_id_by_content_hash(
+    pool: &SqlitePool,
+    sha256_hex: &str,
+) -> Result<Option<Uuid>, DbError> {
+    let row: Option<String> =
+        sqlx::query_scalar("SELECT id FROM tracks WHERE LOWER(content_hash) = LOWER(?) LIMIT 1")
+            .bind(sha256_hex)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.and_then(|s| Uuid::parse_str(&s).ok()))
 }
 
 #[cfg(test)]
