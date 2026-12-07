@@ -348,8 +348,12 @@ function qhEvaluatePinCapability(info) {
   if (!info || typeof info !== 'object') return 'unknown';
   var svc = typeof info.service === 'string' ? info.service.toLowerCase() : '';
   var strategy = typeof info.auth?.strategy === 'string' ? info.auth.strategy.toUpperCase() : '';
-  if (svc !== 'michi-micro-server' || strategy !== 'SERVER_CODE') return 'unsupported';
-  var hasKey = info.features && typeof info.features === 'object' && !Array.isArray(info.features) && Object.prototype.hasOwnProperty.call(info.features, 'pair_start_v1');
+  var isServerCodeStrategy = strategy === 'SERVER_CODE' || strategy === 'CODE' || strategy === 'PIN';
+  if (svc !== 'michi-micro-server' || !isServerCodeStrategy) return 'unsupported';
+  if (info.features !== undefined && info.features !== null && (typeof info.features !== 'object' || Array.isArray(info.features))) {
+    return 'contract_mismatch';
+  }
+  var hasKey = info.features && typeof info.features === 'object' && Object.prototype.hasOwnProperty.call(info.features, 'pair_start_v1');
   var decl = 'absent';
   if (hasKey) {
     var raw = info.features.pair_start_v1;

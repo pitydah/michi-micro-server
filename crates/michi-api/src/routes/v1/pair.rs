@@ -26,6 +26,30 @@ pub fn pseudonymize_boundary_id(raw: &str) -> String {
     format!("id#{prefix}")
 }
 
+/// Emit an allowlist-only structured rejection event for pairing/Home boundary correlation (I02).
+/// Never logs raw PINs, tokens, passwords, headers, device names, or free-form request bodies.
+pub fn emit_pairing_boundary_rejection(
+    phase: &'static str,
+    route: &'static str,
+    status: u16,
+    reason: &'static str,
+    raw_ref: Option<&str>,
+) {
+    let ref_pseudo = raw_ref
+        .filter(|s| !s.is_empty())
+        .map(pseudonymize_boundary_id)
+        .unwrap_or_else(|| "id#none".to_string());
+    tracing::warn!(
+        target: "michi_pairing_boundary",
+        phase = phase,
+        route = route,
+        status = status,
+        reason = reason,
+        entity_ref = %ref_pseudo,
+        "pairing boundary rejected"
+    );
+}
+
 /// Maximum number of active pending pairing sessions admitted concurrently (fail-closed).
 /// Active sessions are NEVER silently evicted to admit new sessions (S731-03).
 pub const MAX_PAIRING_DISPLAY_ENTRIES: usize = 64;
@@ -574,7 +598,13 @@ pub async fn link_pair_start(
         if elapsed.as_secs() > 60 {
             *entry = (1, now);
         } else if *count >= 10 {
-            tracing::warn!("Pairing start rate limit exceeded for IP: {}", client_ip);
+            emit_pairing_boundary_rejection(
+                "pin_start",
+                "/api/v1/pair/start",
+                StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                "RATE_LIMITED",
+                Some(&body.michi_id),
+            );
             return Err(v1_error_code_resp(
                 StatusCode::TOO_MANY_REQUESTS,
                 michi_link::MichiLinkErrorCode::RateLimited,
@@ -589,7 +619,10 @@ pub async fn link_pair_start(
         .get("X-Michi-Device-Id")
         .and_then(|v| v.to_str().ok())
     {
-        tracing::info!("pair/start from device: {}", device_id);
+        tracing::debug!(
+            device_ref = %pseudonymize_boundary_id(device_id),
+            "pair/start request received"
+        );
     }
 
     let bounded_name: String = body.device_name.trim().chars().take(128).collect();
@@ -618,6 +651,13 @@ pub async fn link_pair_start(
         match store.check_start_admission(&body.challenge_nonce, now) {
             Ok(()) => {}
             Err(StartAdmissionError::NonceReplayed) => {
+                emit_pairing_boundary_rejection(
+                    "pin_start",
+                    "/api/v1/pair/start",
+                    StatusCode::BAD_REQUEST.as_u16(),
+                    "NONCE_REPLAYED",
+                    Some(&body.michi_id),
+                );
                 return Err(v1_error_code_resp(
                     StatusCode::BAD_REQUEST,
                     michi_link::MichiLinkErrorCode::InvalidRequest,
@@ -625,6 +665,13 @@ pub async fn link_pair_start(
                 ));
             }
             Err(StartAdmissionError::NonceStoreSaturated) => {
+                emit_pairing_boundary_rejection(
+                    "pin_start",
+                    "/api/v1/pair/start",
+                    StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                    "NONCE_STORE_SATURATED",
+                    Some(&body.michi_id),
+                );
                 return Err(v1_error_code_resp(
                     StatusCode::TOO_MANY_REQUESTS,
                     michi_link::MichiLinkErrorCode::RateLimited,
@@ -632,6 +679,13 @@ pub async fn link_pair_start(
                 ));
             }
             Err(StartAdmissionError::ActiveCapacityFull) => {
+                emit_pairing_boundary_rejection(
+                    "pin_start",
+                    "/api/v1/pair/start",
+                    StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                    "ACTIVE_CAPACITY_FULL",
+                    Some(&body.michi_id),
+                );
                 return Err(v1_error_code_resp(
                     StatusCode::TOO_MANY_REQUESTS,
                     michi_link::MichiLinkErrorCode::RateLimited,
@@ -645,6 +699,13 @@ pub async fn link_pair_start(
             .start_server(&state.identity, &body, &client_ip)
             .map_err(|e| {
                 let (st, j) = pairing_error(&e);
+                emit_pairing_boundary_rejection(
+                    "pin_start",
+                    "/api/v1/pair/start",
+                    st.as_u16(),
+                    "START_REJECTED",
+                    Some(&body.michi_id),
+                );
                 if st == StatusCode::TOO_MANY_REQUESTS {
                     let mut h = HeaderMap::new();
                     h.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
@@ -709,8 +770,7 @@ pub async fn link_pair_start(
         "pairing boundary transition"
     );
     tracing::debug!(
-        device = %body.device_name,
-        session = %response.session_id,
+        session_ref = %pseudonymize_boundary_id(&response.session_id.to_string()),
         "pairing session opened (PIN held for authorized HTTPS admin display only)"
     );
     Ok(Json(response))
@@ -738,7 +798,14 @@ pub async fn link_pair_confirm(
         if elapsed.as_secs() > 60 {
             *entry = (1, now);
         } else if *count >= 5 {
-            tracing::warn!("Pairing rate limit exceeded for IP: {}", client_ip);
+            let sid = body.session_id.to_string();
+            emit_pairing_boundary_rejection(
+                "pin_confirm",
+                "/api/v1/pair/confirm",
+                StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                "RATE_LIMITED",
+                Some(&sid),
+            );
             return Err(v1_error_code_resp(
                 StatusCode::TOO_MANY_REQUESTS,
                 michi_link::MichiLinkErrorCode::RateLimited,
@@ -752,7 +819,10 @@ pub async fn link_pair_confirm(
         .get("X-Michi-Device-Id")
         .and_then(|v| v.to_str().ok())
     {
-        tracing::info!("pair/confirm from device: {}", device_id);
+        tracing::debug!(
+            device_ref = %pseudonymize_boundary_id(device_id),
+            "pair/confirm request received"
+        );
     }
 
     // Linearization point for confirm vs cancel (S731-02):
@@ -766,34 +836,48 @@ pub async fn link_pair_confirm(
         let _ = store.cleanup_expired(now);
 
         if !store.is_active(&body.session_id) {
-            return Err(match store.resolved_status(&body.session_id) {
+            let sid = body.session_id.to_string();
+            let (st, code, msg, reason) = match store.resolved_status(&body.session_id) {
                 Some(PairingSessionDisplayStatus::Confirming)
-                | Some(PairingSessionDisplayStatus::Confirmed) => v1_error_code_resp(
+                | Some(PairingSessionDisplayStatus::Confirmed) => (
                     StatusCode::CONFLICT,
                     michi_link::MichiLinkErrorCode::PairingAlreadyConsumed,
                     "pairing already confirmed",
+                    "ALREADY_CONSUMED",
                 ),
-                Some(PairingSessionDisplayStatus::Expired) => v1_error_code_resp(
+                Some(PairingSessionDisplayStatus::Expired) => (
                     StatusCode::GONE,
                     michi_link::MichiLinkErrorCode::PairingExpired,
                     "pairing session expired",
+                    "SESSION_EXPIRED",
                 ),
-                Some(PairingSessionDisplayStatus::Exhausted) => v1_error_code_resp(
+                Some(PairingSessionDisplayStatus::Exhausted) => (
                     StatusCode::TOO_MANY_REQUESTS,
                     michi_link::MichiLinkErrorCode::PairingAttemptsExceeded,
                     "maximum pairing PIN attempts exceeded",
+                    "ATTEMPTS_EXCEEDED",
                 ),
-                Some(PairingSessionDisplayStatus::Cancelled) => v1_error_code_resp(
+                Some(PairingSessionDisplayStatus::Cancelled) => (
                     StatusCode::NOT_FOUND,
                     michi_link::MichiLinkErrorCode::PairingNotFound,
                     "pairing session was cancelled by administrator",
+                    "SESSION_CANCELLED",
                 ),
-                Some(PairingSessionDisplayStatus::Failed) | Some(_) | None => v1_error_code_resp(
+                Some(PairingSessionDisplayStatus::Failed) | Some(_) | None => (
                     StatusCode::NOT_FOUND,
                     michi_link::MichiLinkErrorCode::PairingNotFound,
                     "pairing session not found or expired",
+                    "SESSION_NOT_FOUND",
                 ),
-            });
+            };
+            emit_pairing_boundary_rejection(
+                "pin_confirm",
+                "/api/v1/pair/confirm",
+                st.as_u16(),
+                reason,
+                Some(&sid),
+            );
+            return Err(v1_error_code_resp(st, code, msg));
         }
 
         match state.pairing_registry.confirm(&body, &client_ip) {
@@ -802,6 +886,12 @@ pub async fn link_pair_confirm(
                 (session, old_pin)
             }
             Err(e) => {
+                let reason = match &e {
+                    IdentityError::PairingPinMismatch => "PIN_MISMATCH",
+                    IdentityError::PairingAttemptsExceeded => "ATTEMPTS_EXCEEDED",
+                    IdentityError::PairingExpired => "SESSION_EXPIRED",
+                    _ => "CONFIRM_REJECTED",
+                };
                 let maybe_wiped_pin = match &e {
                     IdentityError::PairingPinMismatch => {
                         store.record_failed_attempt(&body.session_id, false);
@@ -820,6 +910,14 @@ pub async fn link_pair_confirm(
                     emit_pairing_session_event(&state, "resolved", body.session_id);
                 }
                 let (st, j) = pairing_error(&e);
+                let sid = body.session_id.to_string();
+                emit_pairing_boundary_rejection(
+                    "pin_confirm",
+                    "/api/v1/pair/confirm",
+                    st.as_u16(),
+                    reason,
+                    Some(&sid),
+                );
                 return Err(if st == StatusCode::TOO_MANY_REQUESTS {
                     let mut h = HeaderMap::new();
                     h.insert(header::RETRY_AFTER, HeaderValue::from_static("60"));

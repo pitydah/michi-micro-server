@@ -1,0 +1,211 @@
+{
+  "schema_version": "k22-pin-capability-matrix/v1",
+  "description": "Shared golden capability matrix asserting 1:1 parity between Micro Server WebUI qhEvaluatePinCapability and Mobile ServerInfoDto + ServerPinCapabilityPolicy.",
+  "mobile_reference_commit": "7f98a046e307a3262d526f0ba61d078006387fad",
+  "cases": [
+    {
+      "id": "CAP-01-null-info",
+      "input": null,
+      "expected": "unknown"
+    },
+    {
+      "id": "CAP-02-canonical-r1732-absent-key",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "aircat": true, "pairing": true }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "CAP-03-explicit-true",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": true }
+      },
+      "expected": "supported"
+    },
+    {
+      "id": "CAP-04-explicit-false",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": false }
+      },
+      "expected": "unsupported"
+    },
+    {
+      "id": "CAP-05-legacy-string-true",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": "true" }
+      },
+      "expected": "supported"
+    },
+    {
+      "id": "CAP-06-legacy-string-TRUE-upper",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": "TRUE" }
+      },
+      "expected": "supported"
+    },
+    {
+      "id": "CAP-07-legacy-string-false",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": "False" }
+      },
+      "expected": "unsupported"
+    },
+    {
+      "id": "CAP-08-malformed-null-value",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": null }
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-09-malformed-numeric-1",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": 1 }
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-10-malformed-object",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": { "enabled": true } }
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-11-malformed-array",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": [true] }
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-12-malformed-string-yes",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": "yes" }
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-13-missing-features-object",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "CAP-14-null-features-field",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": null
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "CAP-15-array-features-malformed",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": ["pair_start_v1"]
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-16-api-version-mismatch",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v2",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": true }
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-17-disabled-beats-api-version",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v2",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": false }
+      },
+      "expected": "unsupported"
+    },
+    {
+      "id": "CAP-18-wrong-service",
+      "input": {
+        "service": "michi-player",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": true }
+      },
+      "expected": "unsupported"
+    },
+    {
+      "id": "CAP-19-wrong-strategy",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "HOME_MEMBERSHIP" },
+        "features": { "pair_start_v1": true }
+      },
+      "expected": "unsupported"
+    },
+    {
+      "id": "CAP-20-strategy-alias-pin",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "pin" },
+        "features": { "pair_start_v1": true }
+      },
+      "expected": "supported"
+    },
+    {
+      "id": "CAP-21-strategy-alias-code",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "V1",
+        "auth": { "strategy": "CODE" },
+        "features": {}
+      },
+      "expected": "unknown"
+    }
+  ]
+}
