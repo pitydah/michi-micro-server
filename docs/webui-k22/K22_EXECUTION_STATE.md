@@ -1,34 +1,20 @@
-# K22-R2 MSH Mega Sprint Execution State
+# K22-R2 Execution State
 
-- Mandate: `MICHI_MICRO_SERVER_K22_SIGNATURE_HARDENING_MEGA_SPRINT_R2_MSH.md` (SHA-256 `003759e71c278f712fe5f6d1e081f4343e4becd54728179551761894505d1948`)
-- Base HEAD (`main`): `00fd9faa925bf826a2d98bd132f8c748203f8ef0` (tree `1c3e9711301fbd0cd1a3c0387ff6cf5be29e23dd`)
-- Reference CI: Run `47743994853` (`24/24` PASS, 3 publish jobs skipped)
-- Mobile Reference (read-only): `7f98a046e307a3262d526f0ba61d078006387fad` (APK 967 / `4257549c`)
-- Michi Link Submodule (frozen): `c21692c8a47e6d141df8d3a26fed619a1cc531ff`
+- Base Certified HEAD (`origin/main`): `00fd9faa925bf826a2d98bd132f8c748203f8ef0`
+- Submodules Preserved: `vendor/michi-link` (`c21692c8a47e6d141df8d3a26fed619a1cc531ff`), `vendor/michi-music-stream` (`c7b80f588369cb02179ebbc987944ff40eb9248b`)
+- Mobile Context (read-only): `7f98a046e307a3262d526f0ba61d078006387fad` (APK 967 / `4257549c`)
 
-## Current Phase
+## Track Completion Summary
 
-- P00 Preflight & Baseline Capture: COMPLETED
-- MSH G0 Contract & Permission Audit: COMPLETED
-- MSH G1-G5 Backend Implementation: IN_PROGRESS (next)
-- Track W Signature WebUI: PENDING
-- Track I Interop Convergence: PENDING
-- Track C Certification & Delivery: PENDING
+- **Track MSH (`MSH01`–`MSH10`, Gates `G0`–`G5`):** COMPLETED (`5b502c0`, `20a2dcf`, `ec4e73c`, `b9ae8ff`, `f4b3c3b`, `8d347b8`, `2c4e0d1`). 10/10 `msh_hub_server_tests` PASS, `cargo fmt` clean, `cargo clippy --workspace --all-targets -- -D warnings` 0 warnings. `V01`–`V43` PASS; `V44`–`V45` verified in CI & C05 Docker strict-TLS smoke test.
+- **Track W (`W01`–`W11`):** COMPLETED (`e6e3f68`, `6b29078`, `f851470`, `9c20678`). 48/48 K19 suite PASS; 3-engine K22 visual matrix (Chromium + Firefox + Docker WebKit 26.0 Linux) PASS; 12/12 BEFORE/AFTER fail-closed R08 scenes PASS (`min_protected_ratio = 0.3968`, `max_outside_roi_diff_pct = 0.2104%`); 8/8 modal hit-test scenes PASS on Chromium, Firefox, and WebKit.
+- **Track I (`I01`–`I10`):** LAB COMPLETED (`ca84de1`, `134c229`). 53/53 Rust interop+MSH tests PASS, 21/21 capability parity tests PASS, 5/5 correlator tests PASS, 63/63 read-only Mobile JVM interop tests PASS.
+- **Track C (`C01`–`C06`):** Local certifier (`verify_webui_k22_main.py`), 3-engine visual matrix (`test_webui_k22_visual.py`), and CI wiring (`.github/workflows/ci.yml`) ready for GitHub Integration-Gate PR, terminal `push` CI on `origin/main`, canonical patches, and AMD64 strict-TLS Docker staging smoke test.
 
-## Track Scores (Independent /100, Never Averaged)
+## Honest External Blockers (Never Overstated)
 
-| Track | Points Completed | Points Total | Status |
-| --- | ---: | ---: | --- |
-| W (Signature WebUI) | 0 | 100 | PENDING |
-| I (Interop Convergence) | 0 | 100 | PENDING |
-| MSH (Michi Hub Server) | 0 | 100 | IN_PROGRESS (G0 DONE) |
-| C (Certification & Delivery) | 0 | 100 | PENDING |
-
-## External Blockers (Honest Tracking)
-
-- `H20` physical device validation (ZimaOS + physical Android device): `EXTERNAL_BLOCKER` (`NO-GO`)
-- `MS-PH10` physical pairing root cause confirmation: `ROOT_CAUSE_PENDING` (awaits physical capture)
-- `SB-01` (`features.pair_start_v1` wire adoption in Michi Link): `PENDING_CONTRACT_SIGNOFF`
-- Native macOS/iOS Safari visual run: `EXTERNAL_BLOCKER` (Linux WebKit executed instead)
-- Mobile UI changes (R01-R08): `OUT_OF_SCOPE_READ_ONLY` (handoff only)
-- `coderabbit` CLI local review: `NOT_INSTALLED_ON_HOST`
+- `H20` (Physical ZimaOS + Android validation): **NO-GO**
+- `MS-PH10` (Physical pairing root cause): **ROOT_CAUSE_PENDING**
+- `SB-01` (`features.pair_start_v1` wire adoption in `michi-link`): **SIGNOFF_PENDING**
+- Native macOS/iOS Safari: **NOT_RUN_EXTERNAL_PLATFORM**
+- `READY_FOR_PRODUCTION`: **`false`**
