@@ -7805,12 +7805,11 @@ pub async fn find_track_id_by_content_hash(
     pool: &SqlitePool,
     sha256_hex: &str,
 ) -> Result<Option<Uuid>, DbError> {
-    let row: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM tracks WHERE LOWER(content_hash) = LOWER(?) LIMIT 1",
-    )
-    .bind(sha256_hex)
-    .fetch_optional(pool)
-    .await?;
+    let row: Option<String> =
+        sqlx::query_scalar("SELECT id FROM tracks WHERE LOWER(content_hash) = LOWER(?) LIMIT 1")
+            .bind(sha256_hex)
+            .fetch_optional(pool)
+            .await?;
     Ok(row.and_then(|s| Uuid::parse_str(&s).ok()))
 }
 

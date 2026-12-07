@@ -54,7 +54,9 @@ fn is_valid_sha256_hex(raw: &str) -> bool {
     raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn validate_and_sanitize_filename(raw: &str) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
+fn validate_and_sanitize_filename(
+    raw: &str,
+) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 200 {
         return Err(v1_error(
@@ -714,7 +716,10 @@ pub async fn aircat_push_commit_handler(
         return Err(v1_error(
             StatusCode::CONFLICT,
             "INVALID_SESSION_STATE",
-            &format!("cannot commit session in state '{}'; must be VERIFIED", rec.state),
+            &format!(
+                "cannot commit session in state '{}'; must be VERIFIED",
+                rec.state
+            ),
         ));
     }
 

@@ -111,7 +111,11 @@ async fn setup_hub_harness() -> HubTestHarness {
     let pin_device_token = format!("michi_dev_tok_{}", Uuid::new_v4().simple());
     state
         .token_store
-        .store(&pin_device_token, michi_link::TokenType::Device, pin_device_id)
+        .store(
+            &pin_device_token,
+            michi_link::TokenType::Device,
+            pin_device_id,
+        )
         .await;
 
     // 4. Enrolled Home member session (HTTPS)
@@ -162,6 +166,7 @@ async fn setup_hub_harness() -> HubTestHarness {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_json(
     app: &axum::Router,
     method: Method,
@@ -302,12 +307,19 @@ async fn test_msh01_v02_v06_v09_principal_acl_and_revocation() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(me_pin["principal_id"], format!("device:{}", h.pin_device_id));
+    assert_eq!(
+        me_pin["principal_id"],
+        format!("device:{}", h.pin_device_id)
+    );
     assert_eq!(me_pin["auth_kind"], "pin_device");
     assert_eq!(me_pin["is_admin"], false);
 
     // V03 + V04: PIN device and NonAdminUser cannot access admin routes or ungranted scopes
-    for tok in [&h.pin_device_token, &h.non_admin_token, &h.home_member_token] {
+    for tok in [
+        &h.pin_device_token,
+        &h.non_admin_token,
+        &h.home_member_token,
+    ] {
         let (st_adm, _) = send_json(
             &h.app,
             Method::GET,
@@ -520,7 +532,10 @@ async fn test_msh02_v13_access_request_and_admin_approval_flow() {
     )
     .await;
     assert_eq!(st_req, StatusCode::CREATED);
-    let request_id = req_body["request"]["request_id"].as_str().unwrap().to_string();
+    let request_id = req_body["request"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(
         req_body["request"]["principal_id"],
         format!("user:{}", h.non_admin_id)
@@ -677,7 +692,8 @@ async fn test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_eta
     for i in 0..2500usize {
         let album_idx = i / 50;
         let track_num = (i % 50) + 1;
-        let path = format!("/music/vault/Artist{album_idx:02}/Album{album_idx:02}/t{track_num:02}.flac");
+        let path =
+            format!("/music/vault/Artist{album_idx:02}/Album{album_idx:02}/t{track_num:02}.flac");
         let id = michi_core::track_id_from_path(&path);
         if i == 0 {
             first_track_id = id;
@@ -723,7 +739,10 @@ async fn test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_eta
     assert_eq!(body["tracks"].as_array().unwrap().len(), 50);
     assert_eq!(body["has_more"], true);
     assert_eq!(body["next_cursor"], 1050);
-    assert!(body["catalog_revision"].as_str().unwrap().starts_with("cat-2500-"));
+    assert!(body["catalog_revision"]
+        .as_str()
+        .unwrap()
+        .starts_with("cat-2500-"));
     assert!(body["tracks"][0].get("file_path").is_none());
 
     // Default unbounded GET /api/v1/tracks is safely capped at 500 items
@@ -820,7 +839,11 @@ async fn test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_eta
     let resp = h.app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
-        resp.headers().get("content-type").unwrap().to_str().unwrap(),
+        resp.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "image/png"
     );
     let etag = resp
@@ -1093,8 +1116,14 @@ async fn test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resy
 
     // V27: Emit a sync_state event (Home member lacks sync.read, PIN device has sync.read),
     // followed by a playback_updated event (both have playback.read).
-    let _ = h.state.tx.send(json!({ "type": "sync_state", "secret_marker": "sync_only" }).to_string());
-    let _ = h.state.tx.send(json!({ "type": "playback_updated", "state": "paused" }).to_string());
+    let _ = h
+        .state
+        .tx
+        .send(json!({ "type": "sync_state", "secret_marker": "sync_only" }).to_string());
+    let _ = h
+        .state
+        .tx
+        .send(json!({ "type": "playback_updated", "state": "paused" }).to_string());
 
     let home_first = tokio::time::timeout(Duration::from_secs(3), stream_home.next())
         .await
@@ -1146,7 +1175,10 @@ async fn test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resy
     assert!(home_terminated);
 
     // PIN device stream is STILL alive and receives new events!
-    let _ = h.state.tx.send(json!({ "type": "playback_updated", "marker": "pin_still_alive" }).to_string());
+    let _ = h
+        .state
+        .tx
+        .send(json!({ "type": "playback_updated", "marker": "pin_still_alive" }).to_string());
     let mut saw_pin_alive = false;
     let _ = tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(Ok(bytes)) = stream_pin.next().await {
@@ -1165,7 +1197,10 @@ async fn test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resy
     // V26: Saturate 64-slot SSE buffer with 90 burst events while stream_pin is paused, then drain ->
     // MUST receive explicit `events_lagged` resync notification rather than silent event loss!
     for i in 0..90u32 {
-        let _ = h.state.tx.send(json!({ "type": "playback_updated", "burst": i }).to_string());
+        let _ = h
+            .state
+            .tx
+            .send(json!({ "type": "playback_updated", "burst": i }).to_string());
     }
     tokio::time::sleep(Duration::from_millis(80)).await;
     let mut saw_lagged = false;
@@ -1613,11 +1648,27 @@ async fn test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_se
 
     let rid = Uuid::new_v4();
     for (method, uri, payload) in [
-        (Method::POST, "/api/v1/receivers/pair/start".to_string(), Some(json!({}))),
-        (Method::POST, format!("/api/v1/receivers/{rid}/takeover"), Some(json!({}))),
+        (
+            Method::POST,
+            "/api/v1/receivers/pair/start".to_string(),
+            Some(json!({})),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/receivers/{rid}/takeover"),
+            Some(json!({})),
+        ),
         (Method::DELETE, format!("/api/v1/receivers/{rid}"), None),
-        (Method::POST, format!("/api/v1/receivers/{rid}/stream/test_pcm"), Some(json!({}))),
-        (Method::POST, "/api/v1/rooms".to_string(), Some(json!({ "name": "Studio" }))),
+        (
+            Method::POST,
+            format!("/api/v1/receivers/{rid}/stream/test_pcm"),
+            Some(json!({})),
+        ),
+        (
+            Method::POST,
+            "/api/v1/rooms".to_string(),
+            Some(json!({ "name": "Studio" })),
+        ),
     ] {
         let (st_deny, _) = send_json(
             &h.app,

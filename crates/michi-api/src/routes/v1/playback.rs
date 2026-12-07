@@ -456,9 +456,7 @@ pub async fn playback_control_handler(
         .as_ref()
         .map(|p| p.0.principal_id.clone())
         .unwrap_or_else(|| "anonymous".to_string());
-    let payload_hash = op_id
-        .as_ref()
-        .map(|_| hash_playback_control_payload(&body));
+    let payload_hash = op_id.as_ref().map(|_| hash_playback_control_payload(&body));
 
     if let (Some(ref key), Some(ref hash)) = (&op_id, &payload_hash) {
         match state
@@ -659,7 +657,7 @@ async fn playback_control_execute(
                     )
                 })?;
 
-            let plan = resolve_output(&selection, &state)
+            let plan = resolve_output(&selection, state)
                 .await
                 .map_err(|e| v1_error(StatusCode::BAD_GATEWAY, e.error_code(), &e.to_string()))?;
 

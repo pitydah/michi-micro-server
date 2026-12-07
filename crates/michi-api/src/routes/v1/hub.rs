@@ -290,7 +290,11 @@ pub async fn update_safe_settings_handler(
         match key.as_str() {
             "language" => {
                 let s = val.as_str().ok_or_else(|| {
-                    v1_error(StatusCode::BAD_REQUEST, "INVALID_FIELD", "language must be string")
+                    v1_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_FIELD",
+                        "language must be string",
+                    )
                 })?;
                 if !matches!(s, "en" | "es") {
                     return Err(v1_error(
@@ -303,7 +307,11 @@ pub async fn update_safe_settings_handler(
             }
             "theme" => {
                 let s = val.as_str().ok_or_else(|| {
-                    v1_error(StatusCode::BAD_REQUEST, "INVALID_FIELD", "theme must be string")
+                    v1_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_FIELD",
+                        "theme must be string",
+                    )
                 })?;
                 if !matches!(s, "dark" | "light" | "system") {
                     return Err(v1_error(

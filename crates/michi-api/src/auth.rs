@@ -362,7 +362,12 @@ fn auth_error(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
-fn scope_error(status: StatusCode, code: &str, message: &str, details: serde_json::Value) -> Response {
+fn scope_error(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    details: serde_json::Value,
+) -> Response {
     (
         status,
         Json(json!({
@@ -528,10 +533,7 @@ pub(crate) async fn resolve_principal_from_token(
         };
 
         if let Some(hdrs) = headers {
-            if let Some(hdr_dev) = hdrs
-                .get("X-Michi-Device-Id")
-                .and_then(|h| h.to_str().ok())
-            {
+            if let Some(hdr_dev) = hdrs.get("X-Michi-Device-Id").and_then(|h| h.to_str().ok()) {
                 if !hdr_dev.is_empty() && hdr_dev != member_id {
                     return Err(crate::routes::v1::aircat::aircat_error(
                         StatusCode::FORBIDDEN,
@@ -544,8 +546,10 @@ pub(crate) async fn resolve_principal_from_token(
         }
 
         let home_id = state.home_root_authority.home_id();
-        match crate::routes::v1::aircat::check_home_member_authorization(state, &home_id, &member_id)
-            .await
+        match crate::routes::v1::aircat::check_home_member_authorization(
+            state, &home_id, &member_id,
+        )
+        .await
         {
             crate::routes::v1::aircat::HomeMemberAuthorizationState::Active => {}
             crate::routes::v1::aircat::HomeMemberAuthorizationState::Revoked => {
@@ -589,7 +593,10 @@ pub(crate) async fn resolve_principal_from_token(
                 )
             })?;
         let Some((_, _, _, is_admin)) = user_row else {
-            return Err(auth_error(StatusCode::UNAUTHORIZED, "invalid or expired token"));
+            return Err(auth_error(
+                StatusCode::UNAUTHORIZED,
+                "invalid or expired token",
+            ));
         };
         let kind = if is_admin {
             crate::access::PrincipalAuthKind::AdminUser
@@ -622,7 +629,10 @@ pub(crate) async fn resolve_principal_from_token(
         .await;
     }
 
-    Err(auth_error(StatusCode::UNAUTHORIZED, "invalid or expired token"))
+    Err(auth_error(
+        StatusCode::UNAUTHORIZED,
+        "invalid or expired token",
+    ))
 }
 
 /// V1 authorization policy (MSH01):

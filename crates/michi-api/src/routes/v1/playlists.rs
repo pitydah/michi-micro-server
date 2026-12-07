@@ -43,7 +43,10 @@ fn playlist_etag(id: &Uuid, version: i64) -> String {
     format!("\"pl-{id}-v{version}\"")
 }
 
-fn parse_if_match_version(headers: &HeaderMap, expected_body: Option<i64>) -> Result<Option<i64>, (StatusCode, Json<serde_json::Value>)> {
+fn parse_if_match_version(
+    headers: &HeaderMap,
+    expected_body: Option<i64>,
+) -> Result<Option<i64>, (StatusCode, Json<serde_json::Value>)> {
     let header_ver = if let Some(raw) = headers
         .get(header::IF_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -124,7 +127,10 @@ fn playlist_with_version_json(playlist: &michi_core::Playlist, version: i64) -> 
     val
 }
 
-fn playlist_track_safe_json(pt: &michi_core::PlaylistTrack, track: michi_core::Track) -> serde_json::Value {
+fn playlist_track_safe_json(
+    pt: &michi_core::PlaylistTrack,
+    track: michi_core::Track,
+) -> serde_json::Value {
     let mut val = track_to_safe_json(track);
     if let Some(obj) = val.as_object_mut() {
         obj.insert("entry_id".to_string(), serde_json::json!(pt.id));
@@ -168,7 +174,11 @@ pub async fn playlists_handler(
     };
 
     let mut page_items = Vec::new();
-    for pl in playlists.into_iter().skip(offset as usize).take(limit as usize) {
+    for pl in playlists
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+    {
         let ver = michi_db::get_playlist_version(&state.db, &pl.id)
             .await
             .ok()
@@ -912,7 +922,11 @@ pub async fn export_playlist_m3u_handler(
         playlist
             .name
             .chars()
-            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            })
             .collect::<String>()
     );
     let response = Response::builder()

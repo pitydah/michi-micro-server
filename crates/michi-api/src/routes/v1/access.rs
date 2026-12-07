@@ -162,8 +162,12 @@ pub async fn access_me_handler(
         "MODULE_DISABLED",
         &mut denied_reasons,
     );
-    let can_settings_safe =
-        check_cap(AccessScope::SettingsWriteSafe, true, "", &mut denied_reasons);
+    let can_settings_safe = check_cap(
+        AccessScope::SettingsWriteSafe,
+        true,
+        "",
+        &mut denied_reasons,
+    );
 
     Json(serde_json::json!({
         "schema": "michi.hub.access.me.v1",
@@ -251,7 +255,7 @@ pub async fn create_access_request_handler(
             return Err(v1_error(
                 StatusCode::FORBIDDEN,
                 "ADMIN_SCOPE_NOT_DELEGATABLE",
-                &format!("scope '{}' cannot be delegated via access requests", raw_scope),
+                &format!("scope '{raw_scope}' cannot be delegated via access requests"),
             ));
         }
         requested.insert(scope);
@@ -311,11 +315,8 @@ pub async fn admin_list_grants_handler(
     let presets: Vec<serde_json::Value> = PresetProfile::ALL
         .iter()
         .map(|p| {
-            let scopes: Vec<&'static str> = p
-                .expand_scopes()
-                .into_iter()
-                .map(|s| s.as_str())
-                .collect();
+            let scopes: Vec<&'static str> =
+                p.expand_scopes().into_iter().map(|s| s.as_str()).collect();
             serde_json::json!({
                 "id": p.as_str(),
                 "scopes": scopes,
@@ -393,7 +394,10 @@ fn validate_principal_id(raw: &str) -> Result<String, (StatusCode, Json<serde_js
     Ok(trimmed.to_string())
 }
 
-fn infer_auth_kind(principal_id: &str, supplied: Option<&str>) -> Result<PrincipalAuthKind, (StatusCode, Json<serde_json::Value>)> {
+fn infer_auth_kind(
+    principal_id: &str,
+    supplied: Option<&str>,
+) -> Result<PrincipalAuthKind, (StatusCode, Json<serde_json::Value>)> {
     let inferred = if principal_id.starts_with("home:") {
         PrincipalAuthKind::HomeMember
     } else if principal_id.starts_with("device:") {
@@ -427,10 +431,13 @@ fn infer_auth_kind(principal_id: &str, supplied: Option<&str>) -> Result<Princip
     Ok(inferred)
 }
 
+type ApiError = (StatusCode, Json<serde_json::Value>);
+type ResolvedDelegatedScopes = (BTreeSet<AccessScope>, Option<String>);
+
 fn resolve_delegated_scopes(
     preset_profile: Option<&str>,
     explicit_scopes: &[String],
-) -> Result<(BTreeSet<AccessScope>, Option<String>), (StatusCode, Json<serde_json::Value>)> {
+) -> Result<ResolvedDelegatedScopes, ApiError> {
     let mut set = BTreeSet::new();
     let mut normalized_profile = None;
     if let Some(raw_p) = preset_profile {
@@ -456,7 +463,7 @@ fn resolve_delegated_scopes(
             return Err(v1_error(
                 StatusCode::FORBIDDEN,
                 "ADMIN_SCOPE_NOT_DELEGATABLE",
-                &format!("scope '{}' cannot be granted to a device/non-admin principal", raw),
+                &format!("scope '{raw}' cannot be granted to a device/non-admin principal"),
             ));
         }
         set.insert(scope);
