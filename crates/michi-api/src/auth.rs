@@ -708,6 +708,28 @@ pub async fn v1_auth_middleware(
         }
         crate::access::RoutePolicy::AnyAuthenticated => {}
         crate::access::RoutePolicy::RequireScope(scope) => {
+            if matches!(scope, crate::access::AccessScope::AircatPull)
+                && path.starts_with("/api/v1/aircat/")
+                && path != "/api/v1/aircat/status"
+                && principal.auth_kind != crate::access::PrincipalAuthKind::HomeMember
+            {
+                if request
+                    .headers()
+                    .get(axum::http::header::AUTHORIZATION)
+                    .is_none()
+                {
+                    return auth_error(
+                        StatusCode::UNAUTHORIZED,
+                        "AirCat transfer endpoints require Bearer Home session authentication",
+                    );
+                }
+                return crate::routes::v1::aircat::aircat_error(
+                    StatusCode::FORBIDDEN,
+                    "HOME_SESSION_REQUIRED",
+                    "AirCat transfer endpoints require an authenticated Michi Home session",
+                )
+                .into_response();
+            }
             if !principal.has_scope(scope) {
                 return scope_error(
                     StatusCode::FORBIDDEN,

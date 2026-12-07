@@ -141,19 +141,19 @@ pub async fn playback_state_handler(
             "track_number": t.track_number,
             "disc_number": t.disc_number,
             "stream_url": format!("/api/v1/stream/{}", t.id),
+            // MSH05 / V22: Additive Signal Truth nested inside `current_track` (schema-legal under
+            // frozen `playback-state.schema.json` which enforces top-level `additionalProperties: false`).
+            "signal_truth": {
+                "source_format": t.format.as_str(),
+                "source_sample_rate": t.sample_rate,
+                "source_bit_depth": t.bit_depth,
+                "source_channels": t.channels,
+                "output_selected": snap.output.is_some(),
+                "output_active": is_playing && snap.output.is_some(),
+                "sinks_count": snap.sinks.len(),
+                "transcoding_active": false,
+            },
         })
-    });
-
-    // MSH05 / V22: Additive Signal Truth derived solely from real source metadata and engine state.
-    let signal_truth = serde_json::json!({
-        "source_format": current_track_model.as_ref().map(|t| t.format.as_str()),
-        "source_sample_rate": current_track_model.as_ref().and_then(|t| t.sample_rate),
-        "source_bit_depth": current_track_model.as_ref().and_then(|t| t.bit_depth),
-        "source_channels": current_track_model.as_ref().and_then(|t| t.channels),
-        "output_selected": snap.output.is_some(),
-        "output_active": is_playing && snap.output.is_some(),
-        "sinks_count": snap.sinks.len(),
-        "transcoding_active": false,
     });
 
     // MSH05 / V20: Strictly read-only active queue lookup (never INSERT into queues on GET).
@@ -197,7 +197,6 @@ pub async fn playback_state_handler(
         "playing": is_playing,
         "track_id": track_id,
         "current_track": current_track,
-        "signal_truth": signal_truth,
         "position_ms": position_ms,
         "duration_ms": snap.duration_ms.or_else(|| current_track.as_ref().and_then(|t| t.get("duration_ms")).and_then(|v| v.as_u64())),
         "volume": snap.volume,

@@ -607,8 +607,8 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
     // 8. Playback, queue, events, sessions, players
     if path == "/api/v1/playback/output" {
         return match *method {
-            Method::GET => RoutePolicy::RequireScope(AccessScope::OutputRead),
-            Method::PUT | Method::POST => RoutePolicy::RequireScope(AccessScope::OutputControl),
+            Method::GET => RoutePolicy::RequireScope(AccessScope::PlaybackRead),
+            Method::PUT | Method::POST => RoutePolicy::RequireScope(AccessScope::PlaybackControl),
             _ => RoutePolicy::Deny,
         };
     }

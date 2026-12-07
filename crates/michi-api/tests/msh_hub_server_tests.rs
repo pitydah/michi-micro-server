@@ -1013,9 +1013,14 @@ async fn test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency() {
         "GET /api/v1/playback/state must be strictly read-only and never INSERT into queues"
     );
 
-    // V22: Additive signal_truth present
-    assert!(state_body.get("signal_truth").is_some());
-    assert_eq!(state_body["signal_truth"]["transcoding_active"], false);
+    // V22: Playback state strictly adheres to frozen playback-state.schema.json (no extra top-level
+    // properties; additive signal_truth is nested inside current_track when loaded).
+    assert!(
+        state_body.get("signal_truth").is_none(),
+        "top-level signal_truth would violate frozen playback-state.schema.json"
+    );
+    assert!(state_body.get("current_track").is_some());
+    assert_eq!(state_body["output_health"], "none");
 
     // V21: Idempotency-Key replay returns cached receipt; mismatched payload returns 409
     let (st_1, body_1) = send_json(
