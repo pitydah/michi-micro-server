@@ -365,7 +365,6 @@ function qhEvaluatePinCapability(info) {
   if (apiVer !== 'v1') return 'contract_mismatch';
   return decl === 'enabled' ? 'supported' : 'unknown';
 }
-window.qhEvaluatePinCapability = qhEvaluatePinCapability;
 
 function renderServerInfo() {
   const info = State.serverInfo;
