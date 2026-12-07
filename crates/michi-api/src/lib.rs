@@ -2903,6 +2903,19 @@ fn v1_link_routes() -> Router<AppState> {
             post(routes::v1::modules::lan_policy_handler),
         )
         .route(
+            "/api/v1/hub/summary",
+            get(routes::v1::hub::hub_summary_handler),
+        )
+        .route(
+            "/api/v1/activity/my",
+            get(routes::v1::hub::activity_my_handler),
+        )
+        .route(
+            "/api/v1/settings/safe",
+            get(routes::v1::hub::get_safe_settings_handler)
+                .put(routes::v1::hub::update_safe_settings_handler),
+        )
+        .route(
             "/api/v1/access/me",
             get(routes::v1::access::access_me_handler),
         )

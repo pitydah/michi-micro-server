@@ -13,6 +13,7 @@ pub mod duplicates;
 pub mod events;
 pub mod favorites;
 pub mod history;
+pub mod hub;
 pub mod import;
 pub mod insights;
 pub mod jobs;

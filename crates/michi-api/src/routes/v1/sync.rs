@@ -32,8 +32,63 @@ pub struct UploadInitBody {
     pub uploaded_by: String,
 }
 
+fn sanitize_sync_filename(raw: &str) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 200
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.bytes().any(|b| b.is_ascii_control())
+    {
+        return Err(v1_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_FILENAME",
+            "sync filename must be a clean basename without path separators or traversal",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+async fn check_sync_upload_owner(
+    pool: &sqlx::SqlitePool,
+    file_id: &Uuid,
+    principal: Option<&crate::access::AuthenticatedPrincipal>,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let Some(p) = principal else {
+        return Ok(());
+    };
+    if p.is_admin() {
+        return Ok(());
+    }
+    let owner: Option<String> =
+        sqlx::query_scalar("SELECT uploaded_by FROM sync_uploads WHERE id = ?")
+            .bind(file_id.to_string())
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &e.to_string(),
+                )
+            })?;
+    if let Some(ref owner_id) = owner {
+        if owner_id != &p.principal_id {
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "SESSION_OWNER_MISMATCH",
+                "sync upload session belongs to a different principal",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub async fn sync_upload_init_handler(
     State(state): State<AppState>,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(body): Json<UploadInitBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("sync") {
@@ -43,6 +98,13 @@ pub async fn sync_upload_init_handler(
             "sync module is disabled",
         ));
     }
+    let safe_filename = sanitize_sync_filename(&body.filename)?;
+    // MSH09 / V37: Owner derived strictly from AuthenticatedPrincipal (never trust body uploaded_by/original_path).
+    let verified_owner = principal
+        .as_ref()
+        .map(|p| p.0.principal_id.clone())
+        .unwrap_or_else(|| "unknown".to_string());
+
     // Check if file already exists by hash
     match state
         .sync_manager
@@ -67,11 +129,11 @@ pub async fn sync_upload_init_handler(
     }
 
     let init = michi_sync::UploadInit {
-        filename: body.filename,
-        original_path: body.original_path,
+        filename: safe_filename.clone(),
+        original_path: safe_filename,
         file_size: body.file_size,
         expected_hash: body.expected_hash,
-        uploaded_by: body.uploaded_by,
+        uploaded_by: verified_owner,
     };
 
     let file_id = state
@@ -102,6 +164,7 @@ pub async fn sync_upload_init_handler(
 
 pub async fn sync_upload_chunk_handler(
     State(state): State<AppState>,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Path(file_id): Path<Uuid>,
     Json(chunk): Json<michi_sync::UploadChunk>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
@@ -112,6 +175,7 @@ pub async fn sync_upload_chunk_handler(
             "sync module is disabled",
         ));
     }
+    check_sync_upload_owner(&state.db, &file_id, principal.as_ref().map(|p| &p.0)).await?;
     if chunk.file_id != file_id {
         return Err(v1_error(
             StatusCode::BAD_REQUEST,
@@ -163,6 +227,7 @@ pub async fn sync_upload_chunk_handler(
 
 pub async fn sync_upload_status_handler(
     State(state): State<AppState>,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Path(file_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("sync") {
@@ -172,6 +237,7 @@ pub async fn sync_upload_status_handler(
             "sync module is disabled",
         ));
     }
+    check_sync_upload_owner(&state.db, &file_id, principal.as_ref().map(|p| &p.0)).await?;
     let progress = state
         .sync_manager
         .get_upload_progress(&file_id)
@@ -207,6 +273,7 @@ pub struct UploadFileBody {
 
 pub async fn sync_upload_file_handler(
     State(state): State<AppState>,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(body): Json<UploadFileBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("sync") {
@@ -216,6 +283,11 @@ pub async fn sync_upload_file_handler(
             "sync module is disabled",
         ));
     }
+    let safe_filename = sanitize_sync_filename(&body.filename)?;
+    let verified_owner = principal
+        .as_ref()
+        .map(|p| p.0.principal_id.clone())
+        .unwrap_or_else(|| "unknown".to_string());
     use base64::Engine;
 
     let data = base64::engine::general_purpose::STANDARD
@@ -292,12 +364,12 @@ pub async fn sync_upload_file_handler(
     let file_id = match state
         .sync_manager
         .register_uploaded_file(
-            body.filename,
-            body.original_path,
+            safe_filename.clone(),
+            safe_filename,
             server_path.to_string_lossy().to_string(),
             hash.clone(),
             data.len() as i64,
-            body.uploaded_by,
+            verified_owner,
         )
         .await
     {
@@ -415,8 +487,15 @@ pub async fn sync_playlist_handler(
 
 // ── Existing sync endpoints ───────────────────────────────────────
 
+#[derive(Debug, Deserialize, Default)]
+pub struct ManifestQuery {
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
 pub async fn sync_manifest_handler(
     State(state): State<AppState>,
+    Query(query): Query<ManifestQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("sync") {
         return Err(v1_error(
@@ -435,11 +514,15 @@ pub async fn sync_manifest_handler(
             )
         })?;
 
+    let total = tracks.len();
+    let limit = query.limit.unwrap_or(1000).clamp(1, 1000);
+    let offset = query.offset.unwrap_or(0);
+
     let mut manifest: Vec<serde_json::Value> = Vec::new();
-    let mut max_index: i64 = 0;
+    let mut max_index: i64 = offset as i64;
 
     for (i, (_track_id, _file_path, title, artist, album, duration_ms, artwork_id)) in
-        tracks.into_iter().enumerate()
+        tracks.into_iter().enumerate().skip(offset).take(limit)
     {
         manifest.push(serde_json::json!({
             "track_id": _track_id,
@@ -449,13 +532,17 @@ pub async fn sync_manifest_handler(
             "duration_ms": duration_ms,
             "artwork_id": if artwork_id.is_empty() { None } else { Some(artwork_id) },
         }));
-        max_index = i as i64;
+        max_index = (i as i64) + 1;
     }
 
+    let has_more = offset.saturating_add(manifest.len()) < total;
     Ok(Json(serde_json::json!({
         "tracks": manifest,
-        "total": manifest.len(),
-        "cursor": max_index + 1,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": has_more,
+        "cursor": max_index,
     })))
 }
 

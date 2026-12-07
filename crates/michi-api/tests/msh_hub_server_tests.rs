@@ -1495,3 +1495,240 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
         assert_eq!(ro_body["reason"], "MUSIC_ROOT_READ_ONLY");
     }
 }
+
+#[tokio::test]
+async fn test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_settings_cas() {
+    let h = setup_hub_harness().await;
+    let loopback: SocketAddr = "127.0.0.1:40040".parse().unwrap();
+    let home_pid = format!("home:{}", h.home_member_id);
+
+    // V37 + V40: Sync upload init ignores spoofed uploaded_by and isolates status/activity to owner
+    let (st_init, init_body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/v1/sync/upload/init",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "own_sync.flac",
+            "original_path": "/secret/spoofed/path.flac",
+            "file_size": 1024,
+            "expected_hash": "a".repeat(64),
+            "uploaded_by": "spoofed-other-user",
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_init, StatusCode::OK);
+    let file_id = init_body["file_id"].as_str().unwrap().to_string();
+
+    // Cross-principal status check is DENIED (403 SESSION_OWNER_MISMATCH)
+    let (st_cross, cross_body) = send_json(
+        &h.app,
+        Method::GET,
+        &format!("/api/v1/sync/upload/{file_id}/status"),
+        Some(&h.pin_device_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_cross, StatusCode::FORBIDDEN);
+    assert_eq!(cross_body["error"]["code"], "SESSION_OWNER_MISMATCH");
+
+    // V40: /api/v1/activity/my returns Home member's own sync upload, and empty for PIN device
+    let (st_act_home, act_home) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/activity/my",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_act_home, StatusCode::OK);
+    assert_eq!(act_home["sync_uploads"].as_array().unwrap().len(), 1);
+
+    let (st_act_pin, act_pin) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/activity/my",
+        Some(&h.pin_device_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_act_pin, StatusCode::OK);
+    assert_eq!(act_pin["sync_uploads"].as_array().unwrap().len(), 0);
+
+    // V39: GET /api/v1/hub/summary returns sanitized DTO without host paths or secrets
+    let (st_sum, sum_body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/hub/summary",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_sum, StatusCode::OK);
+    assert_eq!(sum_body["schema"], "michi.hub.summary.v1");
+    let raw_sum = serde_json::to_string(&sum_body).unwrap();
+    assert!(!raw_sum.contains("music_paths") && !raw_sum.contains("/tmp/"));
+
+    // V38: Grant `music_control` -> can read receivers/rooms, CANNOT pair/takeover/delete/test_pcm or create rooms
+    let (st_mc, _) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{home_pid}"),
+        Some(&h.admin_token),
+        Some(json!({ "preset_profile": "music_control" })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_mc, StatusCode::OK);
+
+    let (st_recv_get, _) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/receivers",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_recv_get, StatusCode::OK);
+
+    let rid = Uuid::new_v4();
+    for (method, uri, payload) in [
+        (Method::POST, "/api/v1/receivers/pair/start".to_string(), Some(json!({}))),
+        (Method::POST, format!("/api/v1/receivers/{rid}/takeover"), Some(json!({}))),
+        (Method::DELETE, format!("/api/v1/receivers/{rid}"), None),
+        (Method::POST, format!("/api/v1/receivers/{rid}/stream/test_pcm"), Some(json!({}))),
+        (Method::POST, "/api/v1/rooms".to_string(), Some(json!({ "name": "Studio" }))),
+    ] {
+        let (st_deny, _) = send_json(
+            &h.app,
+            method,
+            &uri,
+            Some(&h.home_member_token),
+            payload,
+            true,
+            Some(loopback),
+            &[],
+        )
+        .await;
+        assert_eq!(st_deny, StatusCode::FORBIDDEN, "expected 403 on {uri}");
+    }
+
+    // V41: Grant `limited_manage` -> can read/update whitelisted safe settings with CAS,
+    // rejects security/auth/network fields (403 FIELD_NOT_DELEGATABLE) and stale revisions (409)!
+    let (st_lm, _) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{home_pid}"),
+        Some(&h.admin_token),
+        Some(json!({ "preset_profile": "limited_manage" })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_lm, StatusCode::OK);
+
+    let (st_get_safe, safe_body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/settings/safe",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_get_safe, StatusCode::OK);
+    let rev1 = safe_body["revision"].as_str().unwrap().to_string();
+
+    // Non-delegatable field rejected with 403 FIELD_NOT_DELEGATABLE
+    let (st_bad_field, bad_field_body) = send_json(
+        &h.app,
+        Method::PUT,
+        "/api/v1/settings/safe",
+        Some(&h.home_member_token),
+        Some(json!({
+            "expected_revision": rev1,
+            "settings": { "dev_mode": true }
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_bad_field, StatusCode::FORBIDDEN);
+    assert_eq!(bad_field_body["error"]["code"], "FIELD_NOT_DELEGATABLE");
+
+    // Stale revision rejected with 409 SETTINGS_REVISION_CONFLICT
+    let (st_stale, stale_body) = send_json(
+        &h.app,
+        Method::PUT,
+        "/api/v1/settings/safe",
+        Some(&h.home_member_token),
+        Some(json!({
+            "expected_revision": "safe-0000000000000000",
+            "settings": { "theme": "light" }
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_stale, StatusCode::CONFLICT);
+    assert_eq!(stale_body["error"]["code"], "SETTINGS_REVISION_CONFLICT");
+
+    // Valid whitelisted update with matching CAS revision succeeds!
+    let (st_ok_safe, ok_safe_body) = send_json(
+        &h.app,
+        Method::PUT,
+        "/api/v1/settings/safe",
+        Some(&h.home_member_token),
+        Some(json!({
+            "expected_revision": rev1,
+            "settings": { "theme": "light", "language": "es" }
+        })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_ok_safe, StatusCode::OK);
+    assert_eq!(ok_safe_body["settings"]["theme"], "light");
+    assert_eq!(ok_safe_body["settings"]["language"], "es");
+    assert_ne!(ok_safe_body["revision"].as_str().unwrap(), rev1);
+
+    // Full admin /api/v1/settings remains FORBIDDEN even with limited_manage
+    let (st_full_set, _) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/settings",
+        Some(&h.home_member_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_full_set, StatusCode::FORBIDDEN);
+}
