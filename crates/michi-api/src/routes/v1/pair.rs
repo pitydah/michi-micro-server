@@ -18,6 +18,14 @@ use michi_link::{
     DeviceEntry, TokenType,
 };
 
+/// Returns a deterministic, non-reversible 8-hex-char pseudonym (`id#<8hex>`) for structured
+/// pairing-boundary diagnostics. Never returns raw session IDs, client IDs, PINs, or tokens.
+pub fn pseudonymize_boundary_id(raw: &str) -> String {
+    let digest = hash_token(raw);
+    let prefix: String = digest.chars().take(8).collect();
+    format!("id#{prefix}")
+}
+
 /// Maximum number of active pending pairing sessions admitted concurrently (fail-closed).
 /// Active sessions are NEVER silently evicted to admit new sessions (S731-03).
 pub const MAX_PAIRING_DISPLAY_ENTRIES: usize = 64;
@@ -691,6 +699,15 @@ pub async fn link_pair_start(
         legacy.insert(response.session_id.to_string(), pin);
     }
     emit_pairing_session_event(&state, "started", response.session_id);
+    tracing::info!(
+        target: "michi_pairing_boundary",
+        phase = "pin_start",
+        route = "/api/v1/pair/start",
+        status = 200u16,
+        session_ref = %pseudonymize_boundary_id(&response.session_id.to_string()),
+        client_ref = %pseudonymize_boundary_id(&body.michi_id),
+        "pairing boundary transition"
+    );
     tracing::debug!(
         device = %body.device_name,
         session = %response.session_id,
@@ -880,6 +897,15 @@ pub async fn link_pair_confirm(
         .await
         .finalize_confirm(&body.session_id, true);
     emit_pairing_session_event(&state, "confirmed", body.session_id);
+    tracing::info!(
+        target: "michi_pairing_boundary",
+        phase = "pin_confirm",
+        route = "/api/v1/pair/confirm",
+        status = 200u16,
+        session_ref = %pseudonymize_boundary_id(&body.session_id.to_string()),
+        client_ref = %pseudonymize_boundary_id(session.client_michi_id.as_deref().unwrap_or("unknown")),
+        "pairing boundary transition"
+    );
 
     Ok(Json(PairConfirmResponse {
         token: device_token,
@@ -996,6 +1022,14 @@ pub async fn cancel_pairing_session_handler(
         Ok((wiped_pin, _, _, _)) => {
             clear_legacy_observers_for_session(&state, session_id, Some(&wiped_pin)).await;
             emit_pairing_session_event(&state, "cancelled", session_id);
+            tracing::info!(
+                target: "michi_pairing_boundary",
+                phase = "pin_cancel",
+                route = "/api/v1/pair/sessions/:id/cancel",
+                status = 200u16,
+                session_ref = %pseudonymize_boundary_id(&session_id.to_string()),
+                "pairing boundary transition"
+            );
             Ok((
                 no_store_admin_headers(),
                 Json(serde_json::json!({
@@ -1880,4 +1914,28 @@ pub async fn qr_claim_handler(
         "server_id": state.server_id(),
         "pairing_code": qr_str,
     })))
+}
+
+#[cfg(test)]
+mod k21_boundary_observability_tests {
+    use super::pseudonymize_boundary_id;
+
+    #[test]
+    fn test_pseudonymize_boundary_id_is_deterministic_fixed_and_redacts_secrets() {
+        let secret_token = "michi_home_super_secret_token_value_123456";
+        let raw_pin = "042819";
+        let p1 = pseudonymize_boundary_id(secret_token);
+        let p2 = pseudonymize_boundary_id(secret_token);
+        assert_eq!(p1, p2);
+        assert!(p1.starts_with("id#"));
+        assert_eq!(p1.len(), 11); // "id#" + 8 hex chars
+        assert!(!p1.contains("michi_home"));
+        assert!(!p1.contains("secret"));
+
+        let pin_p = pseudonymize_boundary_id(raw_pin);
+        assert!(pin_p.starts_with("id#"));
+        assert_eq!(pin_p.len(), 11);
+        assert!(!pin_p.contains(raw_pin));
+        assert_ne!(p1, pin_p);
+    }
 }

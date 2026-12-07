@@ -2209,6 +2209,15 @@ pub async fn home_enrollment_request_handler(
         })
         .to_string(),
     );
+    tracing::info!(
+        target: "michi_pairing_boundary",
+        phase = "home_request",
+        route = "/api/v1/home/enrollment/request",
+        status = 202u16,
+        request_ref = %crate::routes::v1::pair::pseudonymize_boundary_id(&request_id.to_string()),
+        client_ref = %crate::routes::v1::pair::pseudonymize_boundary_id(&body.client_michi_id),
+        "pairing boundary transition"
+    );
 
     Ok((
         StatusCode::ACCEPTED,
@@ -2457,6 +2466,15 @@ pub async fn home_enrollment_approve_handler(
         })
         .to_string(),
     );
+    tracing::info!(
+        target: "michi_pairing_boundary",
+        phase = "home_approve",
+        route = "/api/v1/home/enrollment/:id/approve",
+        status = 200u16,
+        request_ref = %crate::routes::v1::pair::pseudonymize_boundary_id(&request_id.to_string()),
+        client_ref = %crate::routes::v1::pair::pseudonymize_boundary_id(&membership.device_michi_id),
+        "pairing boundary transition"
+    );
 
     Ok(Json(michi_identity::HomeEnrollmentApproveResponse {
         request_id,
@@ -2506,6 +2524,14 @@ pub async fn home_enrollment_reject_handler(
             "request_id": request_id,
         })
         .to_string(),
+    );
+    tracing::info!(
+        target: "michi_pairing_boundary",
+        phase = "home_reject",
+        route = "/api/v1/home/enrollment/:id/reject",
+        status = 200u16,
+        request_ref = %crate::routes::v1::pair::pseudonymize_boundary_id(&request_id.to_string()),
+        "pairing boundary transition"
     );
     Ok(Json(serde_json::json!({
         "request_id": request_id,

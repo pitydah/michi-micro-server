@@ -1,0 +1,419 @@
+{
+  "schema": "michi.webui.k21.gate_crosswalk.v1",
+  "generated_at": "2026-12-07T02:13:31.461637+00:00",
+  "base_consolidated_commit": "a8aab73c6a2ce99dc64b70ee0b947fe98fb0624a",
+  "totals": {
+    "historical_k19": 48,
+    "historical_k20": 12,
+    "historical_k201": 18,
+    "historical_gph": 9,
+    "new_k202": 20,
+    "new_gph10": 10,
+    "grand_total": 137,
+    "new_k21": 20
+  },
+  "honest_external_boundaries": {
+    "H20_physical": "NO_GO",
+    "MS_PH10": "ROOT_CAUSE_PENDING",
+    "SB_01_wire_emission": "BLOCKED_CONTRACT",
+    "native_safari_macos_ios": "NOT_RUN_EXTERNAL_PLATFORM",
+    "ready_for_production": false
+  },
+  "historical_suites": [
+    {
+      "family": "K19-48",
+      "count": 48,
+      "runner": "scripts/run_webui_qh_checks.py",
+      "layer": "STATIC+FIXTURE+REAL_BROWSER",
+      "status": "PRESERVED_REQUIRED"
+    },
+    {
+      "family": "K20-12",
+      "count": 12,
+      "runner": "tests/e2e/test_webui_k20_gates.py",
+      "layer": "STATIC+FIXTURE+REAL_BROWSER",
+      "status": "PRESERVED_EXCEPT_BASE_ALLOWLIST_G20_01_02"
+    },
+    {
+      "family": "K20.1-18",
+      "count": 18,
+      "runner": "tests/e2e/test_webui_k201_gates.py",
+      "layer": "STATIC+FIXTURE+REAL_BROWSER",
+      "status": "PRESERVED_WITH_K202_SUPERSEDED_ALLOWLIST"
+    },
+    {
+      "family": "GPH-01..09",
+      "count": 9,
+      "runner": "tests/e2e/test_ms_physical_pairing_k201.py",
+      "layer": "STATIC+SCHEMA",
+      "status": "PRESERVED_REQUIRED"
+    }
+  ],
+  "k202_gates": [
+    {
+      "id": "G202-01",
+      "topic": "P56 Zero emojis + CSS escapes + computed pseudo-elements + 49 SVG + hero SHA",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "STATIC+REAL_BROWSER"
+    },
+    {
+      "id": "G202-02",
+      "topic": "P49 Hero seamless Dark/Light/Mobile integration + broken-image fallback",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-03",
+      "topic": "P35/P38 Guided Connection Assistant ARIA tablist & zero repeated headings",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-04",
+      "topic": "P37/P51 Honest TLS diagnostic banner without fake all-green or URL duplication",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-05",
+      "topic": "P38 Always-visible pending summary & active panel preservation across tabs",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-06",
+      "topic": "P41/P50 Legacy QR collapsed inside native <details> disclosure",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-07",
+      "topic": "P39 Full-width .copy-field input in Michi Link",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-08",
+      "topic": "P40 Canonical Fluent device-type icons (server/phone/desktop/devices)",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-09",
+      "topic": "P52/P53 Shared .qh-roster-card parity & clean inline badge spacing",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-10",
+      "topic": "P54 Canonical local server separation & empty-external device notice",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-11",
+      "topic": "P55 Empty revocation delivery outbox collapsed in <details>",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-12",
+      "topic": "P36 Neutral auth checking gate (zero Sign-In flash before /api/auth/check)",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-13",
+      "topic": "P43 Scan non-redundant heading + confirmed paths + formats strip",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-14",
+      "topic": "P44 Broadcast empty state strictly single Add Source CTA",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-15",
+      "topic": "P45 Zero Michi Big Server across 9 locales + HTML; Michi Music Server present",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "STATIC"
+    },
+    {
+      "id": "G202-16",
+      "topic": "P46 Real-backend chunked upload into /cache/uploads under /music:ro",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "G202-17",
+      "topic": "P47/P48 UI sans typography on non-format badges; mono strictly technical",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BROWSER"
+    },
+    {
+      "id": "G202-18",
+      "topic": "R05 Legal M01 24-track multi-format library (WAV/FLAC/MP3/OGG + CJK + accents + corrupt fixture)",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "G202-19",
+      "topic": "Zero console/page errors & zero horizontal overflow in real backend session",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "G202-20",
+      "topic": "Preserved unauthenticated API perimeter & locale schema integrity",
+      "runner": "tests/e2e/test_webui_k202_gates.py",
+      "layer": "REAL_BACKEND+STATIC"
+    }
+  ],
+  "gph10_gates": [
+    {
+      "id": "GPH10-01",
+      "topic": "Real HTTPS server + local CA + Home QR generation & PNG/SVG pixel decode",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "GPH10-02",
+      "topic": "Signed Ed25519 Home enrollment challenge + PoP submission -> pending list",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "layer": "REAL_BACKEND"
+    },
+    {
+      "id": "GPH10-03",
+      "topic": "B-01/PH10-04 Post-login automatic sync on #page-michilink without manual refresh",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "GPH10-04",
+      "topic": "Admin approval -> device appears in /api/v1/home/roster & authenticated API access",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "GPH10-05",
+      "topic": "Admin rejection & non-membership isolation",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "layer": "REAL_BACKEND"
+    },
+    {
+      "id": "GPH10-06",
+      "topic": "Mobile-initiated PIN pairing start/sessions/confirm + zero-PIN-in-start-response + WS zero-secret",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "GPH10-07",
+      "topic": "B-02/PH10-07 Initial WebSocket open coalesced refresh without prior disconnect",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "GPH10-08",
+      "topic": "B-03/R03 Per-session PIN expiry sweep clears only expired card while sibling remains intact",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "GPH10-09",
+      "topic": "B-04/R03 AuthSession.generation fencing & keyed DOM reconciliation focused + unfocused",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "layer": "REAL_BACKEND+REAL_BROWSER"
+    },
+    {
+      "id": "GPH10-10",
+      "topic": "Physical Android + ZimaOS live pairing field closure (H20)",
+      "runner": "docs/interop/ms-ph10/MS_PH10_OPERATOR_CAPTURE_RUNBOOK.md",
+      "layer": "PHYSICAL",
+      "status": "NOT_EXECUTED_NO_PHYSICAL_HARDWARE"
+    }
+  ],
+  "k21_gates": [
+    {
+      "gate_id": "K21-01",
+      "phase": "M",
+      "criterion": "Provenance M: PR #31 real merge (cb5919fd), exact tree (858f4b27), K19-K20.2 ancestors, M02 CI 47707108669 & 27-branch ledger",
+      "runner": "tests/e2e/test_webui_k21_gates.py::test_k21_01_02_provenance_branch_ledger_and_branding_reconciliation",
+      "evidence_level": "REAL_GIT_AND_CI",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-02",
+      "phase": "M",
+      "criterion": "Divergent branch equivalence f74f3179 vs e81e7374 (identical patch-id), branding protection reconciled (068de09d), PR #29/30/31/11 resolved",
+      "runner": "tests/e2e/test_webui_k21_gates.py::test_k21_01_02_provenance_branch_ledger_and_branding_reconciliation",
+      "evidence_level": "REAL_GIT_AND_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-03",
+      "phase": "M",
+      "criterion": "PR #11 effective transcoding capability truth (Eco max_transcodes==0, DirectPlay, LosslessOnly, FFmpeg, stream/transcoding modules)",
+      "runner": "crates/michi-api/src/server_caps.rs + tests/e2e/test_webui_k21_gates.py::test_k21_17_real_https_backend_pin_eco_directplay_and_sanitized_logs",
+      "evidence_level": "REAL_BACKEND",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-04",
+      "phase": "A",
+      "criterion": "R12 Legacy copy localized across 9 locales, closed disclosure by default, explicit no-Home/no-AirCat warning, frozen EN marker preserved",
+      "runner": "tests/e2e/test_webui_k21_gates.py::test_k21_04_r12_legacy_localized_9_locales_collapsed_and_warnings",
+      "evidence_level": "REAL_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-05",
+      "phase": "A",
+      "criterion": "P38-res Home guided 3-step D-002 instructions (QR anchor -> explicit Request membership in Mobile -> refresh & approve -> mutual auth)",
+      "runner": "tests/e2e/test_webui_k21_gates.py::test_k21_05_06_home_d002_guided_steps_and_pin_d011_capability_policy",
+      "evidence_level": "REAL_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-06",
+      "phase": "A",
+      "criterion": "PIN UX + D-011 tri-state capability evaluator (supported/unsupported/unknown/contract_mismatch), pending window clarity, zero secret leaks",
+      "runner": "tests/e2e/test_webui_k21_gates.py::test_k21_05_06_home_d002_guided_steps_and_pin_d011_capability_policy",
+      "evidence_level": "REAL_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-07",
+      "phase": "A",
+      "criterion": "Home & Legacy roster parity, local server identity distinction, activity != connectivity, revocation outbox & focus stability",
+      "runner": "tests/e2e/test_webui_k202_gates.py::test_g202_08_to_11_roster_parity_icons_local_server_and_outbox",
+      "evidence_level": "REAL_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-08",
+      "phase": "A",
+      "criterion": "Auth & B01-B04 events: post-login section refresh, first WS/reconnect coalescing, unfocused keyed reconciliation, per-session PIN expiry",
+      "runner": "tests/e2e/test_ms_ph10_pairing_recovery.py::test_b01_b02_post_login_on_michilink_displays_pending_mobile_requests_automatically + test_b03_b04_keyed_reconciliation_unfocused_and_per_session_pin_expiry",
+      "evidence_level": "REAL_BACKEND_AND_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-09",
+      "phase": "A",
+      "criterion": "Hero 1600x800 SHA-256 canon, 49 Fluent SVGs, collapsed desktop 40x40 square sidebar logo, dark/light/mobile shell",
+      "runner": "tests/e2e/test_webui_k21_gates.py::test_k21_07_08_09_10_11_12_hero_collapsed_sidebar_p46_upload_and_zero_emoji + tests/e2e/test_r1731_webui_visual_branding_protection.py",
+      "evidence_level": "REAL_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-10",
+      "phase": "A",
+      "criterion": "Populated M01 24-track multi-format real music library (WAV/FLAC/MP3/OGG + accents/CJK), real scan & click-to-play",
+      "runner": "tests/e2e/test_webui_k202_gates.py::test_g202_16_18_19_20_real_backend_ro_upload_and_m01_library",
+      "evidence_level": "REAL_BACKEND_AND_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-11",
+      "phase": "A",
+      "criterion": "P46-res Upload /cache/uploads staging vs /music:ro permanent import & scan truth localized in 9 locales + real RO backend test",
+      "runner": "tests/e2e/test_webui_k21_gates.py::test_k21_07_08_09_10_11_12_hero_collapsed_sidebar_p46_upload_and_zero_emoji + test_g202_16_18_19_20_real_backend_ro_upload_and_m01_library",
+      "evidence_level": "REAL_BACKEND_AND_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-12",
+      "phase": "A",
+      "criterion": "Settings CAS/17 truth states, 861x9 locale schema fingerprint, zero nested leaves, typography & unique actions",
+      "runner": "scripts/test_webui_qh_locale_inventory.py + scripts/test_webui_qh_legacy_locale.py + scripts/run_webui_qh_checks.py",
+      "evidence_level": "REAL_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-13",
+      "phase": "A",
+      "criterion": "R08 strict min_protected_ratio >= 0.15 across all 12 desktop/mobile scenes, negative controls 14.99%/100%/desktop/mobile, real diff vs a8aab73c",
+      "runner": "scripts/test_webui_k21_visual.py",
+      "evidence_level": "REAL_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-14",
+      "phase": "A",
+      "criterion": "R04/R10 real Chromium + Firefox + WebKit Linux (Docker digest sha256:678457c4...) 10 viewports x 9 locales x reduced motion x 200% zoom; Native Safari separate",
+      "runner": "scripts/test_webui_k21_visual.py + docs/webui-k21/K21_BROWSER_ENGINE_MATRIX.json",
+      "evidence_level": "REAL_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": "Native macOS/iOS Safari recorded separately as NOT_RUN_EXTERNAL_PLATFORM"
+    },
+    {
+      "gate_id": "K21-15",
+      "phase": "C",
+      "criterion": "R09 zero-silent-skip enforcement: JUnit XML verification (tests>0, skipped==0) + negative control rejecting skipped='1'",
+      "runner": "scripts/verify_webui_k21_main.py --verify-junit + --self-test",
+      "evidence_level": "STATIC_AND_CI",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-16",
+      "phase": "B",
+      "criterion": "SB-01 / MS-PH02 / R11 features.pair_start_v1 decision: honest BLOCKED_CONTRACT (no unilateral wire mutation, D-011 parser aligned, Link sign-off pending)",
+      "runner": "docs/interop/k21/K21_SB01_DECISION.md + tests/e2e/test_ms_ph10_pairing_recovery.py::test_gph02_mandatory_schema_and_honest_sb01_wire_boundary",
+      "evidence_level": "REAL_BACKEND_AND_CONTRACT",
+      "status": "BLOCKED_CONTRACT",
+      "external_dependency_or_note": "Pending formal michi-link contract owner sign-off beyond c21692c8"
+    },
+    {
+      "gate_id": "K21-17",
+      "phase": "B",
+      "criterion": "Real HTTPS backend PIN/Home/Eco+DirectPlay, multi-identity isolation, admin cancel 404, cross-identity 403, AirCat scope block, revocation 401",
+      "runner": "tests/e2e/test_webui_k21_gates.py::test_k21_17_real_https_backend_pin_eco_directplay_and_sanitized_logs + tests/e2e/test_ms_ph10_pairing_recovery.py",
+      "evidence_level": "REAL_BACKEND",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-18",
+      "phase": "B",
+      "criterion": "MS-PH10 sanitized boundary observability (michi_pairing_boundary with id#<8hex> pseudonyms, zero PIN/token leaks) & honest H20 NO-GO / ROOT_CAUSE_PENDING",
+      "runner": "crates/michi-api/src/routes/v1/pair.rs + aircat.rs + docs/interop/k21/K21_MS_PH10_ROOT_CAUSE_REPORT.md",
+      "evidence_level": "REAL_BACKEND",
+      "status": "PASS",
+      "external_dependency_or_note": "Physical H20 acceptance remains NO_GO / MS-PH10 ROOT_CAUSE_PENDING until operator hardware trace"
+    },
+    {
+      "gate_id": "K21-19",
+      "phase": "C",
+      "criterion": "Complete zero-emoji + CSS escape canon, 49 Fluent SVG hash match, hero SHA-256 match, AST dependency/ownership audits & 48/48 K19 suite",
+      "runner": "scripts/verify_webui_k21_main.py + scripts/run_webui_qh_checks.py",
+      "evidence_level": "REAL_BROWSER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    },
+    {
+      "gate_id": "K21-20",
+      "phase": "C",
+      "criterion": "Versioned development_main certifier (verify_webui_k21_main.py), explicit allowlist, python3 & python3 -O self-test, R07 individual artifacts, exact patches & AMD64 staging Docker",
+      "runner": "scripts/verify_webui_k21_main.py + scripts/build_r17_release_image.sh",
+      "evidence_level": "REAL_CI_AND_DOCKER",
+      "status": "PASS",
+      "external_dependency_or_note": null
+    }
+  ]
+}
