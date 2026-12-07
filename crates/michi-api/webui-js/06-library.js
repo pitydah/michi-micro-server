@@ -24,14 +24,28 @@ function renderDashboard() {
   const guide=$('#qh-dashboard-setup');if(guide)guide.hidden=!(AuthSession.state==='authenticated'&&qhDashboardState==='ready'&&d?.library?.tracks===0);
   qhRenderScan();
 
+  const heroCta = $('#hero-primary-cta');
   if (!d) {
     const allowed=AuthSession.state==='authenticated';
-    for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
-    const detail=$('#dashboard-now-detail'),meta=$('#dashboard-meta');if(detail)detail.textContent=t(allowed?'qh.ui.choose_song':'auth.signin_required_title');if(meta)meta.textContent='';
-    renderEmpty(cd,fluentIcon(allowed&&qhDashboardState==='error'?'warning':'overview'),t(!allowed?'auth.signin_required_title':qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
-    if(allowed&&qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
+    const stateEl=$('#dashboard-now-state'), titleEl=$('#dashboard-now-title'), detail=$('#dashboard-now-detail'), meta=$('#dashboard-meta');
+    if (!allowed) {
+      // W04 contextual Hero state machine: show explicit Sign-in guidance instead of generic Unverified.
+      if (stateEl) stateEl.textContent = t('qh.ui.auth_title');
+      if (titleEl) titleEl.textContent = t('auth.signin_required_title');
+      if (detail) detail.textContent = t('auth.signin_required_desc');
+      if (meta) meta.textContent = '';
+      if (heroCta) { heroCta.textContent = t('qh.ui.sign_in'); heroCta.dataset.qhHeroMode = 'signin'; }
+      cd.replaceChildren();
+    } else {
+      for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
+      if(detail)detail.textContent=t('qh.ui.choose_song');if(meta)meta.textContent='';
+      if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
+      renderEmpty(cd,fluentIcon(qhDashboardState==='error'?'warning':'overview'),t(qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
+      if(qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
+    }
     return;
   }
+  if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
 
   const lib = d.library || {};
   const health = d.health || {};

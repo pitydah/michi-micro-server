@@ -1427,6 +1427,7 @@ function qhRenderShell() {
   const next = qhPlayerMode(currentSection, wide, !!State.currentTrack, qhPlayerChoice);
   document.body.dataset.qhSection = currentSection;
   document.body.dataset.qhPlayer = next;
+  document.body.dataset.qhHasTrack = State.currentTrack ? 'true' : 'false';
   const canPlay = typeof qhCanTogglePlayback === 'function'
     ? qhCanTogglePlayback()
     : (AuthSession.state === 'authenticated' && (typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget !== 'server' || ServerPlayback.playing !== null) && !!State.currentTrack);
@@ -2222,14 +2223,28 @@ function renderDashboard() {
   const guide=$('#qh-dashboard-setup');if(guide)guide.hidden=!(AuthSession.state==='authenticated'&&qhDashboardState==='ready'&&d?.library?.tracks===0);
   qhRenderScan();
 
+  const heroCta = $('#hero-primary-cta');
   if (!d) {
     const allowed=AuthSession.state==='authenticated';
-    for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
-    const detail=$('#dashboard-now-detail'),meta=$('#dashboard-meta');if(detail)detail.textContent=t(allowed?'qh.ui.choose_song':'auth.signin_required_title');if(meta)meta.textContent='';
-    renderEmpty(cd,fluentIcon(allowed&&qhDashboardState==='error'?'warning':'overview'),t(!allowed?'auth.signin_required_title':qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
-    if(allowed&&qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
+    const stateEl=$('#dashboard-now-state'), titleEl=$('#dashboard-now-title'), detail=$('#dashboard-now-detail'), meta=$('#dashboard-meta');
+    if (!allowed) {
+      // W04 contextual Hero state machine: show explicit Sign-in guidance instead of generic Unverified.
+      if (stateEl) stateEl.textContent = t('qh.ui.auth_title');
+      if (titleEl) titleEl.textContent = t('auth.signin_required_title');
+      if (detail) detail.textContent = t('auth.signin_required_desc');
+      if (meta) meta.textContent = '';
+      if (heroCta) { heroCta.textContent = t('qh.ui.sign_in'); heroCta.dataset.qhHeroMode = 'signin'; }
+      cd.replaceChildren();
+    } else {
+      for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
+      if(detail)detail.textContent=t('qh.ui.choose_song');if(meta)meta.textContent='';
+      if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
+      renderEmpty(cd,fluentIcon(qhDashboardState==='error'?'warning':'overview'),t(qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
+      if(qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
+    }
     return;
   }
+  if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
 
   const lib = d.library || {};
   const health = d.health || {};
@@ -7088,7 +7103,7 @@ window.rateTrack = rateTrack;
 const QH_STATIC_ACTIONS=Object.freeze({
   'toggle-navigation-false': function(event) { toggleNavigation(false); },
   'show-section-dashboard': function(event) { showSection('dashboard'); },
-  'show-section-library': function(event) { showSection('library'); },
+  'show-section-library': function(event) { if (event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.qhHeroMode === 'signin') { openAuthModal(); return; } showSection('library'); },
   'show-section-playlists': function(event) { showSection('playlists'); },
   'show-section-broadcast': function(event) { showSection('broadcast'); },
   'show-section-scan': function(event) { showSection('scan'); },
@@ -7154,7 +7169,7 @@ const QH_STATIC_ACTIONS=Object.freeze({
   'toggle-output-target': function(event) { toggleOutputTarget(); },
   'toggle-shuffle': function(event) { toggleShuffle(); },
   'toggle-repeat': function(event) { toggleRepeat(); },
-  'submit-auth': function(event) { submitAuth(); },
+  'submit-auth': function(event) { if (event && typeof event.preventDefault === 'function') event.preventDefault(); submitAuth(); },
   'handle-logout': function(event) { handleLogout(); },
   'close-receiver-diagnostics-modal': function(event) { closeReceiverDiagnosticsModal(); },
 
@@ -7211,6 +7226,31 @@ const QH_STATIC_ACTIONS=Object.freeze({
 const qhStaticBound=new WeakMap();
 function qhBindStaticActions(){
   if(typeof bindMichiHomeQrControls==='function')bindMichiHomeQrControls();
+  const authForm=document.getElementById('auth-form-container');
+  if(authForm&&authForm.tagName==='FORM'&&!qhStaticBound.has(authForm)){
+    authForm.addEventListener('submit',function(event){event.preventDefault();if(typeof submitAuth==='function')submitAuth();});
+    qhStaticBound.set(authForm,new Set(['submit']));
+  }
+  const settingsRail=document.querySelector('.settings-rail[role="tablist"]');
+  if(settingsRail&&!qhStaticBound.has(settingsRail)){
+    settingsRail.addEventListener('keydown',function(event){
+      const tabs=Array.from(settingsRail.querySelectorAll('[role="tab"]'));
+      const idx=tabs.indexOf(document.activeElement);
+      if(idx===-1||!tabs.length)return;
+      let next=-1;
+      if(event.key==='ArrowDown'||event.key==='ArrowRight')next=(idx+1)%tabs.length;
+      else if(event.key==='ArrowUp'||event.key==='ArrowLeft')next=(idx-1+tabs.length)%tabs.length;
+      else if(event.key==='Home')next=0;
+      else if(event.key==='End')next=tabs.length-1;
+      if(next>=0){
+        event.preventDefault();
+        tabs[next].focus();
+        const stab=tabs[next].getAttribute('data-stab');
+        if(stab&&typeof switchSettingsTab==='function')switchSettingsTab(stab);
+      }
+    });
+    qhStaticBound.set(settingsRail,new Set(['keydown']));
+  }
   for(const eventName of ['click','change','input','keydown']){
     for(const node of document.querySelectorAll('[data-qh-'+eventName+']')){
       const bound=qhStaticBound.get(node)||new Set();if(bound.has(eventName))continue;

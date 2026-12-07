@@ -185,8 +185,8 @@ body[data-qh-player="detail"] .np-cover { max-width:280px; align-self:center; }
 }
 @media (max-width:767px) {
   body, body.sidebar-collapsed, [data-sidebar-collapsed="true"] body { --sidebar-w:0px; min-height:100svh; height:100dvh; }
-  body[data-qh-has-track="false"] { --qh-bottom:env(safe-area-inset-bottom, 0px); }
-  body[data-qh-has-track="false"] .mini-player { display:none!important; }
+  body[data-qh-has-track="false"] { --qh-bottom:calc(48px + env(safe-area-inset-bottom, 0px)); }
+  body[data-qh-has-track="false"] .mini-player:not(.hidden) { padding-block:2px; background:color-mix(in srgb, var(--qh-surface) 92%, transparent); }
   .sidebar, [data-sidebar-collapsed="true"] .sidebar, .sidebar-collapsed .sidebar { width:min(278px,calc(100vw - 32px)); visibility:hidden; transform:translateX(-110%); z-index:var(--qh-z-drawer, 800); }
   body.nav-open .sidebar { visibility:visible; transform:none; }
   .nav-backdrop { z-index:calc(var(--qh-z-drawer, 800) - 1); }
