@@ -2,11 +2,17 @@
 /* WUI-K10-DEV03 — Quiet Hi-Fi, canonical plan §22.2/22.3.
    Existing DOM, API and playback controller remain authoritative. */
 :root {
-  --qh-canvas:#0D1117; --qh-surface:#171E27; --qh-raised:#202A35;
+  --qh-canvas:#0D1117; --qh-surface:#171E27; --qh-raised:#202A35; --qh-elevated:#293645;
   --qh-text:#F0F4F8; --qh-muted:#AAB9C6; --qh-accent:#9BD3EE;
+  --qh-accent-hover:#B4E0F5; --qh-accent-active:#82C3E3;
   --qh-on-accent:#10202B; --qh-divider:#303D49; --qh-control-border:#6C8192;
-  --qh-success:#85D6AA; --qh-warning:#E8BF78; --qh-danger:#F3A0A0;
+  --qh-success:#85D6AA; --qh-success-bg:rgba(133, 214, 170, 0.14); --qh-success-border:rgba(133, 214, 170, 0.36);
+  --qh-warning:#E8BF78; --qh-warning-bg:rgba(232, 191, 120, 0.14); --qh-warning-border:rgba(232, 191, 120, 0.36);
+  --qh-danger:#F3A0A0; --qh-danger-bg:rgba(243, 160, 160, 0.14); --qh-danger-border:rgba(243, 160, 160, 0.36);
+  --qh-info-bg:rgba(155, 211, 238, 0.14); --qh-info-border:rgba(155, 211, 238, 0.36);
   --qh-unknown:var(--qh-muted); --qh-focus:var(--qh-accent);
+  --qh-z-shell:200; --qh-z-sticky:300; --qh-z-mini-player:400; --qh-z-drawer:800;
+  --qh-z-toast:1100; --qh-z-modal-base:1200; --qh-z-modal-top:1400; --qh-z-skip-link:2100;
   --qh-font:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   --qh-mono:ui-monospace,SFMono-Regular,Consolas,monospace;
   --qh-space-1:4px; --qh-space-2:8px; --qh-space-3:12px; --qh-space-4:16px;
@@ -18,15 +24,19 @@
   --qh-ease:cubic-bezier(.2,0,0,1); --qh-shadow-dialog:0 12px 32px rgb(0 0 0 / .24);
 }
 [data-theme="light"] {
-  --qh-canvas:#F2F5F7; --qh-surface:#FFFFFF; --qh-raised:#E8EDF2;
+  --qh-canvas:#F2F5F7; --qh-surface:#FFFFFF; --qh-raised:#E8EDF2; --qh-elevated:#DCE4EC;
   --qh-text:#17212B; --qh-muted:#526474; --qh-accent:#176285;
+  --qh-accent-hover:#114F6C; --qh-accent-active:#0C3E56;
   --qh-on-accent:#FFFFFF; --qh-divider:#D5DFE6; --qh-control-border:#647789;
-  --qh-success:#216C45; --qh-warning:#795009; --qh-danger:#A32D3B;
+  --qh-success:#1B5E3A; --qh-success-bg:rgba(27, 94, 58, 0.1); --qh-success-border:rgba(27, 94, 58, 0.3);
+  --qh-warning:#6E4706; --qh-warning-bg:rgba(110, 71, 6, 0.1); --qh-warning-border:rgba(110, 71, 6, 0.3);
+  --qh-danger:#982433; --qh-danger-bg:rgba(152, 36, 51, 0.1); --qh-danger-border:rgba(152, 36, 51, 0.3);
+  --qh-info-bg:rgba(23, 98, 133, 0.1); --qh-info-border:rgba(23, 98, 133, 0.3);
   --qh-shadow-dialog:0 12px 32px rgb(23 33 43 / .14);
 }
 :root, [data-theme="light"] {
   --bg:var(--qh-canvas); --bg-elevated:var(--qh-surface);
-  --surface:var(--qh-surface); --surface-2:var(--qh-raised); --surface-3:var(--qh-raised);
+  --surface:var(--qh-surface); --surface-2:var(--qh-raised); --surface-3:var(--qh-elevated);
   --glass:var(--qh-surface); --glass-strong:var(--qh-surface); --glass-edge:var(--qh-divider);
   --border:var(--qh-divider); --border-light:var(--qh-control-border); --border-subtle:var(--qh-divider);
   --text:var(--qh-text); --text-2:var(--qh-text); --text-3:var(--qh-muted); --text-dim:var(--qh-muted);
@@ -82,7 +92,15 @@ body[data-qh-section="settings"] .section-page { max-width:1200px; }
 .icon-btn { min-width:var(--qh-touch); }
 .btn { white-space:normal; box-shadow:none; transition:background-color var(--qh-duration-fast) var(--qh-ease); }
 .btn:hover, .btn:active, .btn-circle:hover, .btn-circle:active { transform:none; }
-.btn-primary, .btn-primary:hover, .btn-circle, [data-theme="light"] :is(.btn-primary,.btn-circle) { background:var(--qh-accent); color:var(--qh-on-accent); border-color:var(--qh-accent); box-shadow:none; }
+.btn-primary, .btn-circle, [data-theme="light"] :is(.btn-primary,.btn-circle) { background:var(--qh-accent); color:var(--qh-on-accent); border-color:var(--qh-accent); box-shadow:none; }
+.btn-primary:hover:not(:disabled), .btn-circle:hover:not(:disabled),
+[data-theme="light"] :is(.btn-primary:hover:not(:disabled),.btn-circle:hover:not(:disabled)) {
+  background:var(--qh-accent-hover); border-color:var(--qh-accent-hover); color:var(--qh-on-accent);
+}
+.btn-primary:active:not(:disabled), .btn-circle:active:not(:disabled),
+[data-theme="light"] :is(.btn-primary:active:not(:disabled),.btn-circle:active:not(:disabled)) {
+  background:var(--qh-accent-active); border-color:var(--qh-accent-active); color:var(--qh-on-accent);
+}
 :where(button,input,select,textarea,a,[tabindex]):focus-visible { outline:2px solid var(--qh-focus); outline-offset:2px; }
 .qh-visually-hidden { position:absolute!important; width:1px!important; height:1px!important; padding:0!important; margin:-1px!important; overflow:hidden!important; clip-path:inset(50%); white-space:nowrap; border:0!important; }
 /* K20.2 (P49): Seamless Quiet Hi-Fi hero integration — canonical photo preserved byte-for-byte with soft edge blend into surface. */
@@ -166,9 +184,12 @@ body[data-qh-player="detail"] .np-cover { max-width:280px; align-self:center; }
   .hero-dashboard .hero-cat-media img, [data-theme="light"] .hero-dashboard .hero-cat-media img { object-position:30% 38%; -webkit-mask-image:linear-gradient(180deg, #000 0%, #000 72%, transparent 100%); mask-image:linear-gradient(180deg, #000 0%, #000 72%, transparent 100%); }
 }
 @media (max-width:767px) {
-  body, body.sidebar-collapsed, [data-sidebar-collapsed="true"] body { --sidebar-w:0px; }
-  .sidebar, [data-sidebar-collapsed="true"] .sidebar, .sidebar-collapsed .sidebar { width:min(278px,calc(100vw - 32px)); visibility:hidden; transform:translateX(-110%); }
+  body, body.sidebar-collapsed, [data-sidebar-collapsed="true"] body { --sidebar-w:0px; min-height:100svh; height:100dvh; }
+  body[data-qh-has-track="false"] { --qh-bottom:env(safe-area-inset-bottom, 0px); }
+  body[data-qh-has-track="false"] .mini-player { display:none!important; }
+  .sidebar, [data-sidebar-collapsed="true"] .sidebar, .sidebar-collapsed .sidebar { width:min(278px,calc(100vw - 32px)); visibility:hidden; transform:translateX(-110%); z-index:var(--qh-z-drawer, 800); }
   body.nav-open .sidebar { visibility:visible; transform:none; }
+  .nav-backdrop { z-index:calc(var(--qh-z-drawer, 800) - 1); }
   [data-sidebar-collapsed="true"] .sidebar .nav-item span, .sidebar-collapsed .sidebar .nav-item span,
   [data-sidebar-collapsed="true"] .sidebar .nav-section h3, .sidebar-collapsed .sidebar .nav-section h3,
   [data-sidebar-collapsed="true"] .sidebar .sidebar-brand span, .sidebar-collapsed .sidebar .sidebar-brand span { display:revert!important; }

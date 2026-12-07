@@ -7,8 +7,8 @@
   .qh-output-option.selected { border:2px solid Highlight; }
 }
 
-/* QH modal focus coordinator: only the active overlay sits above its parent. */
-.modal-overlay[data-qh-modal-top="true"] {z-index:1400;}
+/* QH modal focus coordinator: only the active overlay sits above its parent (W01). */
+.modal-overlay[data-qh-modal-top="true"] {z-index:var(--qh-z-modal-top,1400);}
 .modal-overlay .modal {max-height:calc(100dvh - 32px);overflow:auto;min-width:0;max-width:min(100%, 540px);overflow-wrap:anywhere;}
 .modal-overlay .modal-actions {flex-wrap:wrap;gap:var(--qh-space-2,8px);}
 .modal-overlay .modal-actions button,.modal-overlay .tabs button,.modal-overlay .star-btn {min-height:44px;min-width:44px;white-space:normal;}
@@ -40,13 +40,32 @@
 .btn-danger:hover { color:var(--qh-danger); background:var(--qh-raised); }
 .sidebar-logo-img { object-fit:contain; object-position:center; filter:none!important; transform:none!important; }
 @media (forced-colors:active) {
-  #np-target-badge,#qh-playlist-tabs [role="tab"][aria-selected="true"],#btn-shuffle[aria-pressed="true"],#btn-repeat[aria-pressed="true"] { border:2px solid Highlight; }
+  #np-target-badge,#qh-playlist-tabs [role="tab"][aria-selected="true"],#btn-shuffle[aria-pressed="true"],#btn-repeat[aria-pressed="true"],
+  .device-badge,.discovery-status-badge,.pairing-banner,.pin-code-display { border:2px solid Highlight; }
   .sidebar-logo-img { forced-color-adjust:none; }
 }
+/* W05: Styled native file selector button and clean mobile empty labels */
+input[type="file"]::file-selector-button {
+  min-height: var(--qh-touch, 44px);
+  padding: 6px 12px;
+  margin-inline-end: var(--qh-space-2, 8px);
+  border: 1px solid var(--qh-control-border, var(--border-light));
+  border-radius: var(--qh-radius-control, 8px);
+  background: var(--qh-raised, var(--surface-2));
+  color: var(--qh-text, var(--text));
+  font: inherit;
+  cursor: pointer;
+}
+input[type="file"]::file-selector-button:hover {
+  background: var(--qh-elevated, var(--surface-3));
+}
+/* W06: History table strict containment */
+.qh-history-table { min-width: 0; }
 @media (max-width:767px) {
   #qh-playlist-tabs [role="tab"] { flex:1 1 auto; }
   .main-area :is(.panel-row,.section-header,.section-actions) > * { min-width:0; max-width:100%; }
   .main-area .panel-row .panel-label { flex:1 1 100%; }
+  .main-area .panel-row .panel-label:empty { display:none; }
   .main-area .panel-row > :is(input,select,textarea) { flex:1 1 100%; width:100%!important; max-width:100%!important; }
   .main-area .panel-row input[type="checkbox"] { flex:0 0 auto; width:auto!important; }
 }

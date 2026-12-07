@@ -9,8 +9,8 @@
   place-items: center;
   overflow: hidden;
   border: 1px solid var(--qh-divider, var(--glass-edge));
-  border-radius: 18px;
-  background: var(--qh-surface-2, var(--surface-2));
+  border-radius: var(--qh-radius-hero, 16px);
+  background: var(--qh-raised, var(--surface-2));
   color: var(--qh-accent, var(--primary));
   font-size: 1.5rem;
 }
