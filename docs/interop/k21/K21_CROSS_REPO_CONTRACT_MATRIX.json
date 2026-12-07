@@ -1,0 +1,82 @@
+{
+  "schema": "michi.interop.k21.cross_repo_contract_matrix.v1",
+  "generated_at": "2026-12-06T23:05:00Z",
+  "references": {
+    "micro_server_consolidated_base": "a8aab73c6a2ce99dc64b70ee0b947fe98fb0624a",
+    "michi_link_submodule_frozen": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
+    "michi_stream_submodule_frozen": "c7b80f588369cb02179ebbc987944ff40eb9248b",
+    "mobile_pr36_head_readonly": "695791ee735c999220269781626ed4d870f49394",
+    "mobile_apk_delivery_reference": {
+      "versionCode": 952,
+      "functional_commit": "7208745f068d7c4776c453f4b8a02e830aeb752a",
+      "zimaos_ca_apk": "app-normal-debug-zimaos-ca-952.apk",
+      "zimaos_ca_sha256": "bd0957777c55de3b9b42d6165e1b2f3498c716649336a49701a704696d499d55",
+      "post_952_commit_note": "C01/KR-01 landed at 695791ee after APK 952; confirm fresh APK hash with Mobile maintainer before physical retest."
+    }
+  },
+  "cross_repo_obligations": [
+    {
+      "id": "SB-01 / MS-PH02 / R11",
+      "topic": "features.pair_start_v1 capability negotiation",
+      "micro_server_status": "BLOCKED_CONTRACT",
+      "mobile_status": "D-011 implemented (tri-state SUPPORTED/UNSUPPORTED/UNKNOWN/CONTRACT_MISMATCH)",
+      "link_status": "Pending formal sign-off beyond c21692c8",
+      "wire_behavior": "Absent on /api/v1/server/info; Mobile treats absent as UNKNOWN (explicit user attempt allowed, zero silent downgrade)."
+    },
+    {
+      "id": "D-001",
+      "topic": "Admin-cancelled PIN session (404 PAIRING_NOT_FOUND) terminal state",
+      "micro_server_status": "PASS (REAL_BACKEND: returns 404 PAIRING_NOT_FOUND and wipes PIN)",
+      "mobile_status": "FIXED & VERIFIED in APK 945+ (terminal EXPIRED, clears session)",
+      "link_status": "Handoff question #1 open for explicit doc confirmation"
+    },
+    {
+      "id": "D-002 / P38-res",
+      "topic": "Home two-step enrollment (QR anchor -> explicit Request membership -> admin approve -> mutual auth)",
+      "micro_server_status": "PASS_LOCAL (WebUI K21 explicitly guides 3-step Request membership flow; real HTTPS backend verified)",
+      "mobile_status": "HYPOTHESIS (physical 2026-12-06 test stopped after QR anchor save; R1732HomeMembershipLabTest 2/2 PASS)",
+      "physical_status": "ROOT_CAUSE_PENDING / H20_NO_GO until operator physical run with captured boundary logs"
+    },
+    {
+      "id": "D-008",
+      "topic": "Home trust durable restoration & per-source enrollment isolation across screen recreation",
+      "micro_server_status": "PASS (durable SQLite enrollment ledger survives server restart)",
+      "mobile_status": "FIXED in 2e6e7872 (APK 947+, MichiLinkTrustControllerTest 21/21)"
+    },
+    {
+      "id": "D-009 / D-010",
+      "topic": "Confirm persistence visibility & multi-server active transport isolation",
+      "micro_server_status": "PASS (multi-identity concurrent PIN & Home isolation verified on real HTTPS backend)",
+      "mobile_status": "FIXED in fe6a09fb (APK 950+, SyncViewModelTest MM10/MM11)"
+    },
+    {
+      "id": "C01 / KR-01",
+      "topic": "Home enrollment cancellation isolation per source",
+      "micro_server_status": "PASS (per-request_id atomic approve/reject isolation on server)",
+      "mobile_status": "FIXED in 695791ee (MichiLinkTrustControllerTest 21/21)"
+    },
+    {
+      "id": "SB-02",
+      "topic": "PIN visible in /api/v1/pair/sessions only while pending & unexpired",
+      "micro_server_status": "PASS (WebUI K21 copy explains window; timer purges expired PINs individually)",
+      "mobile_status": "Verified in R1732PairingViewModelLabTest"
+    },
+    {
+      "id": "SB-04",
+      "topic": "Per-identity (4) and per-source (8) active session caps vs HTTP 429 rate limiter (10/min)",
+      "micro_server_status": "PASS (documented and tested distinctly in K21-17)",
+      "mobile_status": "Documented as non-defect in DEFECT_REGISTER.md"
+    },
+    {
+      "id": "PR11 / M04",
+      "topic": "Runtime transcoding capability truth (Eco max_transcodes==0 & DirectPlay policy)",
+      "micro_server_status": "PASS (integrated on main in b128ca79; /api/v1/server/info & /api/v1/capabilities parity verified)",
+      "mobile_status": "Consumes features.transcoding boolean cleanly"
+    }
+  ],
+  "h20_physical_gate": {
+    "status": "NO_GO",
+    "ms_ph10_status": "ROOT_CAUSE_PENDING",
+    "ready_for_production": false
+  }
+}
