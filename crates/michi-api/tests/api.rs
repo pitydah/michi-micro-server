@@ -9538,3 +9538,113 @@ async fn test_pair_start_with_re_pair_flag_allows_re_pairing_already_paired_rece
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn test_v1_transcoding_capability_honors_resource_profile_and_format_policy() {
+    async fn fetch_transcoding_truth(
+        app: &axum::Router,
+        state: &michi_api::AppState,
+    ) -> (bool, bool, bool) {
+        let caps = michi_api::server_caps::ServerCapabilities::from_state(state).await;
+        let info_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/server/info")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(info_res.status(), StatusCode::OK);
+        let info_json: Value = serde_json::from_str(&body_text(info_res).await).unwrap();
+        let info_flag = info_json["features"]["transcoding"].as_bool().unwrap();
+
+        let caps_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/capabilities")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(caps_res.status(), StatusCode::OK);
+        let caps_json: Value = serde_json::from_str(&body_text(caps_res).await).unwrap();
+        let caps_flag = caps_json["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "transcoding")
+            .and_then(|f| f["enabled"].as_bool())
+            .unwrap();
+
+        assert_eq!(
+            caps.transcoding_ready, info_flag,
+            "ServerCapabilities.transcoding_ready must match /api/v1/server/info"
+        );
+        assert_eq!(
+            info_flag, caps_flag,
+            "/api/v1/server/info features.transcoding must match /api/v1/capabilities transcoding.enabled"
+        );
+        (caps.runtime.ffmpeg_available, info_flag, caps_flag)
+    }
+
+    async fn make_custom(
+        mutate: impl FnOnce(&mut Config),
+    ) -> (axum::Router, SqlitePool, michi_api::AppState) {
+        let (pool, db_url) = test_db_with_url().await;
+        let mut config = test_config_with_url(db_url);
+        mutate(&mut config);
+        let state = michi_api::AppState::new(config, pool.clone(), None);
+        let app = router_with_test_admin(state.clone(), &pool).await;
+        (app, pool, state)
+    }
+
+    // 1. Default Balanced + LosslessOnly: matches host ffmpeg availability
+    let (app_bal, _p1, state_bal) = make_custom(|cfg| {
+        cfg.resource_profile = michi_core::ResourceProfile::Balanced;
+        cfg.format_policy = michi_core::AudioFormatPolicy::LosslessOnly;
+    })
+    .await;
+    let (ffmpeg, info_bal, caps_bal) = fetch_transcoding_truth(&app_bal, &state_bal).await;
+    assert_eq!(info_bal, ffmpeg);
+    assert_eq!(caps_bal, ffmpeg);
+
+    // 2. ResourceProfile::Eco (max_transcodes() == 0) MUST report false even when ffmpeg is installed
+    let (app_eco, _p2, state_eco) = make_custom(|cfg| {
+        cfg.resource_profile = michi_core::ResourceProfile::Eco;
+        cfg.format_policy = michi_core::AudioFormatPolicy::StandardOnly;
+    })
+    .await;
+    let (_ff2, info_eco, caps_eco) = fetch_transcoding_truth(&app_eco, &state_eco).await;
+    assert!(!info_eco, "Eco profile must report transcoding=false");
+    assert!(
+        !caps_eco,
+        "Eco profile must report capabilities transcoding=false"
+    );
+
+    // 3. AudioFormatPolicy::DirectPlay MUST report false even when ffmpeg & Balanced profile are active
+    let (app_dp, _p3, state_dp) = make_custom(|cfg| {
+        cfg.resource_profile = michi_core::ResourceProfile::Balanced;
+        cfg.format_policy = michi_core::AudioFormatPolicy::DirectPlay;
+    })
+    .await;
+    let (_ff3, info_dp, caps_dp) = fetch_transcoding_truth(&app_dp, &state_dp).await;
+    assert!(!info_dp, "DirectPlay policy must report transcoding=false");
+    assert!(
+        !caps_dp,
+        "DirectPlay policy must report capabilities transcoding=false"
+    );
+
+    // 4. Disabling 'stream' module drops transcoding cleanly across both surfaces
+    state_bal
+        .disabled_modules
+        .write()
+        .await
+        .insert("stream".to_string());
+    let (_ff4, info_dis, caps_dis) = fetch_transcoding_truth(&app_bal, &state_bal).await;
+    assert!(!info_dis);
+    assert!(!caps_dis);
+}

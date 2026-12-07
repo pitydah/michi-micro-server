@@ -1,0 +1,252 @@
+{
+  "schema": "michi.webui.k21.branch_consolidation_ledger.v1",
+  "generated_at": "2026-12-06T23:47:10.425366+00:00",
+  "baseline_merged_head": "cb5919fd4d92d3fc76cd1708ef105d02c050fbd3",
+  "total_remote_branches_audited": 27,
+  "branches_deleted": 0,
+  "force_pushes": 0,
+  "prs_reconciled": [
+    {
+      "number": 31,
+      "state": "MERGED",
+      "merge_commit": "cb5919fd4d92d3fc76cd1708ef105d02c050fbd3",
+      "notes": "Merged K20.2 final convergence into main via standard merge commit (no --admin, no --delete-branch)."
+    },
+    {
+      "number": 30,
+      "state": "MERGED",
+      "merge_commit": "cb5919fd4d92d3fc76cd1708ef105d02c050fbd3",
+      "notes": "Auto-closed as MERGED by GitHub upon PR #31 merge (exact ancestor 9e9ca6a1)."
+    },
+    {
+      "number": 29,
+      "state": "MERGED",
+      "merge_commit": "cb5919fd4d92d3fc76cd1708ef105d02c050fbd3",
+      "notes": "Auto-closed as MERGED by GitHub upon PR #31 merge (exact ancestor 5f854b06)."
+    },
+    {
+      "number": 11,
+      "state": "INTEGRATED_ON_MAIN",
+      "integrated_by_commit": "b128ca7982b2b4f5b1532f557b3c1fe402410d8d",
+      "notes": "Reconciled semantically on main without breaking canonical 'transcoding' capability contract; branch preserved."
+    }
+  ],
+  "branches": [
+    {
+      "ref": "origin/01-audit-contract",
+      "sha": "52eaf0e73b574b0b45c997d5f04263fbf8524d50",
+      "committer_date": "2026-08-14 21:13:19 -0400",
+      "subject": "docs(v1-stabilization): correct slice-01 budget and evidence references",
+      "classification": "HISTORICAL_SUPERSEDED",
+      "resolution": "Historical Aug/Sep 2026 stabilization/rc2 branch superseded by consolidated main history (5e5f6e2, d8d1aac, 4088a8b, K19-K20.2); preserved read-only without deletion."
+    },
+    {
+      "ref": "origin/02-ci-contract",
+      "sha": "05223f43b58c959d8da101d8330a2f363391acb5",
+      "committer_date": "2026-08-14 23:02:29 -0400",
+      "subject": "docs(openspec): record Work Unit 2 apply progress",
+      "classification": "HISTORICAL_SUPERSEDED",
+      "resolution": "Historical Aug/Sep 2026 stabilization/rc2 branch superseded by consolidated main history (5e5f6e2, d8d1aac, 4088a8b, K19-K20.2); preserved read-only without deletion."
+    },
+    {
+      "ref": "origin/03-build-release",
+      "sha": "355cf0ce5fc904670c835611818bfc6d9fe47649",
+      "committer_date": "2026-08-15 00:11:05 -0400",
+      "subject": "fix(docker): healthcheck probe public liveness endpoint",
+      "classification": "HISTORICAL_SUPERSEDED",
+      "resolution": "Historical Aug/Sep 2026 stabilization/rc2 branch superseded by consolidated main history (5e5f6e2, d8d1aac, 4088a8b, K19-K20.2); preserved read-only without deletion."
+    },
+    {
+      "ref": "origin/04a-receiver-dedup",
+      "sha": "ea330e5a667eff17284fccd7ed6a132d13fd8496",
+      "committer_date": "2026-08-15 00:36:13 -0400",
+      "subject": "docs(openspec): record Work Unit 4a apply progress",
+      "classification": "HISTORICAL_SUPERSEDED",
+      "resolution": "Historical Aug/Sep 2026 stabilization/rc2 branch superseded by consolidated main history (5e5f6e2, d8d1aac, 4088a8b, K19-K20.2); preserved read-only without deletion."
+    },
+    {
+      "ref": "origin/04b-receiver-runner",
+      "sha": "2a1ad1770837340e112b56d18e68eff6c12fe869",
+      "committer_date": "2026-08-15 01:02:24 -0400",
+      "subject": "docs(openspec): record Work Unit 4b apply progress",
+      "classification": "HISTORICAL_SUPERSEDED",
+      "resolution": "Historical Aug/Sep 2026 stabilization/rc2 branch superseded by consolidated main history (5e5f6e2, d8d1aac, 4088a8b, K19-K20.2); preserved read-only without deletion."
+    },
+    {
+      "ref": "origin/05-metadata",
+      "sha": "5a57d0c16db6825f4df10cec066f4e3ed7037c2d",
+      "committer_date": "2026-08-15 01:29:57 -0400",
+      "subject": "docs(openspec): record Work Unit 5 apply progress",
+      "classification": "HISTORICAL_SUPERSEDED",
+      "resolution": "Historical Aug/Sep 2026 stabilization/rc2 branch superseded by consolidated main history (5e5f6e2, d8d1aac, 4088a8b, K19-K20.2); preserved read-only without deletion."
+    },
+    {
+      "ref": "origin/closure-patch-2",
+      "sha": "d593da55b9ad91545813b1bd46b0fd6dc1c1ac7e",
+      "committer_date": "2026-09-05 22:12:07 -0400",
+      "subject": "fix(test): build historical v0.2.0 with warnings allowed",
+      "classification": "HISTORICAL_SUPERSEDED",
+      "resolution": "Historical Aug/Sep 2026 stabilization/rc2 branch superseded by consolidated main history (5e5f6e2, d8d1aac, 4088a8b, K19-K20.2); preserved read-only without deletion."
+    },
+    {
+      "ref": "origin/docs/r1732-main-canonical-handoff",
+      "sha": "4539ce9f99479a90850d631bb484b8627b92c51e",
+      "committer_date": "2026-12-02 23:12:59 -0300",
+      "subject": "docs(r1.7.3.2): publish canonical main (3511ecbdec) freeze handoff, ZimaOS runbook & publish policy proposal",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/feat/aircat-v1-producer-a36",
+      "sha": "8f8095010c962e58c646c9f13acfd3e3003e80ea",
+      "committer_date": "2026-11-15 15:02:50 -0300",
+      "subject": "chore(vendor): bump michi-link submodule to dc36b50",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/feat/pairing-transaction-recovery",
+      "sha": "371201bf291b1ea351f287210cc2820bc339928d",
+      "committer_date": "2026-10-03 22:42:36 -0300",
+      "subject": "feat(pairing): migration 52, durable CONFIRM_SENT, journal encrypted tokens, bootstrap recovery and crash frontier tests",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/feat/trust-architecture-v2",
+      "sha": "e34aa2af5a0d609e444553094a3a437359b6c262",
+      "committer_date": "2026-10-04 19:46:58 -0300",
+      "subject": "fix(webui): respect pairable flag and allow refreshHomeRoster helper",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/feat/v1-stabilization",
+      "sha": "ecf64d24193841874c4d5a657a489efc769a530f",
+      "committer_date": "2026-08-15 02:24:39 -0400",
+      "subject": "docs(openspec): archive v1-stabilization change",
+      "classification": "HISTORICAL_SUPERSEDED",
+      "resolution": "Historical Aug/Sep 2026 stabilization/rc2 branch superseded by consolidated main history (5e5f6e2, d8d1aac, 4088a8b, K19-K20.2); preserved read-only without deletion."
+    },
+    {
+      "ref": "origin/feat/webui-k20-signature-polish",
+      "sha": "47eec818473aea0eea80449af7c12be987b5a848",
+      "committer_date": "2026-12-05 17:50:32 -0300",
+      "subject": "ci(webui): integrate K20 signature polish gates and post-convergence certifier scope",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/feat/webui-k201-final-convergence",
+      "sha": "9e9ca6a15579634e9a01871d080a6f9d7e6d3fd6",
+      "committer_date": "2026-12-05 23:42:05 -0300",
+      "subject": "fix(test): use STATIC_DIR when serving K20 baseline in test_webui_k201_visual.py",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/feat/webui-k202-final-convergence",
+      "sha": "3ae87ea40e0be2e153d6481e75c66679b0da9367",
+      "committer_date": "2026-12-06 16:07:53 -0300",
+      "subject": "fix(webui): keep early login form usable during AuthSession checking state (preserves 79afebf3 + P36)",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/feat/webui-k202-precision-polish",
+      "sha": "09157241c127722ac0603e6a655b08e5fdde2f1d",
+      "committer_date": "2026-12-06 15:47:12 -0300",
+      "subject": "test(webui): add K20.2 docs, G202-01..20 gates, M01 real library & R01/R06 visual ROI verifier",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/feat/webui-killcritic-k19-integration",
+      "sha": "5f854b06f9e1dda82e9dd18db977f70859edc1c9",
+      "committer_date": "2026-12-04 20:06:18 -0300",
+      "subject": "ci(webui): certify full K19 48-gate inventory and FG02/FG04/FG05 regressions",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/feature/dashboard-hero-cat",
+      "sha": "bad58894c5aa39b7fe1d083446a6152b6268dcaf",
+      "committer_date": "2026-07-19 02:13:36 -0400",
+      "subject": "feat(webui): bundle dashboard cat artwork into served CSS",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/fix/ms-ph10-pairing-root-cause",
+      "sha": "e81e7374972d6c92ca587723a1c3251655585fb9",
+      "committer_date": "2026-12-06 15:49:21 -0300",
+      "subject": "fix(interop): guard AuthSession.generation in isolated pairing VM sandbox",
+      "classification": "PATCH_EQUIVALENT_ALREADY_INTEGRATED",
+      "resolution": "Exact git patch-id --stable match (51d33a933579b7537ca3bf2a6bcbfe574208b3fd) with commit f74f3179 already inside main; preserved without deletion."
+    },
+    {
+      "ref": "origin/fix/r173-pairing-recovery",
+      "sha": "a9df2bf6b5e8119feb89dd38dd24e89d155cf4e6",
+      "committer_date": "2026-12-02 17:23:24 -0300",
+      "subject": "refactor(r1.7.3.2): separate visual-only WebUI branding CSS and assertions",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/fix/rc2-auth-settings-updates",
+      "sha": "11e53d20fc5abb10407fdbdd1bec4b8975804bf0",
+      "committer_date": "2026-09-16 20:37:05 -0300",
+      "subject": "fix(pre-merge): seal deployment platform and i18n parity",
+      "classification": "HISTORICAL_SUPERSEDED",
+      "resolution": "Historical Aug/Sep 2026 stabilization/rc2 branch superseded by consolidated main history (5e5f6e2, d8d1aac, 4088a8b, K19-K20.2); preserved read-only without deletion."
+    },
+    {
+      "ref": "origin/fix/transcoding-capability-truth",
+      "sha": "285f002dbb107ea6a36f83cba3b6dd95a454e2fb",
+      "committer_date": "2026-09-23 22:02:45 -0300",
+      "subject": "fix(capabilities): honor effective transcoding policy",
+      "classification": "PR11_RECONCILED_ON_MAIN",
+      "resolution": "Integrated effective_transcode_available() honoring ResourceProfile::Eco (max_transcodes()==0) and AudioFormatPolicy::DirectPlay with parity across /api/v1/server/info and /api/v1/capabilities in b128ca7982b2b4f5b1532f557b3c1fe402410d8d; PR #11 commented and closed as integrated_by b128ca7982b2b4f5b1532f557b3c1fe402410d8d."
+    },
+    {
+      "ref": "origin/fix/zimaos-delivery-cache-rc3",
+      "sha": "45c4877863b7e6cf21f510ce5888eb8b1ea97783",
+      "committer_date": "2026-09-22 13:55:12 -0300",
+      "subject": "chore(release): correct rc.3 product truth and remove stale acceptance artifact",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/m1-contract-alignment",
+      "sha": "0ea19404ebd9fe70d9a91fb276e46be08caca1a7",
+      "committer_date": "2026-08-16 20:35:17 -0400",
+      "subject": "test(ui): add extended playback seek/repeat and endpoint drift unit tests",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/main",
+      "sha": "cb5919fd4d92d3fc76cd1708ef105d02c050fbd3",
+      "committer_date": "2026-12-06 18:57:52 -0300",
+      "subject": "Merge pull request #31 from pitydah/feat/webui-k202-final-convergence",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/refactor/killcritic-interop-r1",
+      "sha": "d7f7c54432ad5f90d01de64cd48bcd016597d64a",
+      "committer_date": "2026-12-02 19:34:52 -0300",
+      "subject": "Merge pull request #27 from pitydah/fix/r173-pairing-recovery",
+      "classification": "ANCESTOR_INCLUDED",
+      "resolution": "Fully contained in MAIN_K202_MERGED_HEAD (cb5919fd) via PR #31 / prior merges; preserved without deletion."
+    },
+    {
+      "ref": "origin/style/r1731-webui-branding-protection",
+      "sha": "4bcdd6ab1afb2f8d64ad9ef8189713415d0afbaa",
+      "committer_date": "2026-12-02 17:18:44 -0300",
+      "subject": "style(webui): preserve R1.7.3.1 collapsed-sidebar & hero-cat branding protection (separated from interop PR #27)",
+      "classification": "SEMANTICALLY_RECONCILED_ON_MAIN",
+      "resolution": "Transferred non-superseded .sidebar-logo-img aspect-ratio: 1 / 1 + collapsed 40x40 branding test in 068de09dc0a82bc3972b1a69c0ff72235aae6f03; obsolete 2:1 hero-cat contain intentionally NOT restored (superseded by K20.2 full-bleed cover)."
+    }
+  ]
+}

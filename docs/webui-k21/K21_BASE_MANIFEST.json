@@ -1,0 +1,48 @@
+{
+  "schema": "michi.webui.k21.base_manifest.v1",
+  "generated_at": "2026-12-06T23:47:10.372277+00:00",
+  "repository": "pitydah/michi-micro-server",
+  "canonical_branch": "main",
+  "main_premerge_head": "05f1835d93ebeb7bda481c3ea10604eb9c350f5f",
+  "main_premerge_tree": "a22e687831c6d59d95a6fc2bf15543ae0df82688",
+  "pr31_k202_head": "3ae87ea40e0be2e153d6481e75c66679b0da9367",
+  "main_k202_merged_head": "cb5919fd4d92d3fc76cd1708ef105d02c050fbd3",
+  "main_k202_merged_tree": "858f4b27403829eea5a5f385193590c62f8a6399",
+  "main_k202_ci_run_id": 47707108669,
+  "main_k202_ci_url": "https://github.com/pitydah/michi-micro-server/actions/runs/47707108669",
+  "main_k202_ci_conclusion": "success",
+  "main_k202_ci_technical_passed": 24,
+  "main_k202_ci_technical_failed": 0,
+  "main_k202_ci_publish_skipped": 3,
+  "publish_zima_workflow_state": "disabled_manually",
+  "backup_bundle_path": "/home/cristian/.local/backups/michi-micro-server-pre-k21-20261206T215653Z.bundle",
+  "backup_bundle_sha256": "c106d240fdf1f9b01d54a5f2b9319ea23065334c26aee0bb7293a3a2d1759548",
+  "ancestors_verified": {
+    "K19": {
+      "sha": "5f854b06f9e1dda82e9dd18db977f70859edc1c9",
+      "is_ancestor": true
+    },
+    "K20": {
+      "sha": "47eec818473aea0eea80449af7c12be987b5a848",
+      "is_ancestor": true
+    },
+    "K20.1": {
+      "sha": "9e9ca6a15579634e9a01871d080a6f9d7e6d3fd6",
+      "is_ancestor": true
+    },
+    "K20.2_A": {
+      "sha": "09157241c127722ac0603e6a655b08e5fdde2f1d",
+      "is_ancestor": true
+    },
+    "K20.2_C": {
+      "sha": "3ae87ea40e0be2e153d6481e75c66679b0da9367",
+      "is_ancestor": true
+    }
+  },
+  "submodules": {
+    "vendor/michi-link": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
+    "vendor/michi-music-stream": "c7b80f588369cb02179ebbc987944ff40eb9248b"
+  },
+  "m03_branding_commit": "068de09dc0a82bc3972b1a69c0ff72235aae6f03",
+  "m04_pr11_transcoding_commit": "b128ca7982b2b4f5b1532f557b3c1fe402410d8d"
+}
