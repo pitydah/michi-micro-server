@@ -692,17 +692,18 @@ pub async fn enforce_sync_network_policy(
                 }
             }
             None => {
-                // ConnectInfo is absent when the router is exercised via tower `oneshot`
-                // (in-process integration tests with no real TCP socket).  Real TCP
-                // connections served through `into_make_service_with_connect_info` always
-                // populate ConnectInfo, so reaching this branch in production is impossible.
-                // Treat missing peer addr as loopback and allow the request through so that
-                // handler-level module-disabled checks (returning 503) remain reachable.
-                // NOTE: the WebSocket endpoint (/api/sync via sync_ws::sync_handler) retains
-                // its own strict fail-closed behaviour independently of this middleware.
-                tracing::debug!(
-                    "sync_http: no ConnectInfo present — treating as loopback (in-process / direct local)"
+                // MSV-F14: Fail closed whenever ConnectInfo is missing or trusted-proxy
+                // forwarded headers cannot be verified. Never silently treat missing peer
+                // identity as loopback.
+                tracing::warn!(
+                    "sync_http: missing or unverifiable peer IP while remote_sync=false; rejecting fail-closed"
                 );
+                return v1_error(
+                    StatusCode::FORBIDDEN,
+                    "FORBIDDEN",
+                    "Remote sync is disabled on this server and client IP could not be verified",
+                )
+                .into_response();
             }
         }
     }

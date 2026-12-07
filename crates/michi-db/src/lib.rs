@@ -452,8 +452,16 @@ async fn run_migrations_on_conn(conn: &mut sqlx::SqliteConnection) -> Result<(),
             migration_055
         );
     }
+    if current < 56 {
+        run_migration_step!(
+            conn,
+            56,
+            "device_access_grants, device_access_requests, and device_access_audit for MSH Hub ACL",
+            migration_056
+        );
+    }
 
-    info!("database schema at version 55");
+    info!("database schema at version 56");
     Ok(())
 }
 
@@ -6794,6 +6802,577 @@ fn parse_format(s: &str) -> AudioFormat {
         "wav" => AudioFormat::Wav,
         _ => AudioFormat::Unknown,
     }
+}
+
+// ── Migration 056: MSH Hub Device Access Grants, Requests & Audit ────────────
+
+async fn migration_056(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), DbError> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS device_access_grants (
+            principal_id TEXT PRIMARY KEY,
+            server_identity TEXT NOT NULL,
+            auth_kind TEXT NOT NULL,
+            grant_revision INTEGER NOT NULL DEFAULT 1,
+            scopes_json TEXT NOT NULL,
+            resources_json TEXT NOT NULL DEFAULT '{}',
+            preset_profile TEXT,
+            issued_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            expires_at TEXT,
+            revoked_at TEXT,
+            revocation_reason TEXT
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_device_access_grants_auth_kind
+         ON device_access_grants(auth_kind, revoked_at)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS device_access_requests (
+            request_id TEXT PRIMARY KEY,
+            principal_id TEXT NOT NULL,
+            auth_kind TEXT NOT NULL,
+            requested_scopes_json TEXT NOT NULL,
+            requested_profile TEXT,
+            reason TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            resolved_at TEXT,
+            resolved_by TEXT,
+            resolution_note TEXT
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_device_access_requests_status
+         ON device_access_requests(status, created_at)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_device_access_requests_principal
+         ON device_access_requests(principal_id, status)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS device_access_audit (
+            id TEXT PRIMARY KEY,
+            principal_id TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            grant_revision INTEGER NOT NULL,
+            scopes_json TEXT NOT NULL,
+            details_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_device_access_audit_principal
+         ON device_access_audit(principal_id, created_at)",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeviceAccessGrantRecord {
+    pub principal_id: String,
+    pub server_identity: String,
+    pub auth_kind: String,
+    pub grant_revision: i64,
+    pub scopes_json: String,
+    pub resources_json: String,
+    pub preset_profile: Option<String>,
+    pub issued_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: Option<String>,
+    pub revoked_at: Option<String>,
+    pub revocation_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeviceAccessRequestRecord {
+    pub request_id: String,
+    pub principal_id: String,
+    pub auth_kind: String,
+    pub requested_scopes_json: String,
+    pub requested_profile: Option<String>,
+    pub reason: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+    pub resolved_by: Option<String>,
+    pub resolution_note: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeviceAccessAuditRecord {
+    pub id: String,
+    pub principal_id: String,
+    pub actor_id: String,
+    pub action: String,
+    pub grant_revision: i64,
+    pub scopes_json: String,
+    pub details_json: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpsertDeviceAccessGrantInput {
+    pub principal_id: String,
+    pub server_identity: String,
+    pub auth_kind: String,
+    pub scopes_json: String,
+    pub resources_json: String,
+    pub preset_profile: Option<String>,
+    pub issued_by: String,
+    pub expires_at: Option<String>,
+    pub audit_details_json: String,
+}
+
+fn row_to_device_access_grant(row: &sqlx::sqlite::SqliteRow) -> DeviceAccessGrantRecord {
+    DeviceAccessGrantRecord {
+        principal_id: row.get("principal_id"),
+        server_identity: row.get("server_identity"),
+        auth_kind: row.get("auth_kind"),
+        grant_revision: row.get("grant_revision"),
+        scopes_json: row.get("scopes_json"),
+        resources_json: row.get("resources_json"),
+        preset_profile: row.get("preset_profile"),
+        issued_by: row.get("issued_by"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        expires_at: row.get("expires_at"),
+        revoked_at: row.get("revoked_at"),
+        revocation_reason: row.get("revocation_reason"),
+    }
+}
+
+fn row_to_device_access_request(row: &sqlx::sqlite::SqliteRow) -> DeviceAccessRequestRecord {
+    DeviceAccessRequestRecord {
+        request_id: row.get("request_id"),
+        principal_id: row.get("principal_id"),
+        auth_kind: row.get("auth_kind"),
+        requested_scopes_json: row.get("requested_scopes_json"),
+        requested_profile: row.get("requested_profile"),
+        reason: row.get("reason"),
+        status: row.get("status"),
+        created_at: row.get("created_at"),
+        resolved_at: row.get("resolved_at"),
+        resolved_by: row.get("resolved_by"),
+        resolution_note: row.get("resolution_note"),
+    }
+}
+
+fn row_to_device_access_audit(row: &sqlx::sqlite::SqliteRow) -> DeviceAccessAuditRecord {
+    DeviceAccessAuditRecord {
+        id: row.get("id"),
+        principal_id: row.get("principal_id"),
+        actor_id: row.get("actor_id"),
+        action: row.get("action"),
+        grant_revision: row.get("grant_revision"),
+        scopes_json: row.get("scopes_json"),
+        details_json: row.get("details_json"),
+        created_at: row.get("created_at"),
+    }
+}
+
+pub async fn get_device_access_grant(
+    pool: &SqlitePool,
+    principal_id: &str,
+) -> Result<Option<DeviceAccessGrantRecord>, DbError> {
+    let row = sqlx::query(
+        "SELECT principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+         FROM device_access_grants
+         WHERE principal_id = ?",
+    )
+    .bind(principal_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_device_access_grant))
+}
+
+pub async fn list_device_access_grants(
+    pool: &SqlitePool,
+) -> Result<Vec<DeviceAccessGrantRecord>, DbError> {
+    let rows = sqlx::query(
+        "SELECT principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+         FROM device_access_grants
+         ORDER BY updated_at DESC, principal_id ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_device_access_grant).collect())
+}
+
+pub async fn upsert_device_access_grant(
+    pool: &SqlitePool,
+    input: &UpsertDeviceAccessGrantInput,
+) -> Result<DeviceAccessGrantRecord, DbError> {
+    let now = Utc::now().to_rfc3339();
+    let mut tx = pool.begin().await?;
+
+    let existing_rev: Option<i64> = sqlx::query_scalar(
+        "SELECT grant_revision FROM device_access_grants WHERE principal_id = ?",
+    )
+    .bind(&input.principal_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let new_rev = existing_rev.map(|r| r + 1).unwrap_or(1);
+    let action = if existing_rev.is_some() {
+        "grant_updated"
+    } else {
+        "grant_created"
+    };
+
+    if existing_rev.is_some() {
+        sqlx::query(
+            "UPDATE device_access_grants
+             SET server_identity = ?,
+                 auth_kind = ?,
+                 grant_revision = ?,
+                 scopes_json = ?,
+                 resources_json = ?,
+                 preset_profile = ?,
+                 issued_by = ?,
+                 updated_at = ?,
+                 expires_at = ?,
+                 revoked_at = NULL,
+                 revocation_reason = NULL
+             WHERE principal_id = ?",
+        )
+        .bind(&input.server_identity)
+        .bind(&input.auth_kind)
+        .bind(new_rev)
+        .bind(&input.scopes_json)
+        .bind(&input.resources_json)
+        .bind(&input.preset_profile)
+        .bind(&input.issued_by)
+        .bind(&now)
+        .bind(&input.expires_at)
+        .bind(&input.principal_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO device_access_grants (
+                principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+        )
+        .bind(&input.principal_id)
+        .bind(&input.server_identity)
+        .bind(&input.auth_kind)
+        .bind(new_rev)
+        .bind(&input.scopes_json)
+        .bind(&input.resources_json)
+        .bind(&input.preset_profile)
+        .bind(&input.issued_by)
+        .bind(&now)
+        .bind(&now)
+        .bind(&input.expires_at)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query(
+        "INSERT INTO device_access_audit (
+            id, principal_id, actor_id, action, grant_revision, scopes_json, details_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&input.principal_id)
+    .bind(&input.issued_by)
+    .bind(action)
+    .bind(new_rev)
+    .bind(&input.scopes_json)
+    .bind(&input.audit_details_json)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    let row = sqlx::query(
+        "SELECT principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+         FROM device_access_grants
+         WHERE principal_id = ?",
+    )
+    .bind(&input.principal_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row_to_device_access_grant(&row))
+}
+
+pub async fn revoke_device_access_grant(
+    pool: &SqlitePool,
+    principal_id: &str,
+    server_identity: &str,
+    auth_kind: &str,
+    actor_id: &str,
+    reason: Option<&str>,
+) -> Result<DeviceAccessGrantRecord, DbError> {
+    let now = Utc::now().to_rfc3339();
+    let reason_clean = reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(240).collect::<String>());
+    let mut tx = pool.begin().await?;
+
+    let existing_rev: Option<i64> = sqlx::query_scalar(
+        "SELECT grant_revision FROM device_access_grants WHERE principal_id = ?",
+    )
+    .bind(principal_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let new_rev = existing_rev.map(|r| r + 1).unwrap_or(1);
+
+    if existing_rev.is_some() {
+        sqlx::query(
+            "UPDATE device_access_grants
+             SET grant_revision = ?,
+                 scopes_json = '[]',
+                 preset_profile = NULL,
+                 updated_at = ?,
+                 revoked_at = ?,
+                 revocation_reason = ?
+             WHERE principal_id = ?",
+        )
+        .bind(new_rev)
+        .bind(&now)
+        .bind(&now)
+        .bind(&reason_clean)
+        .bind(principal_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO device_access_grants (
+                principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+             ) VALUES (?, ?, ?, ?, '[]', '{}', NULL, ?, ?, ?, NULL, ?, ?)",
+        )
+        .bind(principal_id)
+        .bind(server_identity)
+        .bind(auth_kind)
+        .bind(new_rev)
+        .bind(actor_id)
+        .bind(&now)
+        .bind(&now)
+        .bind(&now)
+        .bind(&reason_clean)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let details_json = serde_json::json!({
+        "reason": reason_clean,
+    })
+    .to_string();
+
+    sqlx::query(
+        "INSERT INTO device_access_audit (
+            id, principal_id, actor_id, action, grant_revision, scopes_json, details_json, created_at
+         ) VALUES (?, ?, ?, 'grant_revoked', ?, '[]', ?, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(principal_id)
+    .bind(actor_id)
+    .bind(new_rev)
+    .bind(&details_json)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    let row = sqlx::query(
+        "SELECT principal_id, server_identity, auth_kind, grant_revision, scopes_json,
+                resources_json, preset_profile, issued_by, created_at, updated_at,
+                expires_at, revoked_at, revocation_reason
+         FROM device_access_grants
+         WHERE principal_id = ?",
+    )
+    .bind(principal_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row_to_device_access_grant(&row))
+}
+
+pub async fn create_device_access_request(
+    pool: &SqlitePool,
+    principal_id: &str,
+    auth_kind: &str,
+    requested_scopes_json: &str,
+    requested_profile: Option<&str>,
+    reason: Option<&str>,
+) -> Result<DeviceAccessRequestRecord, DbError> {
+    let request_id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    let reason_clean = reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(240).collect::<String>());
+
+    let mut tx = pool.begin().await?;
+    // Supersede any existing pending request from the same principal to prevent unbounded queue flooding.
+    sqlx::query(
+        "UPDATE device_access_requests
+         SET status = 'superseded', resolved_at = ?
+         WHERE principal_id = ? AND status = 'pending'",
+    )
+    .bind(&now)
+    .bind(principal_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO device_access_requests (
+            request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+            reason, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
+    )
+    .bind(&request_id)
+    .bind(principal_id)
+    .bind(auth_kind)
+    .bind(requested_scopes_json)
+    .bind(requested_profile)
+    .bind(&reason_clean)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    let row = sqlx::query(
+        "SELECT request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+                reason, status, created_at, resolved_at, resolved_by, resolution_note
+         FROM device_access_requests
+         WHERE request_id = ?",
+    )
+    .bind(&request_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row_to_device_access_request(&row))
+}
+
+pub async fn list_device_access_requests(
+    pool: &SqlitePool,
+    status_filter: Option<&str>,
+) -> Result<Vec<DeviceAccessRequestRecord>, DbError> {
+    let rows = if let Some(status) = status_filter {
+        sqlx::query(
+            "SELECT request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+                    reason, status, created_at, resolved_at, resolved_by, resolution_note
+             FROM device_access_requests
+             WHERE status = ?
+             ORDER BY created_at DESC LIMIT 200",
+        )
+        .bind(status)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+                    reason, status, created_at, resolved_at, resolved_by, resolution_note
+             FROM device_access_requests
+             ORDER BY created_at DESC LIMIT 200",
+        )
+        .fetch_all(pool)
+        .await?
+    };
+    Ok(rows.iter().map(row_to_device_access_request).collect())
+}
+
+pub async fn get_device_access_request(
+    pool: &SqlitePool,
+    request_id: &str,
+) -> Result<Option<DeviceAccessRequestRecord>, DbError> {
+    let row = sqlx::query(
+        "SELECT request_id, principal_id, auth_kind, requested_scopes_json, requested_profile,
+                reason, status, created_at, resolved_at, resolved_by, resolution_note
+         FROM device_access_requests
+         WHERE request_id = ?",
+    )
+    .bind(request_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_device_access_request))
+}
+
+pub async fn mark_device_access_request_resolved(
+    pool: &SqlitePool,
+    request_id: &str,
+    status: &str,
+    resolved_by: &str,
+    resolution_note: Option<&str>,
+) -> Result<Option<DeviceAccessRequestRecord>, DbError> {
+    let now = Utc::now().to_rfc3339();
+    let note_clean = resolution_note
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(240).collect::<String>());
+    let affected = sqlx::query(
+        "UPDATE device_access_requests
+         SET status = ?, resolved_at = ?, resolved_by = ?, resolution_note = ?
+         WHERE request_id = ? AND status = 'pending'",
+    )
+    .bind(status)
+    .bind(&now)
+    .bind(resolved_by)
+    .bind(&note_clean)
+    .bind(request_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    if affected == 0 {
+        return Ok(None);
+    }
+    get_device_access_request(pool, request_id).await
+}
+
+pub async fn list_device_access_audit(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<DeviceAccessAuditRecord>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, principal_id, actor_id, action, grant_revision, scopes_json, details_json, created_at
+         FROM device_access_audit
+         ORDER BY created_at DESC LIMIT ?",
+    )
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_device_access_audit).collect())
 }
 
 #[cfg(test)]

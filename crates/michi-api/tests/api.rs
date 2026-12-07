@@ -129,6 +129,18 @@ async fn inject_test_authorization(
             .headers_mut()
             .insert("Authorization", format!("Bearer {token}").parse().unwrap());
     }
+    if request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_none()
+    {
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                54321,
+            ))));
+    }
     next.run(request).await
 }
 
