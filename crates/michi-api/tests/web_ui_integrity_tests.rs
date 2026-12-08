@@ -1857,6 +1857,39 @@ async fn test_frontend_cache_control_headers() {
         js_cc.contains("no-cache"),
         "/static/app.js Cache-Control must contain no-cache (got: {js_cc})"
     );
+    let js_etag = js_res
+        .headers()
+        .get("etag")
+        .and_then(|h| h.to_str().ok())
+        .expect("/static/app.js must emit strong ETag (R3-D05)")
+        .to_string();
+    assert_eq!(
+        js_res.headers().get("vary").and_then(|h| h.to_str().ok()),
+        Some("Accept-Encoding")
+    );
+
+    // 5. R3-D05: Conditional revalidation returns 304 Not Modified with ETag + Vary: Accept-Encoding
+    let js_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/static/app.js")
+                .header("If-None-Match", &js_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(js_304.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        js_304.headers().get("etag").and_then(|h| h.to_str().ok()),
+        Some(js_etag.as_str())
+    );
+    assert_eq!(
+        js_304.headers().get("vary").and_then(|h| h.to_str().ok()),
+        Some("Accept-Encoding")
+    );
 
     // 5. /api/v1/settings returns deployment_platform and commit
     let settings_res = app

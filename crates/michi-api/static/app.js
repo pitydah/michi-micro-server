@@ -498,14 +498,15 @@ const MichiAPI = {
   auditLog() { return this.request('/api/v1/audit/log'); },
   changeJournal() { return this.request('/api/v1/changes'); },
 
-  // MSH02 Granular Access Grants & Requests
+  // MSH02 Granular Access Grants, Requests & Global Policies (R3-B01..B03)
   accessMe() { return this.request('/api/v1/access/me'); },
   listAccessGrants() { return this.request('/api/v1/admin/access/grants'); },
   updateAccessGrant(principalId, payload) {
     return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'PUT', body: payload });
   },
-  revokeAccessGrant(principalId) {
-    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE' });
+  revokeAccessGrant(principalId, expectedRevision) {
+    const headers = Number.isInteger(expectedRevision) ? { 'If-Match': '"' + String(expectedRevision) + '"' } : undefined;
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE', headers });
   },
   listAccessRequests() { return this.request('/api/v1/admin/access/requests'); },
   approveAccessRequest(requestId, payload) {
@@ -513,6 +514,10 @@ const MichiAPI = {
   },
   rejectAccessRequest(requestId) {
     return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/reject', { method: 'POST', body: {} });
+  },
+  getAccessPolicies() { return this.request('/api/v1/admin/access/policies'); },
+  updateAccessPolicies(payload) {
+    return this.request('/api/v1/admin/access/policies', { method: 'PUT', body: payload });
   },
 
   // Import Workflow
@@ -1430,6 +1435,7 @@ function toggleTheme() {
 // Presentation only: one transport controller, two mutually exclusive presentations.
 let qhPlayerChoice = null;
 const QH_MUSICAL_SECTIONS = new Set(['dashboard','library','playlists','broadcast','history']);
+const QH_ADMIN_SECTIONS = new Set(['settings','status','devices','scan','sync','chains']);
 function qhPlayerMode(section, wide, hasTrack, choice) {
   const expand = choice === null ? wide && hasTrack && QH_MUSICAL_SECTIONS.has(section) : choice;
   return expand ? (wide ? 'expanded' : 'detail') : 'compact';
@@ -1445,6 +1451,7 @@ function qhRenderShell() {
   document.body.dataset.qhSection = currentSection;
   document.body.dataset.qhPlayer = next;
   document.body.dataset.qhHasTrack = State.currentTrack ? 'true' : 'false';
+  document.body.dataset.qhMiniCompact = (!State.currentTrack && next === 'compact' && QH_ADMIN_SECTIONS.has(currentSection)) ? 'slim' : 'normal';
   const canPlay = typeof qhCanTogglePlayback === 'function'
     ? qhCanTogglePlayback()
     : (AuthSession.state === 'authenticated' && (typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget !== 'server' || ServerPlayback.playing !== null) && !!State.currentTrack);
@@ -2236,6 +2243,35 @@ async function loadDashboard() {
   } catch (_) {if(epoch===qhLibraryEpoch&&read===qhDashboardRead&&AuthSession.state==='authenticated'){State.dashboard=null;qhDashboardState='error';qhDashboardPending=false;renderDashboard();updateTracksCount();}}
 }
 
+// Pure contextual Hero state machine (R3-D01): deterministic state selection across
+// offline, checking, anonymous, loading, error, scanning, playing, paused, stopped, empty_library, ready_idle.
+function qhSelectHeroState(ctx) {
+  const conn = ctx?.connState || 'online';
+  const auth = ctx?.authState || 'anonymous';
+  const dashState = ctx?.dashState || 'idle';
+  const d = ctx?.dashboard || null;
+  if (conn === 'offline' && !d) return { state: 'offline', stateKey: 'qh.legacy.offline', titleKey: 'qh.legacy.offline', detailKey: 'qh.ui.choose_song', ctaKey: 'common.retry', ctaMode: 'retry' };
+  if (auth !== 'authenticated') {
+    if (conn === 'checking') return { state: 'checking', stateKey: 'qh.legacy.checking', titleKey: 'common.loading', detailKey: 'auth.signin_required_desc', ctaKey: 'qh.ui.sign_in', ctaMode: 'signin' };
+    return { state: 'anonymous', stateKey: 'qh.ui.auth_title', titleKey: 'auth.signin_required_title', detailKey: 'auth.signin_required_desc', ctaKey: 'qh.ui.sign_in', ctaMode: 'signin' };
+  }
+  if (!d) {
+    if (dashState === 'error') return { state: 'error', stateKey: 'common.error', titleKey: 'error.could_not_load_dashboard', detailKey: 'qh.ui.choose_song', ctaKey: 'common.retry', ctaMode: 'retry' };
+    return { state: 'loading', stateKey: 'common.loading', titleKey: 'common.loading', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+  }
+  const lib = d.library || {};
+  const play = d.playback || {};
+  if (play.has_current) {
+    const pState = play.state === 'playing' ? 'playing' : (play.state === 'paused' ? 'paused' : 'stopped');
+    const stateKey = qhEnumKey(play.state, { playing: 'qh.chain.reported_playing', paused: 'qh.job.paused', stopped: 'qh.chain.reported_idle', idle: 'qh.chain.reported_idle' });
+    return { state: pState, stateKey, titleText: play.title || t('qh.ui.unknown_title'), detailText: play.artist || play.album || '', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+  }
+  if (dashState === 'ready' && lib.tracks === 0) {
+    return { state: 'empty_library', stateKey: 'qh.player.empty', titleKey: 'empty.library', detailKey: 'hero.scan_sub', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+  }
+  return { state: 'ready_idle', stateKey: 'qh.player.empty', titleKey: 'qh.player.empty', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+}
+
 function renderDashboard() {
   const d = State.dashboard;
   const cd = $('#dashboard-cards');
@@ -2244,40 +2280,48 @@ function renderDashboard() {
   const guide=$('#qh-dashboard-setup');if(guide)guide.hidden=!(AuthSession.state==='authenticated'&&qhDashboardState==='ready'&&d?.library?.tracks===0);
   qhRenderScan();
 
+  const heroRoot = document.querySelector('.hero-dashboard');
+  const heroModel = qhSelectHeroState({
+    connState: typeof ConnectionStatus !== 'undefined' ? ConnectionStatus.state : 'online',
+    authState: AuthSession.state,
+    dashState: qhDashboardState,
+    dashboard: d,
+  });
+  if (heroRoot) heroRoot.dataset.qhHeroState = heroModel.state;
+
   const heroCta = $('#hero-primary-cta');
   if (!d) {
     const allowed=AuthSession.state==='authenticated';
     const stateEl=$('#dashboard-now-state'), titleEl=$('#dashboard-now-title'), detail=$('#dashboard-now-detail'), meta=$('#dashboard-meta');
     if (!allowed) {
-      // W04 contextual Hero state machine: show explicit Sign-in guidance instead of generic Unverified.
-      if (stateEl) stateEl.textContent = t('qh.ui.auth_title');
-      if (titleEl) titleEl.textContent = t('auth.signin_required_title');
-      if (detail) detail.textContent = t('auth.signin_required_desc');
+      if (stateEl) stateEl.textContent = t(heroModel.stateKey);
+      if (titleEl) titleEl.textContent = t(heroModel.titleKey);
+      if (detail) detail.textContent = t(heroModel.detailKey);
       if (meta) meta.textContent = '';
-      if (heroCta) { heroCta.textContent = t('qh.ui.sign_in'); heroCta.dataset.qhHeroMode = 'signin'; }
+      if (heroCta) { heroCta.textContent = t(heroModel.ctaKey); heroCta.dataset.qhHeroMode = heroModel.ctaMode || 'signin'; }
       cd.replaceChildren();
     } else {
-      for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
-      if(detail)detail.textContent=t('qh.ui.choose_song');if(meta)meta.textContent='';
+      if (stateEl) stateEl.textContent = t(heroModel.stateKey);
+      if (titleEl) titleEl.textContent = t(heroModel.titleKey);
+      if (detail) detail.textContent = t(heroModel.detailKey);
+      if (meta) meta.textContent = '';
       if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
       renderEmpty(cd,fluentIcon(qhDashboardState==='error'?'warning':'overview'),t(qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
       if(qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
     }
     return;
   }
-  if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
+  if (heroCta) { heroCta.textContent = t(heroModel.ctaKey); delete heroCta.dataset.qhHeroMode; }
 
   const lib = d.library || {};
   const health = d.health || {};
-  const play = d.playback || {};
 
   const nowTitle = $('#dashboard-now-title');
   const nowDetail = $('#dashboard-now-detail');
   const nowState = $('#dashboard-now-state');
-  const confirmedEmptyLib = AuthSession.state === 'authenticated' && qhDashboardState === 'ready' && lib.tracks === 0;
-  if (nowTitle) nowTitle.textContent = play.has_current ? (play.title || t('qh.ui.unknown_title')) : t(confirmedEmptyLib ? 'empty.library' : 'qh.player.empty');
-  if (nowDetail) nowDetail.textContent = play.has_current ? (play.artist || play.album || '') : t(confirmedEmptyLib ? 'hero.scan_sub' : 'qh.ui.choose_song');
-  if (nowState) nowState.textContent = play.has_current ? t(qhEnumKey(play.state,{playing:'qh.chain.reported_playing',paused:'qh.job.paused',stopped:'qh.chain.reported_idle',idle:'qh.chain.reported_idle'})) : t('qh.player.empty');
+  if (nowTitle) nowTitle.textContent = heroModel.titleText !== undefined ? heroModel.titleText : t(heroModel.titleKey);
+  if (nowDetail) nowDetail.textContent = heroModel.detailText !== undefined ? heroModel.detailText : t(heroModel.detailKey);
+  if (nowState) nowState.textContent = t(heroModel.stateKey);
 
   function fmtHours(ms) {
     if (!ms && ms !== 0) return '—';
@@ -3547,108 +3591,6 @@ function bindMichiHomeQrControls() {
   }
 }
 
-async function loadMshAccessGrants() {
-  var container = $('#msh-access-grants-list');
-  if (!container) return;
-  if (AuthSession.state !== 'authenticated') {
-    container.textContent = '';
-    var p = document.createElement('p');
-    p.className = 'qh-muted-help';
-    p.dataset.i18n = 'qh.compat.admin_help';
-    p.textContent = t('qh.compat.admin_help');
-    container.appendChild(p);
-    return;
-  }
-  var authGen = AuthSession.generation;
-  try {
-    var resp = await MichiAPI.listAccessGrants();
-    if (authGen !== AuthSession.generation) return;
-    var grants = Array.isArray(resp && resp.grants) ? resp.grants : [];
-    container.textContent = '';
-    if (!grants.length) {
-      var empty = document.createElement('p');
-      empty.className = 'qh-muted-help';
-      empty.dataset.i18n = 'qh.device.roster_empty';
-      empty.textContent = t('qh.device.roster_empty');
-      container.appendChild(empty);
-      return;
-    }
-    var presets = ['read_only', 'listener', 'controller', 'contributor', 'admin'];
-    grants.forEach(function (g) {
-      var card = document.createElement('div');
-      card.className = 'device-card qh-grant-row';
-
-      var info = document.createElement('div');
-      info.className = 'device-card__info';
-      var title = document.createElement('div');
-      title.className = 'device-card__name';
-      title.textContent = (g.device_name || g.principal_id || 'device') + ' [' + (g.preset_profile || 'custom') + ']';
-      var meta = document.createElement('div');
-      meta.className = 'device-card__meta panel-mono';
-      meta.textContent = String(g.principal_id || '') + ' · ' + (g.revoked_at ? 'revoked' : 'active');
-      info.appendChild(title);
-      info.appendChild(meta);
-
-      var actions = document.createElement('div');
-      actions.className = 'device-card__actions';
-      var select = document.createElement('select');
-      select.className = 'panel-select panel-select--sm';
-      select.setAttribute('aria-label', String(g.principal_id || 'preset'));
-      presets.forEach(function (preset) {
-        var opt = document.createElement('option');
-        opt.value = preset;
-        opt.textContent = preset;
-        if (g.preset_profile === preset) opt.selected = true;
-        select.appendChild(opt);
-      });
-
-      var saveBtn = document.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'btn btn-sm btn-ghost';
-      saveBtn.textContent = t('common.save');
-      saveBtn.addEventListener('click', async function () {
-        try {
-          await MichiAPI.updateAccessGrant(g.principal_id, {
-            preset_profile: select.value,
-            device_name: g.device_name || g.principal_id,
-          });
-          loadMshAccessGrants();
-        } catch (err) {
-          showToast(qhCompatDetail(err), 'error');
-        }
-      });
-
-      var revokeBtn = document.createElement('button');
-      revokeBtn.type = 'button';
-      revokeBtn.className = 'btn btn-sm btn-danger';
-      revokeBtn.textContent = t('qh.link.revoke');
-      revokeBtn.disabled = !!g.revoked_at;
-      revokeBtn.addEventListener('click', async function () {
-        try {
-          await MichiAPI.revokeAccessGrant(g.principal_id);
-          loadMshAccessGrants();
-        } catch (err) {
-          showToast(qhCompatDetail(err), 'error');
-        }
-      });
-
-      actions.appendChild(select);
-      actions.appendChild(saveBtn);
-      actions.appendChild(revokeBtn);
-      card.appendChild(info);
-      card.appendChild(actions);
-      container.appendChild(card);
-    });
-  } catch (err) {
-    if (authGen !== AuthSession.generation) return;
-    container.textContent = '';
-    var errEl = document.createElement('p');
-    errEl.className = 'qh-muted-help';
-    errEl.textContent = qhCompatDetail(err);
-    container.appendChild(errEl);
-  }
-}
-
 function qhCompatDetail(err){return err?.qhLocaleError==='qh.compat.home_qr_invalid'||err?.qhLocaleError==='qh.room.unconfirmed'?t(err.qhLocaleError):String(err?.message||err); }
 function setHomePairingDiagnostic(kind, text, httpsLinkUrl) {
   var el = $('#home-pairing-diagnostic');
@@ -4745,6 +4687,258 @@ function qhResetHomePresentation(){
   var pendingListEl = $('#home-pending-enrollments-list');
   if (pendingListEl) {
     qhLocaleText(pendingListEl,'qh.compat.admin_help');
+  }
+}
+
+// ── MSH Granular Access Grants, Requests & Global Policies (R3-D04 / R3-D06) ──
+// Extracted from 08-link.js as a single-owner module using ONLY the 5 canonical
+// presets from crates/michi-api/src/access.rs (`library_only`, `music_control`,
+// `playlist_collab`, `transfers`, `limited_manage`) plus real CAS expected_revision.
+const QH_MSH_CANONICAL_PRESETS = [
+  'library_only',
+  'music_control',
+  'playlist_collab',
+  'transfers',
+  'limited_manage',
+];
+
+const QH_MSH_POLICY_KEYS = [
+  'remote_control_enabled',
+  'remote_catalog_enabled',
+  'aircat_pull_enabled',
+  'aircat_push_enabled',
+  'sync_delegation_enabled',
+  'safe_settings_delegation_enabled',
+];
+
+async function loadMshAccessGrants() {
+  var container = $('#msh-access-grants-list');
+  if (!container) return;
+  if (AuthSession.state !== 'authenticated') {
+    container.textContent = '';
+    var p = document.createElement('p');
+    p.className = 'qh-muted-help';
+    p.dataset.i18n = 'qh.compat.admin_help';
+    p.textContent = t('qh.compat.admin_help');
+    container.appendChild(p);
+    return;
+  }
+  var authGen = AuthSession.generation;
+  var prevFocusKey = document.activeElement?.dataset?.qhMshFocus || null;
+  var prevScrollTop = container.scrollTop;
+  try {
+    var results = await Promise.allSettled([
+      MichiAPI.listAccessGrants(),
+      MichiAPI.listAccessRequests(),
+      MichiAPI.getAccessPolicies(),
+    ]);
+    if (authGen !== AuthSession.generation) return;
+    if (results[0].status !== 'fulfilled') throw results[0].reason;
+
+    var grantsResp = results[0].value;
+    var reqResp = results[1].status === 'fulfilled' ? results[1].value : null;
+    var polResp = results[2].status === 'fulfilled' ? results[2].value : null;
+
+    var grants = Array.isArray(grantsResp && grantsResp.grants) ? grantsResp.grants : [];
+    var requests = Array.isArray(reqResp && reqResp.requests)
+      ? reqResp.requests.filter(function (r) { return r && r.status === 'pending'; })
+      : [];
+    var policies = polResp && polResp.policies && typeof polResp.policies === 'object' ? polResp.policies : null;
+
+    container.textContent = '';
+
+    // 1. Global Hub Policies (R3-B01)
+    if (policies) {
+      var polBox = document.createElement('div');
+      polBox.className = 'qh-msh-policies-group';
+      polBox.dataset.qhMshSection = 'policies';
+      QH_MSH_POLICY_KEYS.forEach(function (polKey) {
+        if (typeof policies[polKey] !== 'boolean') return;
+        var row = document.createElement('div');
+        row.className = 'device-card qh-policy-row';
+        var info = document.createElement('div');
+        info.className = 'device-card__info';
+        var label = document.createElement('div');
+        label.className = 'device-card__name panel-mono';
+        label.textContent = polKey;
+        info.appendChild(label);
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm ' + (policies[polKey] ? 'btn-primary' : 'btn-ghost');
+        btn.setAttribute('aria-pressed', String(policies[polKey]));
+        btn.dataset.qhMshFocus = 'policy:' + polKey;
+        btn.textContent = policies[polKey] ? t('qh.ui.enabled') : t('qh.ui.disabled');
+        btn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          try {
+            var body = {};
+            body[polKey] = !policies[polKey];
+            await MichiAPI.updateAccessPolicies(body);
+            loadMshAccessGrants();
+          } catch (err) {
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+        row.appendChild(info);
+        row.appendChild(btn);
+        polBox.appendChild(row);
+      });
+      container.appendChild(polBox);
+    }
+
+    // 2. Pending Access Requests (R3-B03)
+    if (requests.length) {
+      var reqBox = document.createElement('div');
+      reqBox.className = 'qh-msh-requests-group';
+      reqBox.dataset.qhMshSection = 'requests';
+      requests.forEach(function (req) {
+        var card = document.createElement('div');
+        card.className = 'device-card qh-request-row';
+        var info = document.createElement('div');
+        info.className = 'device-card__info';
+        var title = document.createElement('div');
+        title.className = 'device-card__name panel-mono';
+        title.textContent = String(req.principal_id || 'principal');
+        var meta = document.createElement('div');
+        meta.className = 'device-card__meta';
+        var reqScopes = Array.isArray(req.requested_scopes) ? req.requested_scopes.join(', ') : '';
+        meta.textContent = reqScopes + (req.reason ? ' · ' + String(req.reason) : '');
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        var actions = document.createElement('div');
+        actions.className = 'device-card__actions';
+        var approveBtn = document.createElement('button');
+        approveBtn.type = 'button';
+        approveBtn.className = 'btn btn-sm btn-primary';
+        approveBtn.dataset.qhMshFocus = 'req-approve:' + String(req.request_id || '');
+        approveBtn.textContent = t('common.confirm');
+        approveBtn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          try {
+            await MichiAPI.approveAccessRequest(req.request_id, { scopes: req.requested_scopes || [] });
+            loadMshAccessGrants();
+          } catch (err) {
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+        var rejectBtn = document.createElement('button');
+        rejectBtn.type = 'button';
+        rejectBtn.className = 'btn btn-sm btn-danger';
+        rejectBtn.dataset.qhMshFocus = 'req-reject:' + String(req.request_id || '');
+        rejectBtn.textContent = t('common.cancel');
+        rejectBtn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          try {
+            await MichiAPI.rejectAccessRequest(req.request_id);
+            loadMshAccessGrants();
+          } catch (err) {
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+        actions.appendChild(approveBtn);
+        actions.appendChild(rejectBtn);
+        card.appendChild(info);
+        card.appendChild(actions);
+        reqBox.appendChild(card);
+      });
+      container.appendChild(reqBox);
+    }
+
+    // 3. Active & Revoked Device Access Grants with Canonical Presets + CAS expected_revision
+    if (!grants.length) {
+      var empty = document.createElement('p');
+      empty.className = 'qh-muted-help';
+      empty.dataset.i18n = 'qh.device.roster_empty';
+      empty.textContent = t('qh.device.roster_empty');
+      container.appendChild(empty);
+    } else {
+      grants.forEach(function (g) {
+        var card = document.createElement('div');
+        card.className = 'device-card qh-grant-row';
+
+        var info = document.createElement('div');
+        info.className = 'device-card__info';
+        var title = document.createElement('div');
+        title.className = 'device-card__name';
+        title.textContent = (g.device_name || g.principal_id || 'device') + ' [' + (g.preset_profile || 'custom') + ']';
+        var meta = document.createElement('div');
+        meta.className = 'device-card__meta panel-mono';
+        var revNum = Number.isInteger(g.grant_revision) ? g.grant_revision : 0;
+        var stateLabel = g.revoked_at ? 'revoked' : 'active';
+        meta.textContent = String(g.principal_id || '') + ' · rev ' + String(revNum) + ' · ' + stateLabel;
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        var actions = document.createElement('div');
+        actions.className = 'device-card__actions';
+        var select = document.createElement('select');
+        select.className = 'panel-select panel-select--sm';
+        select.setAttribute('aria-label', String(g.principal_id || 'preset'));
+        select.dataset.qhMshFocus = 'grant-select:' + String(g.principal_id || '');
+        QH_MSH_CANONICAL_PRESETS.forEach(function (preset) {
+          var opt = document.createElement('option');
+          opt.value = preset;
+          opt.textContent = preset;
+          if (g.preset_profile === preset) opt.selected = true;
+          select.appendChild(opt);
+        });
+
+        var saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'btn btn-sm btn-ghost';
+        saveBtn.dataset.qhMshFocus = 'grant-save:' + String(g.principal_id || '');
+        saveBtn.textContent = t('common.save');
+        saveBtn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          try {
+            await MichiAPI.updateAccessGrant(g.principal_id, {
+              preset_profile: select.value,
+              expected_revision: revNum,
+            });
+            loadMshAccessGrants();
+          } catch (err) {
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+
+        var revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'btn btn-sm btn-danger';
+        revokeBtn.dataset.qhMshFocus = 'grant-revoke:' + String(g.principal_id || '');
+        revokeBtn.textContent = t('qh.link.revoke');
+        revokeBtn.disabled = !!g.revoked_at;
+        revokeBtn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          try {
+            await MichiAPI.revokeAccessGrant(g.principal_id, revNum);
+            loadMshAccessGrants();
+          } catch (err) {
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+
+        actions.appendChild(select);
+        actions.appendChild(saveBtn);
+        actions.appendChild(revokeBtn);
+        card.appendChild(info);
+        card.appendChild(actions);
+        container.appendChild(card);
+      });
+    }
+
+    container.scrollTop = prevScrollTop;
+    if (prevFocusKey) {
+      var target = container.querySelector('[data-qh-msh-focus="' + CSS.escape(prevFocusKey) + '"]');
+      if (target && !target.disabled) target.focus();
+    }
+  } catch (err) {
+    if (authGen !== AuthSession.generation) return;
+    container.textContent = '';
+    var errEl = document.createElement('p');
+    errEl.className = 'qh-muted-help';
+    errEl.textContent = qhCompatDetail(err);
+    container.appendChild(errEl);
   }
 }
 
@@ -6751,6 +6945,9 @@ async function saveSetting(key, value) {
   }
 }
 
+// ── Settings Sync Peer Management & Migration (R3-D06) ───────────────────────
+// Extracted from 12-settings.js as a single-owner module for sync_peers normalization,
+// migration review, and CAS-backed peer mutations.
 var _currentPeers = [];
 function renderSyncPeers(peers) {
   _currentPeers = Array.isArray(peers) ? peers.slice() : [];

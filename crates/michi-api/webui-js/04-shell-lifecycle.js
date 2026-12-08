@@ -48,6 +48,7 @@ function toggleTheme() {
 // Presentation only: one transport controller, two mutually exclusive presentations.
 let qhPlayerChoice = null;
 const QH_MUSICAL_SECTIONS = new Set(['dashboard','library','playlists','broadcast','history']);
+const QH_ADMIN_SECTIONS = new Set(['settings','status','devices','scan','sync','chains']);
 function qhPlayerMode(section, wide, hasTrack, choice) {
   const expand = choice === null ? wide && hasTrack && QH_MUSICAL_SECTIONS.has(section) : choice;
   return expand ? (wide ? 'expanded' : 'detail') : 'compact';
@@ -63,6 +64,7 @@ function qhRenderShell() {
   document.body.dataset.qhSection = currentSection;
   document.body.dataset.qhPlayer = next;
   document.body.dataset.qhHasTrack = State.currentTrack ? 'true' : 'false';
+  document.body.dataset.qhMiniCompact = (!State.currentTrack && next === 'compact' && QH_ADMIN_SECTIONS.has(currentSection)) ? 'slim' : 'normal';
   const canPlay = typeof qhCanTogglePlayback === 'function'
     ? qhCanTogglePlayback()
     : (AuthSession.state === 'authenticated' && (typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget !== 'server' || ServerPlayback.playing !== null) && !!State.currentTrack);
