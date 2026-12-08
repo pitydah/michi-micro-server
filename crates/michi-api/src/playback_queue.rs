@@ -53,18 +53,170 @@ fn v1_error_with_details(
 /// - Tracks explicit `degraded` state if an engine sync fails AND compensating
 ///   SQLite rollback also fails; rejects new mutations fail-closed with
 ///   `503 QUEUE_DEGRADED` until `reconcile_active_queue` verifies coherence.
-#[derive(Debug, Clone)]
-struct IdempotencyEntry {
-    payload_hash: String,
-    response: serde_json::Value,
-    recorded_at: Instant,
+///
+/// Linearizable operation idempotency authority backed by SQLite `operation_idempotency_journal`
+/// and in-process single-flight `Notify` waiters (R3-A01 / K22-DEF-04).
+///
+/// Guarantees:
+/// - Atomic `BEGIN IMMEDIATE` reservation BEFORE any engine/queue mutation (`IN_FLIGHT`).
+/// - Concurrent identical requests with the same `(principal, server, namespace, key)` wait for
+///   the single owner and observe its exact receipt (NEVER double-executing NEXT/APPEND/CLEAR).
+/// - Conflicting payload with same key (even while `IN_FLIGHT`) returns `409 IDEMPOTENCY_KEY_CONFLICT`.
+/// - Invalid key or conflicting `Idempotency-Key` header vs body `operation_id` fails closed `400`
+///   (NEVER silently degrades to non-idempotent execution).
+/// - Survives restarts: stale `IN_FLIGHT` entries from a previous `server_boot_id` transition to
+///   `UNKNOWN` (`409 OPERATION_OUTCOME_UNKNOWN`) so clients reconcile instead of blind-retrying.
+/// - RAII Drop guard ensures dropped/cancelled futures never leave orphaned `IN_FLIGHT` locks.
+pub fn extract_and_validate_idempotency_key(
+    headers: &axum::http::HeaderMap,
+    body_operation_id: Option<&str>,
+) -> Result<Option<String>, (StatusCode, Json<serde_json::Value>)> {
+    let header_raw = headers
+        .get("Idempotency-Key")
+        .map(|v| {
+            v.to_str().map(str::trim).map_err(|_| {
+                v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_IDEMPOTENCY_KEY",
+                    "Idempotency-Key header must be valid ASCII/UTF-8",
+                )
+            })
+        })
+        .transpose()?;
+
+    let body_raw = body_operation_id.map(str::trim);
+
+    let validate = |s: &str| -> Result<String, (StatusCode, Json<serde_json::Value>)> {
+        if s.is_empty() || s.len() > 128 {
+            return Err(v1_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_IDEMPOTENCY_KEY",
+                "operation_id / Idempotency-Key must be 1..=128 characters",
+            ));
+        }
+        if !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        {
+            return Err(v1_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_IDEMPOTENCY_KEY",
+                "operation_id / Idempotency-Key contains disallowed characters",
+            ));
+        }
+        Ok(s.to_string())
+    };
+
+    match (header_raw, body_raw) {
+        (Some(h), Some(b)) => {
+            let h_valid = validate(h)?;
+            let b_valid = validate(b)?;
+            if h_valid != b_valid {
+                return Err(v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "IDEMPOTENCY_KEY_HEADER_BODY_CONFLICT",
+                    "Idempotency-Key header does not match operation_id body field",
+                ));
+            }
+            Ok(Some(h_valid))
+        }
+        (Some(h), None) => Ok(Some(validate(h)?)),
+        (None, Some(b)) => Ok(Some(validate(b)?)),
+        (None, None) => Ok(None),
+    }
 }
 
-#[derive(Debug, Clone)]
-pub enum IdempotencyLookup {
-    Miss,
-    Replay(serde_json::Value),
-    Conflict,
+pub enum IdempotencyBeginOutcome {
+    Acquired(IdempotencyGuard),
+    Replay(StatusCode, serde_json::Value),
+}
+
+pub struct IdempotencyGuard {
+    pool: SqlitePool,
+    principal_id: String,
+    server_identity: String,
+    namespace: String,
+    operation_key: String,
+    waiters: std::sync::Arc<RwLock<HashMap<String, std::sync::Arc<tokio::sync::Notify>>>>,
+    waiter_key: String,
+    finalized: bool,
+    mutation_started: bool,
+}
+
+impl IdempotencyGuard {
+    /// Marks that a non-transactional side-effect is about to execute so if the task is dropped
+    /// before finalization, the journal transitions to `UNKNOWN` rather than releasing the key.
+    pub fn mark_mutation_started(&mut self) {
+        self.mutation_started = true;
+    }
+
+    /// Finalizes the idempotent operation durably in SQLite and wakes any concurrent waiters.
+    pub async fn commit(
+        mut self,
+        status: &str,
+        status_code: StatusCode,
+        response: &serde_json::Value,
+    ) {
+        self.finalized = true;
+        let json_str = serde_json::to_string(response).unwrap_or_else(|_| "{}".to_string());
+        let _ = michi_db::finalize_operation_idempotency(
+            &self.pool,
+            &self.principal_id,
+            &self.server_identity,
+            &self.namespace,
+            &self.operation_key,
+            status,
+            status_code.as_u16(),
+            Some(&json_str),
+        )
+        .await;
+        self.notify_waiters();
+    }
+
+    fn notify_waiters(&self) {
+        if let Ok(mut map) = self.waiters.write() {
+            if let Some(n) = map.remove(&self.waiter_key) {
+                n.notify_waiters();
+            }
+        }
+    }
+}
+
+impl Drop for IdempotencyGuard {
+    fn drop(&mut self) {
+        if !self.finalized {
+            let pool = self.pool.clone();
+            let pid = self.principal_id.clone();
+            let sid = self.server_identity.clone();
+            let ns = self.namespace.clone();
+            let key = self.operation_key.clone();
+            let started = self.mutation_started;
+            let waiters = self.waiters.clone();
+            let wkey = self.waiter_key.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if started {
+                        let _ = michi_db::finalize_operation_idempotency(
+                            &pool, &pid, &sid, &ns, &key, "UNKNOWN", 409, None,
+                        )
+                        .await;
+                    } else {
+                        let _ = michi_db::release_unapplied_operation_idempotency(
+                            &pool, &pid, &sid, &ns, &key,
+                        )
+                        .await;
+                    }
+                    if let Ok(mut map) = waiters.write() {
+                        if let Some(n) = map.remove(&wkey) {
+                            n.notify_waiters();
+                        }
+                    }
+                });
+            } else {
+                self.notify_waiters();
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -77,8 +229,8 @@ pub struct ActiveQueueCoordinator {
     version: AtomicU64,
     degraded: AtomicBool,
     degraded_reason: RwLock<Option<String>>,
-    /// MSH05: Bounded per-principal idempotency receipt cache (operation_id -> payload hash + receipt).
-    idempotency_receipts: RwLock<HashMap<(String, String), IdempotencyEntry>>,
+    /// R3-A01: Single-flight in-process waiters keyed by `(principal, server, namespace, op_key)`.
+    inflight_waiters: std::sync::Arc<RwLock<HashMap<String, std::sync::Arc<tokio::sync::Notify>>>>,
 }
 
 impl Default for ActiveQueueCoordinator {
@@ -95,61 +247,136 @@ impl ActiveQueueCoordinator {
             version: AtomicU64::new(0),
             degraded: AtomicBool::new(false),
             degraded_reason: RwLock::new(None),
-            idempotency_receipts: RwLock::new(HashMap::new()),
+            inflight_waiters: std::sync::Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
-    pub fn lookup_idempotency(
+    /// Linearizable idempotency entry point backed by SQLite `BEGIN IMMEDIATE` journal + single-flight notify.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn begin_idempotent_operation(
         &self,
+        pool: &SqlitePool,
         principal_id: &str,
-        operation_id: &str,
+        server_identity: &str,
+        namespace: &str,
+        operation_key: &str,
         payload_hash: &str,
-    ) -> IdempotencyLookup {
-        const TTL: Duration = Duration::from_secs(300);
-        let now = Instant::now();
-        let Ok(mut map) = self.idempotency_receipts.write() else {
-            return IdempotencyLookup::Miss;
-        };
-        map.retain(|_, v| now.duration_since(v.recorded_at) <= TTL);
-        let key = (principal_id.to_string(), operation_id.to_string());
-        match map.get(&key) {
-            None => IdempotencyLookup::Miss,
-            Some(entry) if entry.payload_hash == payload_hash => {
-                IdempotencyLookup::Replay(entry.response.clone())
-            }
-            Some(_) => IdempotencyLookup::Conflict,
-        }
-    }
+    ) -> Result<IdempotencyBeginOutcome, (StatusCode, Json<serde_json::Value>)> {
+        const TTL_SECS: i64 = 300;
+        const MAX_PER_PRINCIPAL: i64 = 128;
+        const MAX_GLOBAL: i64 = 2048;
 
-    pub fn record_idempotency(
-        &self,
-        principal_id: &str,
-        operation_id: &str,
-        payload_hash: String,
-        response: serde_json::Value,
-    ) {
-        const MAX_ENTRIES: usize = 256;
-        const TTL: Duration = Duration::from_secs(300);
-        let now = Instant::now();
-        if let Ok(mut map) = self.idempotency_receipts.write() {
-            map.retain(|_, v| now.duration_since(v.recorded_at) <= TTL);
-            if map.len() >= MAX_ENTRIES {
-                if let Some(oldest_key) = map
-                    .iter()
-                    .min_by_key(|(_, v)| v.recorded_at)
-                    .map(|(k, _)| k.clone())
-                {
-                    map.remove(&oldest_key);
+        let boot_str = self.server_boot_id.to_string();
+        let waiter_key =
+            format!("{principal_id}\x1f{server_identity}\x1f{namespace}\x1f{operation_key}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+
+        loop {
+            let outcome = michi_db::reserve_operation_idempotency(
+                pool,
+                principal_id,
+                server_identity,
+                namespace,
+                operation_key,
+                payload_hash,
+                &boot_str,
+                TTL_SECS,
+                MAX_PER_PRINCIPAL,
+                MAX_GLOBAL,
+            )
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "IDEMPOTENCY_STORE_UNAVAILABLE",
+                    &format!("failed to reserve operation idempotency: {e}"),
+                )
+            })?;
+
+            match outcome {
+                michi_db::IdempotencyReserveOutcome::Acquired => {
+                    if let Ok(mut map) = self.inflight_waiters.write() {
+                        map.entry(waiter_key.clone())
+                            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Notify::new()));
+                    }
+                    return Ok(IdempotencyBeginOutcome::Acquired(IdempotencyGuard {
+                        pool: pool.clone(),
+                        principal_id: principal_id.to_string(),
+                        server_identity: server_identity.to_string(),
+                        namespace: namespace.to_string(),
+                        operation_key: operation_key.to_string(),
+                        waiters: self.inflight_waiters.clone(),
+                        waiter_key,
+                        finalized: false,
+                        mutation_started: false,
+                    }));
+                }
+                michi_db::IdempotencyReserveOutcome::Replay {
+                    status_code,
+                    response_json,
+                } => {
+                    let mut val: serde_json::Value = serde_json::from_str(&response_json)
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("idempotent_replay".to_string(), serde_json::json!(true));
+                        obj.insert("operation_id".to_string(), serde_json::json!(operation_key));
+                    }
+                    let st = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
+                    return Ok(IdempotencyBeginOutcome::Replay(st, val));
+                }
+                michi_db::IdempotencyReserveOutcome::Conflict => {
+                    return Err(v1_error(
+                        StatusCode::CONFLICT,
+                        "IDEMPOTENCY_KEY_CONFLICT",
+                        "operation_id / Idempotency-Key was already used with a different command payload",
+                    ));
+                }
+                michi_db::IdempotencyReserveOutcome::Unknown { boot_id } => {
+                    return Err(v1_error_with_details(
+                        StatusCode::CONFLICT,
+                        "OPERATION_OUTCOME_UNKNOWN",
+                        "previous execution outcome is unknown (process restarted or cancelled mid-effect); refresh state before issuing a new operation",
+                        serde_json::json!({
+                            "operation_id": operation_key,
+                            "recorded_boot_id": boot_id,
+                            "actual_server_boot_id": self.server_boot_id,
+                            "actual_queue_version": self.version(),
+                        }),
+                    ));
+                }
+                michi_db::IdempotencyReserveOutcome::CapacityExceeded => {
+                    return Err(v1_error(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "IDEMPOTENCY_CAPACITY_EXCEEDED",
+                        "too many concurrent in-flight idempotent operations; retry shortly",
+                    ));
+                }
+                michi_db::IdempotencyReserveOutcome::InFlight => {
+                    if Instant::now() >= deadline {
+                        return Err(v1_error_with_details(
+                            StatusCode::CONFLICT,
+                            "OPERATION_IN_PROGRESS",
+                            "operation with this Idempotency-Key is still in flight; retry to observe receipt",
+                            serde_json::json!({
+                                "operation_id": operation_key,
+                                "actual_server_boot_id": self.server_boot_id,
+                                "actual_queue_version": self.version(),
+                            }),
+                        ));
+                    }
+                    let notify = self.inflight_waiters.write().ok().map(|mut map| {
+                        map.entry(waiter_key.clone())
+                            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Notify::new()))
+                            .clone()
+                    });
+                    if let Some(n) = notify {
+                        let _ =
+                            tokio::time::timeout(Duration::from_millis(200), n.notified()).await;
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
                 }
             }
-            map.insert(
-                (principal_id.to_string(), operation_id.to_string()),
-                IdempotencyEntry {
-                    payload_hash,
-                    response,
-                    recorded_at: now,
-                },
-            );
         }
     }
 

@@ -128,7 +128,7 @@ def main():
         cursor = conn.cursor()
         cursor.execute("SELECT MAX(version) FROM _migrations")
         max_ver = cursor.fetchone()[0]
-        assert max_ver == 58, f"expected exact schema version 58, got {max_ver}"
+        assert max_ver == 59, f"expected exact schema version 59, got {max_ver}"
 
         # Assert play_history client_event_id column is present
         cursor.execute("PRAGMA table_info(play_history)")
@@ -154,9 +154,13 @@ def main():
         assert "device_access_requests" in tables, f"device_access_requests table missing: {tables}"
         assert "device_access_audit" in tables, f"device_access_audit table missing: {tables}"
         assert "aircat_push_sessions" in tables, f"aircat_push_sessions table missing: {tables}"
+        assert "operation_idempotency_journal" in tables, f"operation_idempotency_journal table missing: {tables}"
+        assert "aircat_push_journal" in tables, f"aircat_push_journal table missing: {tables}"
+        assert "global_hub_policies" in tables, f"global_hub_policies table missing: {tables}"
+        assert "catalog_albums" in tables, f"catalog_albums table missing: {tables}"
 
         conn.close()
-    test("Database Migrations Complete & Schema Invariants (version == 58, home_revocations, home_members, home_enrollment_requests, auth_sessions, MSH Hub)", test_schema_version)
+    test("Database Migrations Complete & Schema Invariants (version == 59, home_revocations, home_members, home_enrollment_requests, auth_sessions, MSH Hub + K22-R3)", test_schema_version)
 
     # 4. Range Streaming Verification
     def test_range_streaming():
