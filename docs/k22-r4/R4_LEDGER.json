@@ -1,0 +1,592 @@
+{
+  "schema": "michi.k22_r4.ledger.v1",
+  "denominator": 100,
+  "verified_points": 0,
+  "implemented_unverified_points": 0,
+  "blocked_external_points": 0,
+  "packages": {
+    "A": 30,
+    "B": 25,
+    "C": 15,
+    "D": 15,
+    "E": 15
+  },
+  "tickets": [
+    {
+      "id": "R4-A01",
+      "package": "A",
+      "title": "Desbloqueo CI: Home, AirCat status y anti-rollback",
+      "weight": 6,
+      "priority": "P0",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T001",
+        "R4-T002",
+        "R4-T003",
+        "R4-T004",
+        "R4-T005"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-A02",
+      "package": "A",
+      "title": "Journal AirCat de intención con destino durable y publicación sin sobrescritura",
+      "weight": 7,
+      "priority": "P0",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T006",
+        "R4-T007",
+        "R4-T008",
+        "R4-T009",
+        "R4-T010"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-A03",
+      "package": "A",
+      "title": "Reconciliación durable de sesiones, expiry, cancelación y cuotas",
+      "weight": 5,
+      "priority": "P0",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T011",
+        "R4-T012",
+        "R4-T013",
+        "R4-T014",
+        "R4-T015"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-A04",
+      "package": "A",
+      "title": "Frontera linealizable de revocación y efectos irreversibles",
+      "weight": 5,
+      "priority": "P0",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T016",
+        "R4-T017",
+        "R4-T018",
+        "R4-T019",
+        "R4-T020"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-A05",
+      "package": "A",
+      "title": "Idempotencia durable, receipts, TTL y autoridad de cola",
+      "weight": 4,
+      "priority": "P0/P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T021",
+        "R4-T022",
+        "R4-T023",
+        "R4-T024",
+        "R4-T025"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-A06",
+      "package": "A",
+      "title": "Auditoría de migraciones, compatibilidad y recuperación operativa",
+      "weight": 3,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T026",
+        "R4-T027",
+        "R4-T028",
+        "R4-T029",
+        "R4-T030"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-B01",
+      "package": "B",
+      "title": "Paginación canónica keyset real y rendimiento a escala",
+      "weight": 6,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T031",
+        "R4-T032",
+        "R4-T033",
+        "R4-T034",
+        "R4-T035"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-B02",
+      "package": "B",
+      "title": "Cursor íntegro, revisión de catálogo y snapshot atómicos",
+      "weight": 5,
+      "priority": "P1/P0",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T036",
+        "R4-T037",
+        "R4-T038",
+        "R4-T039",
+        "R4-T040"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-B03",
+      "package": "B",
+      "title": "Handoff exacto de rutas, DTO y fixtures productor-consumidor",
+      "weight": 5,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T041",
+        "R4-T042",
+        "R4-T043",
+        "R4-T044",
+        "R4-T045"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-B04",
+      "package": "B",
+      "title": "Negociación Link, PIN strict truth y gobierno de contrato",
+      "weight": 4,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T046",
+        "R4-T047",
+        "R4-T048",
+        "R4-T049",
+        "R4-T050"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-B05",
+      "package": "B",
+      "title": "Auditoría efectiva ACL, grants y recursos en todos los transportes",
+      "weight": 3,
+      "priority": "P0/P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T051",
+        "R4-T052",
+        "R4-T053",
+        "R4-T054",
+        "R4-T055"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-B06",
+      "package": "B",
+      "title": "Observabilidad diferencial MS-PH10.5 y trazas de vinculación",
+      "weight": 2,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T056",
+        "R4-T057",
+        "R4-T058",
+        "R4-T059",
+        "R4-T060"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-C01",
+      "package": "C",
+      "title": "Completar biblioteca, identidad, playlists y edición concurrente MSH",
+      "weight": 4,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T061",
+        "R4-T062",
+        "R4-T063",
+        "R4-T064",
+        "R4-T065"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-C02",
+      "package": "C",
+      "title": "Motor autónomo, Signal Truth, salidas y multiroom",
+      "weight": 3,
+      "priority": "P0/P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T066",
+        "R4-T067",
+        "R4-T068",
+        "R4-T069",
+        "R4-T070"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-C03",
+      "package": "C",
+      "title": "Eventos fiables, snapshots y reconexión multiobservador",
+      "weight": 3,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T071",
+        "R4-T072",
+        "R4-T073",
+        "R4-T074",
+        "R4-T075"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-C04",
+      "package": "C",
+      "title": "AirCat Pull, Sync explícito y actividad de trabajos",
+      "weight": 3,
+      "priority": "P0/P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T076",
+        "R4-T077",
+        "R4-T078",
+        "R4-T079",
+        "R4-T080"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-C05",
+      "package": "C",
+      "title": "Hub y administración delegada veraces; completar ajustes seguros",
+      "weight": 2,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T081",
+        "R4-T082",
+        "R4-T083",
+        "R4-T084",
+        "R4-T085"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D01",
+      "package": "D",
+      "title": "Inicio Signature: composición editorial y diez estados operativos",
+      "weight": 2,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T086",
+        "R4-T087",
+        "R4-T088",
+        "R4-T089",
+        "R4-T090"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D02",
+      "package": "D",
+      "title": "Arquitectura de información, navegación y shell responsive",
+      "weight": 2,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T091",
+        "R4-T092",
+        "R4-T093",
+        "R4-T094",
+        "R4-T095"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D03",
+      "package": "D",
+      "title": "Experiencia de biblioteca, álbumes, listas, radio e historial",
+      "weight": 2,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T096",
+        "R4-T097",
+        "R4-T098",
+        "R4-T099",
+        "R4-T100"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D04",
+      "package": "D",
+      "title": "Now Playing, cola, Signal Truth y salidas de nivel Signature",
+      "weight": 2,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T101",
+        "R4-T102",
+        "R4-T103",
+        "R4-T104",
+        "R4-T105"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D05",
+      "package": "D",
+      "title": "Michi Link guiado: descubrimiento, Home, PIN y recuperación",
+      "weight": 1,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T106",
+        "R4-T107",
+        "R4-T108",
+        "R4-T109",
+        "R4-T110"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D06",
+      "package": "D",
+      "title": "Centro de dispositivos y permisos: grants, requests y acceso efectivo",
+      "weight": 1,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T111",
+        "R4-T112",
+        "R4-T113",
+        "R4-T114",
+        "R4-T115"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D07",
+      "package": "D",
+      "title": "AirCat, Sync, Handoff y actividad: experiencia de transferencia clara",
+      "weight": 1,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T116",
+        "R4-T117",
+        "R4-T118",
+        "R4-T119",
+        "R4-T120"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D08",
+      "package": "D",
+      "title": "Ajustes, servicios, mantenimiento y diagnóstico: claridad sin saturación",
+      "weight": 1,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T121",
+        "R4-T122",
+        "R4-T123",
+        "R4-T124",
+        "R4-T125"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D09",
+      "package": "D",
+      "title": "Rendimiento medido y entrega de recursos, optimización efectiva",
+      "weight": 2,
+      "priority": "P1/P2",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T126",
+        "R4-T127",
+        "R4-T128",
+        "R4-T129",
+        "R4-T130"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-D10",
+      "package": "D",
+      "title": "Modularización incremental y contratos de interacción frontend",
+      "weight": 1,
+      "priority": "P2",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T131",
+        "R4-T132",
+        "R4-T133",
+        "R4-T134",
+        "R4-T135"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-E01",
+      "package": "E",
+      "title": "Restaurar trazabilidad y certificador fail-closed con evidencia específica",
+      "weight": 4,
+      "priority": "P0",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T136",
+        "R4-T137",
+        "R4-T138",
+        "R4-T139",
+        "R4-T140"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-E02",
+      "package": "E",
+      "title": "Certificación visual, accesibilidad y navegadores reales",
+      "weight": 3,
+      "priority": "P0/P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T141",
+        "R4-T142",
+        "R4-T143",
+        "R4-T144",
+        "R4-T145"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-E03",
+      "package": "E",
+      "title": "Laboratorio bilateral exacto y handoffs para OpenCode/Link",
+      "weight": 3,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T146",
+        "R4-T147",
+        "R4-T148",
+        "R4-T149",
+        "R4-T150"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-E04",
+      "package": "E",
+      "title": "CI terminal, integración protegida y artefactos de candidato exacto",
+      "weight": 3,
+      "priority": "P0",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T151",
+        "R4-T152",
+        "R4-T153",
+        "R4-T154",
+        "R4-T155"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    },
+    {
+      "id": "R4-E05",
+      "package": "E",
+      "title": "Cierre persistente, informe ejecutivo y plan de entrega seguro",
+      "weight": 2,
+      "priority": "P1",
+      "status": "NOT_RUN",
+      "criteria_ids": [
+        "R4-T156",
+        "R4-T157",
+        "R4-T158",
+        "R4-T159",
+        "R4-T160"
+      ],
+      "evidence_commit": null,
+      "evidence_tree": null,
+      "verification_note": ""
+    }
+  ]
+}
