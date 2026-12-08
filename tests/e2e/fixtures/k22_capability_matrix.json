@@ -1,7 +1,8 @@
 {
-  "schema_version": "k22-pin-capability-matrix/v1",
-  "description": "Shared golden capability matrix asserting 1:1 parity between Micro Server WebUI qhEvaluatePinCapability and Mobile ServerInfoDto + ServerPinCapabilityPolicy.",
-  "mobile_reference_commit": "7f98a046e307a3262d526f0ba61d078006387fad",
+  "schema_version": "k22-pin-capability-matrix/v2-ms-ph10-4",
+  "description": "Shared golden capability matrix asserting strict 1:1 MS-PH10.4 boolean parity between Micro Server WebUI qhEvaluatePinCapability and Mobile ServerInfoDto + ServerPinCapabilityPolicy.",
+  "mobile_reference_commit": "2e6cce12421b946de5afef0695c7d81ae39845d9",
+  "mobile_doc_head": "953c178c645f86eceb1dd44b7de27656d84556c3",
   "cases": [
     {
       "id": "CAP-01-null-info",
@@ -39,34 +40,34 @@
       "expected": "unsupported"
     },
     {
-      "id": "CAP-05-legacy-string-true",
+      "id": "CAP-05-string-true-rejected-ms-ph10-4",
       "input": {
         "service": "michi-micro-server",
         "api_version": "v1",
         "auth": { "strategy": "SERVER_CODE" },
         "features": { "pair_start_v1": "true" }
       },
-      "expected": "supported"
+      "expected": "contract_mismatch"
     },
     {
-      "id": "CAP-06-legacy-string-TRUE-upper",
+      "id": "CAP-06-string-TRUE-upper-rejected-ms-ph10-4",
       "input": {
         "service": "michi-micro-server",
         "api_version": "v1",
         "auth": { "strategy": "SERVER_CODE" },
         "features": { "pair_start_v1": "TRUE" }
       },
-      "expected": "supported"
+      "expected": "contract_mismatch"
     },
     {
-      "id": "CAP-07-legacy-string-false",
+      "id": "CAP-07-string-false-rejected-ms-ph10-4",
       "input": {
         "service": "michi-micro-server",
         "api_version": "v1",
         "auth": { "strategy": "SERVER_CODE" },
         "features": { "pair_start_v1": "False" }
       },
-      "expected": "unsupported"
+      "expected": "contract_mismatch"
     },
     {
       "id": "CAP-08-malformed-null-value",
@@ -206,6 +207,46 @@
         "features": {}
       },
       "expected": "unknown"
+    },
+    {
+      "id": "CAP-22-string-false-lower-rejected",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": "false" }
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-23-numeric-zero-rejected",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": { "pair_start_v1": 0 }
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-24-features-root-string-rejected",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": "pair_start_v1"
+      },
+      "expected": "contract_mismatch"
+    },
+    {
+      "id": "CAP-25-features-root-number-rejected",
+      "input": {
+        "service": "michi-micro-server",
+        "api_version": "v1",
+        "auth": { "strategy": "SERVER_CODE" },
+        "features": 1
+      },
+      "expected": "contract_mismatch"
     }
   ]
 }

@@ -38,10 +38,22 @@ MOBILE_TO_SERVER_PHASES: Dict[str, set[str]] = {
     "CANCELLATION": {"pin_cancel"},
     "HOME_REQUEST_STARTED": {"home_request"},
     "HOME_REQUEST_SENT": {"home_request"},
+    "HOME_REQUEST_REUSED": {"home_request"},
     "HOME_RESPONSE": {"home_request"},
     "APPROVAL": {"home_approve", "home_reject"},
+    "AUTHENTICATION": {"auth_challenge", "auth_session"},
+    "PROTECTED_OPERATION": {"protected_op", "aircat_manifest", "aircat_authorize", "aircat_download"},
     "REVOCATION": {"home_reject", "home_revoke"},
-    "ERROR": {"pin_start", "pin_confirm", "pin_cancel", "home_request", "home_approve", "home_reject"},
+    "ERROR": {
+        "pin_start",
+        "pin_confirm",
+        "pin_cancel",
+        "home_request",
+        "home_approve",
+        "home_reject",
+        "auth_challenge",
+        "auth_session",
+    },
 }
 
 CLIENT_ONLY_PHASES = {
@@ -52,6 +64,7 @@ CLIENT_ONLY_PHASES = {
     "QR_VALIDATED",
     "ANCHOR_REGISTERED",
     "HOME_PERSISTED",
+    "MEMBERSHIP_VERIFIED",
     "PERSISTENCE",
     "RECONCILIATION",
 }
