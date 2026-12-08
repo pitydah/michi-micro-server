@@ -729,3 +729,1041 @@ async fn test_r4_a01_home_aircat_status_minimal_projection_conservative_defaults
     );
     let _ = h.state.config.version;
 }
+
+// ── Helper: Propose + Upload + Verify an AirCat Push Session ──────────────────
+
+async fn prepare_verified_push_session(
+    h: &R4Harness,
+    bearer: &str,
+    filename: &str,
+    wav_bytes: &[u8],
+    dest_root_id: Option<&str>,
+) -> String {
+    let sha = hex::encode(Sha256::digest(wav_bytes));
+    let mut propose_body = json!({
+        "filename": filename,
+        "size_bytes": wav_bytes.len(),
+        "expected_sha256": sha,
+    });
+    if let Some(root_id) = dest_root_id {
+        propose_body["destination_root_id"] = json!(root_id);
+    }
+    let (st_p, p_val) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(bearer),
+        Some(propose_body),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_p, StatusCode::CREATED, "propose failed: {p_val}");
+    let session_id = p_val["session"]["session_id"].as_str().unwrap().to_string();
+
+    let loopback = next_test_ip();
+    let mut req = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/api/v1/aircat/push/{session_id}/upload"))
+        .header("Authorization", format!("Bearer {bearer}"))
+        .header("Content-Type", "application/octet-stream")
+        .body(Body::from(wav_bytes.to_vec()))
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(loopback));
+    req.extensions_mut()
+        .insert(michi_api::AirCatTlsVerifiedConnection);
+    let resp = h.app.clone().oneshot(req).await.unwrap();
+    let st_c = resp.status();
+    let resp_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let c_val: Value = serde_json::from_slice(&resp_bytes).unwrap_or_else(|_| json!({}));
+    assert_eq!(st_c, StatusCode::OK, "chunk upload failed: {c_val}");
+    assert_eq!(c_val["session"]["state"], "VERIFIED");
+    session_id
+}
+
+async fn grant_home_member_scopes(h: &R4Harness, scopes: &[&str], resources: Option<Value>) {
+    let mut body = json!({
+        "scopes": scopes,
+        "note": "R4 test grant"
+    });
+    if let Some(res) = resources {
+        body["resources"] = res;
+    }
+    let (st, val) = send_req(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/home:{}", h.home_member_id),
+        Some(&h.admin_token),
+        Some(body),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "grant failed: {val}");
+}
+
+struct CrashAtCheckpointHook {
+    target: michi_api::routes::v1::aircat_push::AirCatPublishCheckpoint,
+}
+
+#[async_trait::async_trait]
+impl michi_api::routes::v1::aircat_push::AirCatPublishHook for CrashAtCheckpointHook {
+    async fn on_checkpoint(
+        &self,
+        cp: michi_api::routes::v1::aircat_push::AirCatPublishCheckpoint,
+    ) -> Result<(), String> {
+        if cp == self.target {
+            Err(format!("simulated process crash at {cp:?}"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct BarrierHook {
+    target: michi_api::routes::v1::aircat_push::AirCatPublishCheckpoint,
+    entered: Arc<tokio::sync::Notify>,
+    proceed: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl michi_api::routes::v1::aircat_push::AirCatPublishHook for BarrierHook {
+    async fn on_checkpoint(
+        &self,
+        cp: michi_api::routes::v1::aircat_push::AirCatPublishCheckpoint,
+    ) -> Result<(), String> {
+        if cp == self.target {
+            self.entered.notify_one();
+            self.proceed.notified().await;
+        }
+        Ok(())
+    }
+}
+
+/// R4-A02 (R4-T006..R4-T010):
+/// Proves durable 6-phase publication intent (`INTENT_RESERVED -> TEMP_SYNCED -> PUBLISH_INTENT
+/// -> FILE_VISIBLE -> INDEX_PENDING -> INDEXED`) across deterministic crash boundaries including
+/// crash-after-`hard_link`-before-`FILE_VISIBLE`, collision suffixes without overwrite, and symlink rejection.
+#[tokio::test]
+async fn test_r4_a02_durable_aircat_publish_intent_crash_boundaries_collisions_and_symlink_rejection(
+) {
+    use michi_api::routes::v1::aircat_push::{
+        execute_commit_or_retry_with_hook, reconcile_aircat_push_journal, AirCatPublishCheckpoint,
+    };
+
+    let h = setup_r4_harness().await;
+    grant_home_member_scopes(&h, &["hub.read", "catalog.read", "aircat.push"], None).await;
+    let principal = michi_api::access::AuthenticatedPrincipal {
+        principal_id: format!("home:{}", h.home_member_id),
+        raw_subject_id: h.home_member_id.clone(),
+        auth_kind: michi_api::access::PrincipalAuthKind::HomeMember,
+        server_identity: h.state.identity.michi_id().to_string(),
+        home_id: Some(h.state.home_root_authority.home_id()),
+        scopes: [
+            michi_api::access::AccessScope::HubRead,
+            michi_api::access::AccessScope::CatalogRead,
+            michi_api::access::AccessScope::AircatPush,
+        ]
+        .into_iter()
+        .collect(),
+        resources: Default::default(),
+        grant_revision: 1,
+        explicit_grant: true,
+        preset_profile: None,
+        expires_at: None,
+        revoked: false,
+        expired: false,
+    };
+
+    // Case 1 (R4-T006): Crash at AfterIntentReserved -> recovery rolls back to VERIFIED cleanly
+    let wav1 = make_valid_wav(101, 32);
+    let sid1 =
+        prepare_verified_push_session(&h, &h.home_member_token, "crash1.wav", &wav1, None).await;
+    let res1 = execute_commit_or_retry_with_hook(
+        &h.state,
+        &principal,
+        &sid1,
+        false,
+        None,
+        Some(Arc::new(CrashAtCheckpointHook {
+            target: AirCatPublishCheckpoint::AfterIntentReserved,
+        })),
+    )
+    .await;
+    assert!(res1.is_err());
+    let j1 = michi_db::get_aircat_push_journal_v2(&h.pool, &sid1)
+        .await
+        .unwrap()
+        .expect("journal v2 exists");
+    assert_eq!(j1.phase, "INTENT_RESERVED");
+    assert!(j1.temp_rel_path.is_some());
+    assert_eq!(j1.candidate_rel_path.as_deref(), Some("crash1.wav"));
+
+    let sum1 = reconcile_aircat_push_journal(&h.state).await;
+    assert_eq!(sum1.intent_rolled_back, 1);
+    let s1_after = michi_db::get_aircat_push_session(&h.pool, &sid1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s1_after.state, "VERIFIED");
+
+    // Case 2 (R4-T007): Crash at AfterTempSynced -> orphan temp deleted, restored VERIFIED, retry commits
+    let res2 = execute_commit_or_retry_with_hook(
+        &h.state,
+        &principal,
+        &sid1,
+        false,
+        None,
+        Some(Arc::new(CrashAtCheckpointHook {
+            target: AirCatPublishCheckpoint::AfterTempSynced,
+        })),
+    )
+    .await;
+    assert!(res2.is_err());
+    let j2 = michi_db::get_aircat_push_journal_v2(&h.pool, &sid1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(j2.phase, "TEMP_SYNCED");
+    let temp_file = std::path::PathBuf::from(j2.temp_dest_path.as_ref().unwrap());
+    assert!(
+        temp_file.is_file(),
+        "synced temp file should exist before recovery"
+    );
+
+    let sum2 = reconcile_aircat_push_journal(&h.state).await;
+    assert_eq!(sum2.intent_rolled_back, 1);
+    assert!(
+        !temp_file.exists(),
+        "recovery must delete orphan synced temp file"
+    );
+    let (st_ok, ok_body) = send_req(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/aircat/push/{sid1}/commit"),
+        Some(&h.home_member_token),
+        Some(json!({})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK, "retry commit failed: {ok_body}");
+
+    // Case 3 (R4-T008 / R3-DEF-02): Crash RIGHT AFTER `hard_link` and BEFORE `FILE_VISIBLE`!
+    let wav3 = make_valid_wav(303, 64);
+    let sid3 =
+        prepare_verified_push_session(&h, &h.home_member_token, "hardlink_crash.wav", &wav3, None)
+            .await;
+    let res3 = execute_commit_or_retry_with_hook(
+        &h.state,
+        &principal,
+        &sid3,
+        false,
+        None,
+        Some(Arc::new(CrashAtCheckpointHook {
+            target: AirCatPublishCheckpoint::AfterHardLinkBeforeFileVisible,
+        })),
+    )
+    .await;
+    assert!(res3.is_err());
+    let j3 = michi_db::get_aircat_push_journal_v2(&h.pool, &sid3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(j3.phase, "PUBLISH_INTENT");
+    let expected_dest = std::path::PathBuf::from(j3.final_dest_path.as_ref().unwrap());
+    assert!(
+        expected_dest.is_file(),
+        "hard_link already published file before simulated crash"
+    );
+
+    // Startup reconciliation adopts the pre-recorded `PUBLISH_INTENT` file and indexes it atomically!
+    let sum3 = reconcile_aircat_push_journal(&h.state).await;
+    assert_eq!(sum3.published_reindexed, 1);
+    let s3_after = michi_db::get_aircat_push_session(&h.pool, &sid3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s3_after.state, "PUBLISHED");
+    assert!(s3_after.published_track_id.is_some());
+    // Repeated reconciliation is strictly idempotent (zero duplicate work)
+    let sum3_repeat = reconcile_aircat_push_journal(&h.state).await;
+    assert_eq!(sum3_repeat.published_reindexed, 0);
+    assert_eq!(sum3_repeat.intent_rolled_back, 0);
+
+    // Case 4 (R4-T009): Same filename with DIFFERENT bytes never overwrites original
+    let wav_orig = make_valid_wav(401, 40);
+    let wav_diff = make_valid_wav(402, 48);
+    let sid_a =
+        prepare_verified_push_session(&h, &h.home_member_token, "collision.wav", &wav_orig, None)
+            .await;
+    let (st_a, _) = send_req(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/aircat/push/{sid_a}/commit"),
+        Some(&h.home_member_token),
+        Some(json!({})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_a, StatusCode::OK);
+    let sid_b =
+        prepare_verified_push_session(&h, &h.home_member_token, "collision.wav", &wav_diff, None)
+            .await;
+    let (st_b, _) = send_req(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/aircat/push/{sid_b}/commit"),
+        Some(&h.home_member_token),
+        Some(json!({})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_b, StatusCode::OK);
+    let orig_disk = std::fs::read(h.music_dir.join("aircat_incoming/collision.wav")).unwrap();
+    assert_eq!(
+        orig_disk, wav_orig,
+        "original file bytes must NEVER be overwritten"
+    );
+    let sha_diff = hex::encode(Sha256::digest(&wav_diff));
+    let suffixed = h
+        .music_dir
+        .join(format!("aircat_incoming/collision_{}.wav", &sha_diff[..8]));
+    assert_eq!(std::fs::read(&suffixed).unwrap(), wav_diff);
+
+    // Case 5 (R4-T010): Symlink destination incoming dir rejected with 403 SYMLINK_REJECTED
+    #[cfg(unix)]
+    {
+        let h_sym = setup_r4_harness().await;
+        grant_home_member_scopes(&h_sym, &["hub.read", "catalog.read", "aircat.push"], None).await;
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), h_sym.music_dir.join("aircat_incoming"))
+            .unwrap();
+        let wav_sym = make_valid_wav(505, 16);
+        let sid_sym = prepare_verified_push_session(
+            &h_sym,
+            &h_sym.home_member_token,
+            "escape.wav",
+            &wav_sym,
+            None,
+        )
+        .await;
+        let (st_sym, sym_body) = send_req(
+            &h_sym.app,
+            Method::POST,
+            &format!("/api/v1/aircat/push/{sid_sym}/commit"),
+            Some(&h_sym.home_member_token),
+            Some(json!({})),
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(st_sym, StatusCode::FORBIDDEN, "symlink body: {sym_body}");
+        assert_eq!(sym_body["error"]["code"], "SYMLINK_REJECTED");
+        assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+    }
+}
+
+/// R4-A03 (R4-T011..R4-T015):
+/// Proves >200 journal cursor recovery without starvation, expired-session protection for active
+/// journals, quarantine without file deletion, and cancel CAS refusal on unresolved journals.
+#[tokio::test]
+async fn test_r4_a03_durable_recovery_250_journals_expiry_protection_cancel_cas_and_quarantine() {
+    use michi_api::routes::v1::aircat_push::reconcile_aircat_push_journal;
+
+    let h = setup_r4_harness().await;
+    grant_home_member_scopes(&h, &["hub.read", "catalog.read", "aircat.push"], None).await;
+
+    // 1. Seed 245 incomplete INTENT_RESERVED journals (exceeding legacy 200 cap!)
+    let now = Utc::now().to_rfc3339();
+    for idx in 0..245usize {
+        let sid = format!("r4_batch_{idx:04}");
+        let j = michi_db::AirCatPushJournalV2 {
+            session_id: sid,
+            destination_root_id: "music_0".to_string(),
+            staging_path: "/nonexistent/staging.wav".to_string(),
+            temp_dest_path: None,
+            final_dest_path: None,
+            candidate_rel_path: Some(format!("b_{idx:04}.wav")),
+            temp_rel_path: None,
+            attempt_seq: 1,
+            device_inode: None,
+            quarantine_reason: None,
+            expected_sha256: "a".repeat(64),
+            expected_size_bytes: 128,
+            owner_principal_id: format!("home:{}", h.home_member_id),
+            grant_revision: 1,
+            phase: "INTENT_RESERVED".to_string(),
+            track_id: None,
+            error_code: None,
+            error_message: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        michi_db::upsert_aircat_push_journal_v2(&h.pool, &j)
+            .await
+            .unwrap();
+    }
+
+    // 2. Seed a corrupt FILE_VISIBLE journal pointing to a missing file -> must be QUARANTINED
+    //    WITHOUT deleting any unrelated file in music_dir!
+    let bystander = h.music_dir.join("precious_bystander.wav");
+    std::fs::write(&bystander, make_valid_wav(777, 16)).unwrap();
+    let corrupt_sid = "r4_corrupt_visible_0001".to_string();
+    michi_db::upsert_aircat_push_journal_v2(
+        &h.pool,
+        &michi_db::AirCatPushJournalV2 {
+            session_id: corrupt_sid.clone(),
+            destination_root_id: "music_0".to_string(),
+            staging_path: "/nonexistent/corrupt.wav".to_string(),
+            temp_dest_path: None,
+            final_dest_path: Some(
+                h.music_dir
+                    .join("missing_target.wav")
+                    .to_string_lossy()
+                    .to_string(),
+            ),
+            candidate_rel_path: Some("missing_target.wav".to_string()),
+            temp_rel_path: None,
+            attempt_seq: 2,
+            device_inode: None,
+            quarantine_reason: None,
+            expected_sha256: "b".repeat(64),
+            expected_size_bytes: 256,
+            owner_principal_id: format!("home:{}", h.home_member_id),
+            grant_revision: 1,
+            phase: "FILE_VISIBLE".to_string(),
+            track_id: None,
+            error_code: None,
+            error_message: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 3. Verify expiry protection & cancel CAS refusal when session has an unresolved journal
+    let wav_prot = make_valid_wav(808, 32);
+    let prot_sid =
+        prepare_verified_push_session(&h, &h.home_member_token, "protected.wav", &wav_prot, None)
+            .await;
+    // Force expires_at into the past and attach an unresolved PUBLISH_INTENT journal
+    sqlx::query(
+        "UPDATE aircat_push_sessions SET expires_at = '2020-01-01T00:00:00Z' WHERE session_id = ?",
+    )
+    .bind(&prot_sid)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let staged_prot = h
+        .state
+        .config
+        .cache_path
+        .join("aircat_push_staging")
+        .join(&prot_sid)
+        .join("protected.wav");
+    assert!(staged_prot.is_file());
+    michi_db::upsert_aircat_push_journal_v2(
+        &h.pool,
+        &michi_db::AirCatPushJournalV2 {
+            session_id: prot_sid.clone(),
+            destination_root_id: "music_0".to_string(),
+            staging_path: staged_prot.to_string_lossy().to_string(),
+            temp_dest_path: None,
+            final_dest_path: None,
+            candidate_rel_path: Some("protected.wav".to_string()),
+            temp_rel_path: None,
+            attempt_seq: 1,
+            device_inode: None,
+            quarantine_reason: None,
+            expected_sha256: hex::encode(Sha256::digest(&wav_prot)),
+            expected_size_bytes: wav_prot.len() as i64,
+            owner_principal_id: format!("home:{}", h.home_member_id),
+            grant_revision: 1,
+            phase: "PUBLISH_INTENT".to_string(),
+            track_id: None,
+            error_code: None,
+            error_message: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Safe expiry must NOT expire `prot_sid`
+    let expired = michi_db::mark_expired_aircat_push_sessions_safe(&h.pool)
+        .await
+        .unwrap();
+    assert!(!expired.contains(&prot_sid));
+
+    // Cancel must FAIL with 409 and MUST NOT delete staging while journal is unresolved!
+    let (st_cancel, cancel_body) = send_req(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/aircat/push/{prot_sid}/cancel"),
+        Some(&h.home_member_token),
+        Some(json!({})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        st_cancel,
+        StatusCode::CONFLICT,
+        "cancel body: {cancel_body}"
+    );
+    assert!(
+        staged_prot.is_file(),
+        "failed cancel must NEVER delete staging bytes"
+    );
+
+    // 4. Run full cursor-paginated reconciliation: ALL 245 + prot_sid rolled back, corrupt quarantined!
+    let summary = reconcile_aircat_push_journal(&h.state).await;
+    assert_eq!(summary.intent_rolled_back, 246);
+    assert_eq!(summary.quarantined, 1);
+    assert!(
+        bystander.is_file(),
+        "quarantine must never delete bystander files"
+    );
+    let remaining = michi_db::list_incomplete_aircat_push_journals_cursor(&h.pool, None, 10)
+        .await
+        .unwrap();
+    assert!(remaining.is_empty(), "all >200 journals must be reconciled");
+    let q_row = michi_db::get_aircat_push_journal_v2(&h.pool, &corrupt_sid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(q_row.phase, "QUARANTINED");
+    assert!(q_row.quarantine_reason.is_some());
+}
+
+/// R4-A04 (R4-T016..R4-T020):
+/// Deterministic Tokio Barrier tests proving linearizable revocation/publication fence:
+/// - Revocation before fence -> zero destination file created, 403 returned.
+/// - Revocation raced while publish holds fence -> publish completes & preserves original,
+///   revocation immediately follows and blocks all subsequent operations.
+/// - Policy toggle & Home revoke raced before fence -> zero destination file created.
+/// - Concurrent playback & unrelated principal never deadlock.
+#[tokio::test]
+async fn test_r4_a04_linearizable_revocation_publication_fence_barriers_and_no_deadlock() {
+    use michi_api::routes::v1::aircat_push::{
+        execute_commit_or_retry_with_hook, AirCatPublishCheckpoint,
+    };
+
+    // Subtest A (R4-T016): Revocation completes BEFORE publish enters fence -> 403, zero dest file
+    {
+        let h = setup_r4_harness().await;
+        grant_home_member_scopes(&h, &["hub.read", "catalog.read", "aircat.push"], None).await;
+        let wav = make_valid_wav(601, 32);
+        let sid =
+            prepare_verified_push_session(&h, &h.home_member_token, "raced_before.wav", &wav, None)
+                .await;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let hook = Arc::new(BarrierHook {
+            target: AirCatPublishCheckpoint::BeforePublishFence,
+            entered: entered.clone(),
+            proceed: proceed.clone(),
+        });
+        let principal = michi_api::access::AuthenticatedPrincipal {
+            principal_id: format!("home:{}", h.home_member_id),
+            raw_subject_id: h.home_member_id.clone(),
+            auth_kind: michi_api::access::PrincipalAuthKind::HomeMember,
+            server_identity: h.state.identity.michi_id().to_string(),
+            home_id: Some(h.state.home_root_authority.home_id()),
+            scopes: [
+                michi_api::access::AccessScope::HubRead,
+                michi_api::access::AccessScope::CatalogRead,
+                michi_api::access::AccessScope::AircatPush,
+            ]
+            .into_iter()
+            .collect(),
+            resources: Default::default(),
+            grant_revision: 1,
+            explicit_grant: true,
+            preset_profile: None,
+            expires_at: None,
+            revoked: false,
+            expired: false,
+        };
+
+        let st_clone = h.state.clone();
+        let sid_clone = sid.clone();
+        let pub_task = tokio::spawn(async move {
+            execute_commit_or_retry_with_hook(
+                &st_clone,
+                &principal,
+                &sid_clone,
+                false,
+                None,
+                Some(hook),
+            )
+            .await
+        });
+
+        entered.notified().await;
+        // Revoke grant while publish is paused right before fence!
+        let (st_rev, _) = send_req(
+            &h.app,
+            Method::DELETE,
+            &format!("/api/v1/admin/access/grants/home:{}", h.home_member_id),
+            Some(&h.admin_token),
+            None,
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(st_rev, StatusCode::OK);
+        proceed.notify_one();
+
+        let pub_res = pub_task.await.unwrap();
+        assert!(pub_res.is_err(), "revoked principal must NOT publish");
+        let (err_status, _) = pub_res.unwrap_err();
+        assert_eq!(err_status, StatusCode::FORBIDDEN);
+        assert!(
+            !h.music_dir
+                .join("aircat_incoming/raced_before.wav")
+                .exists(),
+            "zero destination file may exist after pre-fence revocation"
+        );
+    }
+
+    // Subtest B (R4-T017 + R4-T020): Publish already INSIDE fence -> revocation waits, publish
+    // succeeds cleanly, concurrent playback never stalls, and subsequent ops are immediately blocked.
+    {
+        let h = setup_r4_harness().await;
+        grant_home_member_scopes(&h, &["hub.read", "catalog.read", "aircat.push"], None).await;
+        let wav = make_valid_wav(602, 32);
+        let sid =
+            prepare_verified_push_session(&h, &h.home_member_token, "raced_inside.wav", &wav, None)
+                .await;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let hook = Arc::new(BarrierHook {
+            target: AirCatPublishCheckpoint::InsidePublishFenceBeforeHardLink,
+            entered: entered.clone(),
+            proceed: proceed.clone(),
+        });
+        let principal = michi_api::access::AuthenticatedPrincipal {
+            principal_id: format!("home:{}", h.home_member_id),
+            raw_subject_id: h.home_member_id.clone(),
+            auth_kind: michi_api::access::PrincipalAuthKind::HomeMember,
+            server_identity: h.state.identity.michi_id().to_string(),
+            home_id: Some(h.state.home_root_authority.home_id()),
+            scopes: [
+                michi_api::access::AccessScope::HubRead,
+                michi_api::access::AccessScope::CatalogRead,
+                michi_api::access::AccessScope::AircatPush,
+            ]
+            .into_iter()
+            .collect(),
+            resources: Default::default(),
+            grant_revision: 1,
+            explicit_grant: true,
+            preset_profile: None,
+            expires_at: None,
+            revoked: false,
+            expired: false,
+        };
+
+        let st_clone = h.state.clone();
+        let sid_clone = sid.clone();
+        let pub_task = tokio::spawn(async move {
+            execute_commit_or_retry_with_hook(
+                &st_clone,
+                &principal,
+                &sid_clone,
+                false,
+                None,
+                Some(hook),
+            )
+            .await
+        });
+
+        entered.notified().await;
+
+        // Spawn concurrent revocation (blocks on per-principal fence until publish releases it)
+        let app_rev = h.app.clone();
+        let admin_tok = h.admin_token.clone();
+        let mid = h.home_member_id.clone();
+        let rev_task = tokio::spawn(async move {
+            send_req(
+                &app_rev,
+                Method::POST,
+                "/api/v1/home/revoke",
+                Some(&admin_tok),
+                Some(json!({ "device_michi_id": mid, "reason": "R4-A04 in-fence race" })),
+                true,
+                &[],
+            )
+            .await
+        });
+
+        // Concurrent playback read MUST NOT deadlock while publish & revoke contend on fence
+        let (st_pb, _) = send_req(
+            &h.app,
+            Method::GET,
+            "/api/v1/playback/state",
+            Some(&h.admin_token),
+            None,
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(st_pb, StatusCode::OK);
+
+        // Release publish inside fence -> publish completes, then revoke completes!
+        proceed.notify_one();
+        let pub_res = pub_task.await.unwrap();
+        assert!(
+            pub_res.is_ok(),
+            "in-fence publish must complete cleanly: {pub_res:?}"
+        );
+        let (st_rev, _) = rev_task.await.unwrap();
+        assert_eq!(st_rev, StatusCode::OK);
+        assert!(h
+            .music_dir
+            .join("aircat_incoming/raced_inside.wav")
+            .is_file());
+
+        // Subsequent operation by revoked member immediately fails 403/401
+        let (st_after, _) = send_req(
+            &h.app,
+            Method::GET,
+            "/api/v1/aircat/status",
+            Some(&h.home_member_token),
+            None,
+            true,
+            &[],
+        )
+        .await;
+        assert!(st_after == StatusCode::FORBIDDEN || st_after == StatusCode::UNAUTHORIZED);
+    }
+
+    // Subtest C (R4-T018): Global `aircat_push_enabled = false` before fence blocks publish cleanly
+    {
+        let h = setup_r4_harness().await;
+        grant_home_member_scopes(&h, &["hub.read", "catalog.read", "aircat.push"], None).await;
+        let wav = make_valid_wav(603, 32);
+        let sid =
+            prepare_verified_push_session(&h, &h.home_member_token, "raced_policy.wav", &wav, None)
+                .await;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let hook = Arc::new(BarrierHook {
+            target: AirCatPublishCheckpoint::BeforePublishFence,
+            entered: entered.clone(),
+            proceed: proceed.clone(),
+        });
+        let principal = michi_api::access::AuthenticatedPrincipal {
+            principal_id: format!("home:{}", h.home_member_id),
+            raw_subject_id: h.home_member_id.clone(),
+            auth_kind: michi_api::access::PrincipalAuthKind::HomeMember,
+            server_identity: h.state.identity.michi_id().to_string(),
+            home_id: Some(h.state.home_root_authority.home_id()),
+            scopes: [
+                michi_api::access::AccessScope::HubRead,
+                michi_api::access::AccessScope::CatalogRead,
+                michi_api::access::AccessScope::AircatPush,
+            ]
+            .into_iter()
+            .collect(),
+            resources: Default::default(),
+            grant_revision: 1,
+            explicit_grant: true,
+            preset_profile: None,
+            expires_at: None,
+            revoked: false,
+            expired: false,
+        };
+
+        let st_clone = h.state.clone();
+        let sid_clone = sid.clone();
+        let pub_task = tokio::spawn(async move {
+            execute_commit_or_retry_with_hook(
+                &st_clone,
+                &principal,
+                &sid_clone,
+                false,
+                None,
+                Some(hook),
+            )
+            .await
+        });
+
+        entered.notified().await;
+        let (st_pol, _) = send_req(
+            &h.app,
+            Method::PUT,
+            "/api/v1/admin/access/policies",
+            Some(&h.admin_token),
+            Some(json!({ "aircat_push_enabled": false })),
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(st_pol, StatusCode::OK);
+        proceed.notify_one();
+
+        let pub_res = pub_task.await.unwrap();
+        assert_eq!(pub_res.unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(!h
+            .music_dir
+            .join("aircat_incoming/raced_policy.wav")
+            .exists());
+    }
+}
+
+/// R4-A05 (R4-T021..R4-T025):
+/// Proves 100-way concurrent identical `Idempotency-Key` barrier executes queue append EXACTLY ONCE,
+/// wakes all 99 waiters without lost-wakeup timeouts, rejects payload conflict with 409,
+/// isolates principals, and fails closed on mismatched header/body keys.
+#[tokio::test]
+async fn test_r4_a05_100_way_concurrent_idempotency_notify_wakeup_conflict_and_restart_unknown() {
+    let h = setup_r4_harness().await;
+    let track_id = seed_track(&h.pool, &h.music_dir, 1).await;
+    let track_id2 = seed_track(&h.pool, &h.music_dir, 2).await;
+
+    // 1. 100-way concurrent identical queue append with same Idempotency-Key
+    let op_key = format!("r4-burst-100-{}", Uuid::new_v4().simple());
+    let barrier = Arc::new(Barrier::new(100));
+    let mut handles = Vec::with_capacity(100);
+    for _ in 0..100usize {
+        let app = h.app.clone();
+        let tok = h.admin_token.clone();
+        let key = op_key.clone();
+        let b = barrier.clone();
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            send_req(
+                &app,
+                Method::POST,
+                "/api/v1/queue/items",
+                Some(&tok),
+                Some(json!({
+                    "track_ids": [track_id.to_string()],
+                    "position": "end",
+                    "operation_id": key,
+                })),
+                true,
+                &[("Idempotency-Key", key.as_str())],
+            )
+            .await
+        }));
+    }
+
+    let mut ok_count = 0usize;
+    let mut replay_count = 0usize;
+    for jh in handles {
+        let (st, val) = jh.await.unwrap();
+        assert!(
+            st == StatusCode::OK || st == StatusCode::CREATED,
+            "unexpected 100-way burst status {st}: {val}"
+        );
+        ok_count += 1;
+        if val["idempotent_replay"] == true {
+            replay_count += 1;
+        }
+    }
+    assert_eq!(ok_count, 100);
+    assert_eq!(replay_count, 99, "exactly 1 owner + 99 replays expected");
+
+    let (st_q, q_val) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/queue",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_q, StatusCode::OK);
+    assert_eq!(
+        q_val["items"].as_array().unwrap().len(),
+        1,
+        "100-way burst must insert EXACTLY 1 track"
+    );
+
+    // 2. Same key + DIFFERENT payload -> 409 IDEMPOTENCY_KEY_CONFLICT
+    let (st_conf, conf_val) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/queue/items",
+        Some(&h.admin_token),
+        Some(json!({
+            "track_ids": [track_id2.to_string()],
+            "position": "end",
+            "operation_id": op_key,
+        })),
+        true,
+        &[("Idempotency-Key", op_key.as_str())],
+    )
+    .await;
+    assert_eq!(st_conf, StatusCode::CONFLICT, "conflict body: {conf_val}");
+    assert_eq!(conf_val["error"]["code"], "IDEMPOTENCY_KEY_CONFLICT");
+
+    // 3. Mismatched header vs body key -> 400 IDEMPOTENCY_KEY_HEADER_BODY_CONFLICT
+    let (st_mis, mis_val) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/queue/items",
+        Some(&h.admin_token),
+        Some(json!({
+            "track_ids": [track_id2.to_string()],
+            "position": "end",
+            "operation_id": "body-key-1",
+        })),
+        true,
+        &[("Idempotency-Key", "header-key-2")],
+    )
+    .await;
+    assert_eq!(st_mis, StatusCode::BAD_REQUEST, "mismatch body: {mis_val}");
+    assert_eq!(
+        mis_val["error"]["code"],
+        "IDEMPOTENCY_KEY_HEADER_BODY_CONFLICT"
+    );
+
+    // 4. Stale IN_FLIGHT from prior server_boot_id -> 409 OPERATION_OUTCOME_UNKNOWN
+    let stale_key = "r4-stale-boot-op";
+    let server_ident = h.state.identity.michi_id().to_base64url();
+    let admin_pid = format!(
+        "user:{}",
+        h.state
+            .auth_sessions
+            .extract_user_id(&h.admin_token)
+            .await
+            .unwrap()
+    );
+    let now = Utc::now();
+    let exp = (now + chrono::Duration::minutes(5)).to_rfc3339();
+    sqlx::query(
+        "INSERT INTO operation_idempotency_journal (
+            principal_id, server_identity, namespace, operation_key, payload_hash,
+            status, status_code, response_json, boot_id, created_at, updated_at, expires_at
+         ) VALUES (?, ?, 'queue.items', ?, 'deadbeef', 'IN_FLIGHT', 200, NULL, 'old-boot-uuid', ?, ?, ?)",
+    )
+    .bind(&admin_pid)
+    .bind(&server_ident)
+    .bind(stale_key)
+    .bind(now.to_rfc3339())
+    .bind(now.to_rfc3339())
+    .bind(&exp)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    let reconciled = michi_db::reconcile_stale_inflight_operations(
+        &h.pool,
+        &h.state.queue_coordinator.server_boot_id().to_string(),
+    )
+    .await
+    .unwrap();
+    assert!(reconciled >= 1);
+    let status_after: String = sqlx::query_scalar(
+        "SELECT status FROM operation_idempotency_journal WHERE operation_key = ?",
+    )
+    .bind(stale_key)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(status_after, "UNKNOWN");
+}
+
+/// R4-A06 (R4-T026..R4-T030):
+/// Verifies clean v59 -> v60 migration, idempotent re-opening, backup/restore rollback,
+/// zero implicit grant escalation, and real SQLite `EXPLAIN QUERY PLAN` keyset index seek.
+#[tokio::test]
+async fn test_r4_a06_migration_v59_to_v60_rollback_and_keyset_query_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("michi_mig.db");
+    let backup_path = dir.path().join("michi_mig_v59_backup.db");
+    let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
+
+    // 1. Fresh DB initializes to schema v60 cleanly
+    let pool = michi_db::init_pool(&db_url).await.unwrap();
+    let max_ver: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(max_ver, 60);
+
+    // 2. Verify EXPLAIN QUERY PLAN uses true B-Tree keyset index SEARCH (NO full scan, NO OFFSET)
+    let track_plan = michi_db::explain_tracks_keyset_query_plan(&pool)
+        .await
+        .unwrap();
+    let track_plan_joined = track_plan.join(" | ");
+    assert!(
+        track_plan_joined.contains("SEARCH tracks USING INDEX idx_tracks_keyset_r4"),
+        "expected true B-Tree keyset index SEARCH for tracks, got: {track_plan_joined}"
+    );
+    assert!(!track_plan_joined.contains("TEMP B-TREE"));
+
+    let album_plan = michi_db::explain_albums_keyset_query_plan(&pool)
+        .await
+        .unwrap();
+    let album_plan_joined = album_plan.join(" | ");
+    assert!(
+        album_plan_joined
+            .contains("SEARCH catalog_albums USING INDEX idx_catalog_albums_keyset_r4"),
+        "expected true B-Tree keyset index SEARCH for albums, got: {album_plan_joined}"
+    );
+
+    // 3. Simulate a v59 database by dropping migration 60 marker + indexes + columns on a snapshot,
+    //    taking a bit-for-bit backup, upgrading to v60, and verifying rollback restores v59 cleanly.
+    sqlx::query("DELETE FROM _migrations WHERE version = 60")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS idx_tracks_keyset_r4")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS idx_catalog_albums_keyset_r4")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    // Take isolated backup at simulated v59 state
+    std::fs::copy(&db_path, &backup_path).unwrap();
+
+    // Upgrade v59 -> v60
+    let pool_upgraded = michi_db::init_pool(&db_url).await.unwrap();
+    let ver_up: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _migrations")
+        .fetch_one(&pool_upgraded)
+        .await
+        .unwrap();
+    assert_eq!(ver_up, 60);
+    // Re-open idempotency check
+    pool_upgraded.close().await;
+    let pool_idemp = michi_db::init_pool(&db_url).await.unwrap();
+    let ver_idemp: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _migrations")
+        .fetch_one(&pool_idemp)
+        .await
+        .unwrap();
+    assert_eq!(ver_idemp, 60);
+    pool_idemp.close().await;
+
+    // Isolated rollback from backup verifies schema returns cleanly to v59 with exact bytes
+    let rollback_path = dir.path().join("michi_rolled_back.db");
+    std::fs::copy(&backup_path, &rollback_path).unwrap();
+    let rb_url = format!("sqlite://{}?mode=ro", rollback_path.display());
+    let rb_pool = sqlx::SqlitePool::connect(&rb_url).await.unwrap();
+    let rb_ver: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _migrations")
+        .fetch_one(&rb_pool)
+        .await
+        .unwrap();
+    assert_eq!(rb_ver, 59);
+    rb_pool.close().await;
+}

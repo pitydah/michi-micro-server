@@ -760,6 +760,12 @@ async fn apply_grant_upsert(
         audit_details_json,
     };
 
+    // R4-A04: Linearize grant/allowlist mutation against concurrent AirCat Push publication.
+    let _fence = state
+        .publication_fence
+        .lock_principal_mutation(&principal_id)
+        .await;
+
     let record = michi_db::upsert_device_access_grant_cas(&state.db, &input, expected_revision)
         .await
         .map_err(|e| match e {
@@ -834,6 +840,12 @@ pub async fn admin_revoke_grant_handler(
     let auth_kind = infer_auth_kind(&principal_id, None)?;
     let expected_revision = parse_expected_revision(&headers, query.expected_revision)?;
     let server_identity = state.identity.michi_id().to_string();
+
+    // R4-A04: Linearize grant revocation against concurrent AirCat Push publication.
+    let _fence = state
+        .publication_fence
+        .lock_principal_mutation(&principal_id)
+        .await;
 
     let record = michi_db::revoke_device_access_grant_cas(
         &state.db,
@@ -1181,6 +1193,9 @@ pub async fn admin_update_policies_handler(
     Extension(admin): Extension<AuthenticatedPrincipal>,
     Json(body): Json<UpdateGlobalPoliciesBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    // R4-A04: Linearize global policy updates against concurrent AirCat Push publication.
+    let _fence = state.publication_fence.lock_global_policy_mutation().await;
+
     let mut current = michi_db::get_global_hub_policies(&state.db)
         .await
         .map_err(|e| {

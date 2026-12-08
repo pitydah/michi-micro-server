@@ -232,8 +232,8 @@ def main():
         max_ver = row[0] if row else None
         conn.close()
         evidence["database_schema_version"] = max_ver
-        if max_ver != 59:
-            err = f"Expected database migration schema 59, got {max_ver}"
+        if max_ver != 60:
+            err = f"Expected database migration schema 60, got {max_ver}"
             evidence["errors"].append(err)
             raise RuntimeError(err)
         print(f"  ✓ Database migrated successfully to schema {max_ver}")

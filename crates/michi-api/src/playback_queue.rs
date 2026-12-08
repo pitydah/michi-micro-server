@@ -272,6 +272,19 @@ impl ActiveQueueCoordinator {
         let deadline = Instant::now() + Duration::from_secs(10);
 
         loop {
+            // R4-A05: Register & enable `Notify` waiter BEFORE querying SQLite so a concurrent
+            // owner finalizing right after our DB read can NEVER cause a lost wakeup!
+            let notify_arc = self.inflight_waiters.write().ok().map(|mut map| {
+                map.entry(waiter_key.clone())
+                    .or_insert_with(|| std::sync::Arc::new(tokio::sync::Notify::new()))
+                    .clone()
+            });
+            let notified_fut = notify_arc.as_ref().map(|n| n.notified());
+            tokio::pin!(notified_fut);
+            if let Some(fut) = notified_fut.as_mut().as_pin_mut() {
+                fut.enable();
+            }
+
             let outcome = michi_db::reserve_operation_idempotency(
                 pool,
                 principal_id,
@@ -286,6 +299,7 @@ impl ActiveQueueCoordinator {
             )
             .await
             .map_err(|e| {
+                self.prune_unused_waiter(&waiter_key, &notify_arc);
                 v1_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "IDEMPOTENCY_STORE_UNAVAILABLE",
@@ -295,10 +309,6 @@ impl ActiveQueueCoordinator {
 
             match outcome {
                 michi_db::IdempotencyReserveOutcome::Acquired => {
-                    if let Ok(mut map) = self.inflight_waiters.write() {
-                        map.entry(waiter_key.clone())
-                            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Notify::new()));
-                    }
                     return Ok(IdempotencyBeginOutcome::Acquired(IdempotencyGuard {
                         pool: pool.clone(),
                         principal_id: principal_id.to_string(),
@@ -315,6 +325,7 @@ impl ActiveQueueCoordinator {
                     status_code,
                     response_json,
                 } => {
+                    self.prune_unused_waiter(&waiter_key, &notify_arc);
                     let mut val: serde_json::Value = serde_json::from_str(&response_json)
                         .unwrap_or_else(|_| serde_json::json!({}));
                     if let Some(obj) = val.as_object_mut() {
@@ -325,6 +336,7 @@ impl ActiveQueueCoordinator {
                     return Ok(IdempotencyBeginOutcome::Replay(st, val));
                 }
                 michi_db::IdempotencyReserveOutcome::Conflict => {
+                    self.prune_unused_waiter(&waiter_key, &notify_arc);
                     return Err(v1_error(
                         StatusCode::CONFLICT,
                         "IDEMPOTENCY_KEY_CONFLICT",
@@ -332,6 +344,7 @@ impl ActiveQueueCoordinator {
                     ));
                 }
                 michi_db::IdempotencyReserveOutcome::Unknown { boot_id } => {
+                    self.prune_unused_waiter(&waiter_key, &notify_arc);
                     return Err(v1_error_with_details(
                         StatusCode::CONFLICT,
                         "OPERATION_OUTCOME_UNKNOWN",
@@ -345,6 +358,7 @@ impl ActiveQueueCoordinator {
                     ));
                 }
                 michi_db::IdempotencyReserveOutcome::CapacityExceeded => {
+                    self.prune_unused_waiter(&waiter_key, &notify_arc);
                     return Err(v1_error(
                         StatusCode::TOO_MANY_REQUESTS,
                         "IDEMPOTENCY_CAPACITY_EXCEEDED",
@@ -353,6 +367,7 @@ impl ActiveQueueCoordinator {
                 }
                 michi_db::IdempotencyReserveOutcome::InFlight => {
                     if Instant::now() >= deadline {
+                        self.prune_unused_waiter(&waiter_key, &notify_arc);
                         return Err(v1_error_with_details(
                             StatusCode::CONFLICT,
                             "OPERATION_IN_PROGRESS",
@@ -364,17 +379,30 @@ impl ActiveQueueCoordinator {
                             }),
                         ));
                     }
-                    let notify = self.inflight_waiters.write().ok().map(|mut map| {
-                        map.entry(waiter_key.clone())
-                            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Notify::new()))
-                            .clone()
-                    });
-                    if let Some(n) = notify {
-                        let _ =
-                            tokio::time::timeout(Duration::from_millis(200), n.notified()).await;
+                    if let Some(fut) = notified_fut.as_pin_mut() {
+                        let _ = tokio::time::timeout(Duration::from_millis(200), fut).await;
                     } else {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
+                }
+            }
+        }
+    }
+
+    fn prune_unused_waiter(
+        &self,
+        waiter_key: &str,
+        local_arc: &Option<std::sync::Arc<tokio::sync::Notify>>,
+    ) {
+        let Some(local) = local_arc else {
+            return;
+        };
+        if let Ok(mut map) = self.inflight_waiters.write() {
+            if let Some(existing) = map.get(waiter_key) {
+                if std::sync::Arc::ptr_eq(existing, local)
+                    && std::sync::Arc::strong_count(existing) <= 2
+                {
+                    map.remove(waiter_key);
                 }
             }
         }

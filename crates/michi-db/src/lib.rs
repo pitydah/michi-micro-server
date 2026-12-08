@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 pub mod r3_durability;
 pub use r3_durability::*;
+pub mod r4_hardening;
+pub use r4_hardening::*;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -487,8 +489,16 @@ async fn run_migrations_on_conn(conn: &mut sqlx::SqliteConnection) -> Result<(),
             migration_059
         );
     }
+    if current < 60 {
+        run_migration_step!(
+            conn,
+            60,
+            "K22-R4 durable AirCat push journal v2 columns/cursor index and true O(log N) keyset seek catalog/album indexes",
+            migration_060
+        );
+    }
 
-    info!("database schema at version 59");
+    info!("database schema at version 60");
     Ok(())
 }
 

@@ -506,61 +506,88 @@ fn sync_dir_best_effort(dir: &FsPath) {
     }
 }
 
-/// Atomically publishes `staged` into `incoming_dir` with ZERO overwrite:
-/// 1. Copies staged bytes into an exclusive `.michi-tmp-*` file (`create_new(true)`), verifying SHA-256 + `sync_all()`.
-/// 2. Atomically links into destination via `std::fs::hard_link` (guaranteed `AlreadyExists` on race).
-/// 3. On `AlreadyExists`, checks if existing file has the exact same SHA-256 (idempotent reuse)
-///    or iterates deterministic unique suffixes (`{stem}_{sha8}.{ext}`, `_1`, `_2`, ...).
-/// 4. Unlinks temporary file and `fsync`s destination directory.
-fn publish_file_atomic_no_overwrite(
+/// Deterministic in-process fault-injection & barrier checkpoints for R4-A02 / R4-A04 tests.
+/// Strictly Rust-level (NEVER exposed via any HTTP route).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AirCatPublishCheckpoint {
+    AfterIntentReserved,
+    AfterTempSynced,
+    BeforePublishFence,
+    InsidePublishFenceBeforeHardLink,
+    AfterPublishIntentBeforeHardLink,
+    AfterHardLinkBeforeFileVisible,
+    AfterFileVisibleBeforeIndex,
+}
+
+#[async_trait::async_trait]
+pub trait AirCatPublishHook: Send + Sync {
+    /// Returns `Ok(())` to continue or `Err(reason)` to abort/simulate a crash at this boundary.
+    async fn on_checkpoint(&self, cp: AirCatPublishCheckpoint) -> Result<(), String>;
+}
+
+#[cfg(unix)]
+fn file_device_inode(path: &FsPath) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| format!("{}:{}", m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_device_inode(_path: &FsPath) -> Option<String> {
+    None
+}
+
+/// Copies `staged` into an exclusive, `O_NOFOLLOW` temp file inside `incoming_dir`,
+/// verifying SHA-256 and calling `sync_all()` before returning (R4-A02).
+fn prepare_synced_temp_file(
     staged: &FsPath,
-    incoming_dir: &FsPath,
-    safe_filename: &str,
+    temp_path: &FsPath,
     expected_sha256: &str,
-    session_id: &str,
-) -> Result<PathBuf, std::io::Error> {
-    let nonce = Uuid::new_v4().simple().to_string();
-    let temp_name = format!(".michi-tmp-{session_id}-{nonce}");
-    let temp_path = incoming_dir.join(&temp_name);
-
-    // 1. Copy into exclusive temp file & re-verify SHA-256
+) -> Result<(), std::io::Error> {
+    let mut src = std::fs::File::open(staged)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        let mut src = std::fs::File::open(staged)?;
-        let mut dst = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut dst = opts.open(temp_path)?;
 
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = src.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            if let Err(e) = dst.write_all(&buf[..n]) {
-                drop(dst);
-                let _ = std::fs::remove_file(&temp_path);
-                return Err(e);
-            }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
         }
-        if let Err(e) = dst.sync_all() {
+        hasher.update(&buf[..n]);
+        if let Err(e) = dst.write_all(&buf[..n]) {
             drop(dst);
-            let _ = std::fs::remove_file(&temp_path);
+            let _ = std::fs::remove_file(temp_path);
             return Err(e);
         }
-        let copied_sha = hex::encode(hasher.finalize());
-        if !copied_sha.eq_ignore_ascii_case(expected_sha256) {
-            drop(dst);
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "staged file digest changed during atomic publish copy",
-            ));
-        }
     }
+    if let Err(e) = dst.sync_all() {
+        drop(dst);
+        let _ = std::fs::remove_file(temp_path);
+        return Err(e);
+    }
+    let copied_sha = hex::encode(hasher.finalize());
+    if !copied_sha.eq_ignore_ascii_case(expected_sha256) {
+        drop(dst);
+        let _ = std::fs::remove_file(temp_path);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "staged file digest changed during atomic publish copy",
+        ));
+    }
+    Ok(())
+}
 
+/// Deterministic ordered non-colliding candidate filenames for zero-overwrite publication.
+fn candidate_filenames_for(safe_filename: &str, expected_sha256: &str) -> Vec<String> {
     let stem = FsPath::new(safe_filename)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -572,46 +599,44 @@ fn publish_file_atomic_no_overwrite(
     let sha_prefix = &expected_sha256[..expected_sha256.len().min(8)];
 
     let mut candidates = Vec::with_capacity(66);
-    candidates.push(incoming_dir.join(safe_filename));
-    candidates.push(incoming_dir.join(format!("{stem}_{sha_prefix}.{ext}")));
+    candidates.push(safe_filename.to_string());
+    candidates.push(format!("{stem}_{sha_prefix}.{ext}"));
     for i in 1..=64u32 {
-        candidates.push(incoming_dir.join(format!("{stem}_{sha_prefix}_{i}.{ext}")));
+        candidates.push(format!("{stem}_{sha_prefix}_{i}.{ext}"));
     }
+    candidates
+}
 
-    for candidate in candidates {
-        match std::fs::hard_link(&temp_path, &candidate) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(&temp_path);
-                sync_dir_best_effort(incoming_dir);
-                return Ok(candidate);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Reject symlinks at destination candidate; if regular file with identical SHA-256, reuse idempotently
-                if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
-                    if !meta.file_type().is_symlink() && meta.is_file() {
-                        if let Ok((existing_sha, _)) = compute_file_sha256_and_len(&candidate) {
-                            if existing_sha.eq_ignore_ascii_case(expected_sha256) {
-                                let _ = std::fs::remove_file(&temp_path);
-                                sync_dir_best_effort(incoming_dir);
-                                return Ok(candidate);
-                            }
+#[derive(Debug)]
+enum HardLinkOutcome {
+    Linked,
+    IdempotentReuse,
+    CollisionTryNext,
+}
+
+/// Attempts zero-overwrite `hard_link` from `temp_path` to `candidate` (NEVER overwrites, NEVER
+/// falls back to direct copy on EXDEV, rejects symlinks at destination).
+fn try_hard_link_candidate(
+    temp_path: &FsPath,
+    candidate: &FsPath,
+    expected_sha256: &str,
+) -> Result<HardLinkOutcome, std::io::Error> {
+    match std::fs::hard_link(temp_path, candidate) {
+        Ok(()) => Ok(HardLinkOutcome::Linked),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if let Ok(meta) = std::fs::symlink_metadata(candidate) {
+                if !meta.file_type().is_symlink() && meta.is_file() {
+                    if let Ok((existing_sha, _)) = compute_file_sha256_and_len(candidate) {
+                        if existing_sha.eq_ignore_ascii_case(expected_sha256) {
+                            return Ok(HardLinkOutcome::IdempotentReuse);
                         }
                     }
                 }
-                continue;
             }
-            Err(e) => {
-                let _ = std::fs::remove_file(&temp_path);
-                return Err(e);
-            }
+            Ok(HardLinkOutcome::CollisionTryNext)
         }
+        Err(e) => Err(e),
     }
-
-    let _ = std::fs::remove_file(&temp_path);
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "exhausted unique non-colliding destination filenames",
-    ))
 }
 
 fn build_track_from_published(
@@ -745,8 +770,8 @@ pub async fn aircat_push_propose_handler(
         }
     }
 
-    // Expire overdue sessions before quota accounting so abandoned transfers don't block admission
-    let _ = michi_db::mark_expired_aircat_push_sessions(&state.db).await;
+    // Expire ONLY overdue pre-commit sessions without unresolved journals before quota accounting (R4-A03)
+    let _ = michi_db::mark_expired_aircat_push_sessions_safe(&state.db).await;
 
     // Privacy-safe duplicate hash detection (R3-A03 / R3-T017):
     // Never reveal foreign track IDs to principals without catalog.read.
@@ -1660,6 +1685,28 @@ async fn execute_commit_or_retry(
     allow_import_pending_retry: bool,
     override_root_id: Option<&str>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
+    execute_commit_or_retry_with_hook(
+        state,
+        principal,
+        session_id,
+        allow_import_pending_retry,
+        override_root_id,
+        None,
+    )
+    .await
+}
+
+/// R4-A02 / R4-A04: Durable 6-phase AirCat Push publication (`INTENT_RESERVED -> TEMP_SYNCED ->
+/// PUBLISH_INTENT -> FILE_VISIBLE -> INDEX_PENDING -> INDEXED`) guarded by `PublicationFence`
+/// and optional Rust-only test fault-injection hook (never exposed over HTTP).
+pub async fn execute_commit_or_retry_with_hook(
+    state: &AppState,
+    principal: &AuthenticatedPrincipal,
+    session_id: &str,
+    allow_import_pending_retry: bool,
+    override_root_id: Option<&str>,
+    hook: Option<std::sync::Arc<dyn AirCatPublishHook>>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
     let fresh = ensure_principal_push_still_active(state, principal).await?;
 
     let rec = michi_db::get_aircat_push_session(&state.db, session_id)
@@ -2033,81 +2080,81 @@ async fn execute_commit_or_retry(
         ));
     }
 
-    // Re-check revocation one final time right before persisting INTENT + publishing file
-    if let Err(err) = ensure_principal_push_still_active(state, principal).await {
-        let _ = michi_db::transition_aircat_push_state_cas(
-            &state.db,
-            session_id,
-            &["COMMITTING"],
-            "CANCELLED",
-            rec.received_bytes,
-            rec.computed_sha256.as_deref(),
-            None,
-            Some("GRANT_REVOKED"),
-            Some("grant revoked before publication"),
-            None,
-            None,
-        )
-        .await;
-        return Err(err);
-    }
-
-    // R3-A05 Step 1: Write durable INTENT journal entry BEFORE touching destination filesystem
+    // R4-A02 Step 1: Write durable `INTENT_RESERVED` with deterministic temp filename BEFORE
+    // creating any file on the destination filesystem.
     let now_iso = Utc::now().to_rfc3339();
-    let mut journal = michi_db::AirCatPushJournalRecord {
+    let nonce = Uuid::new_v4().simple().to_string();
+    let temp_rel = format!(".michi-tmp-{session_id}-{nonce}");
+    let temp_path = incoming_dir.join(&temp_rel);
+    let mut journal = michi_db::AirCatPushJournalV2 {
         session_id: session_id.to_string(),
         destination_root_id: root_entry.root_id.clone(),
         staging_path: staged.to_string_lossy().to_string(),
-        temp_dest_path: None,
+        temp_dest_path: Some(temp_path.to_string_lossy().to_string()),
         final_dest_path: None,
+        candidate_rel_path: Some(rec.safe_filename.clone()),
+        temp_rel_path: Some(temp_rel),
+        attempt_seq: 1,
+        device_inode: None,
+        quarantine_reason: None,
         expected_sha256: rec.expected_sha256.clone(),
         expected_size_bytes: rec.declared_size_bytes,
         owner_principal_id: rec.owner_principal_id.clone(),
         grant_revision: fresh.grant_revision,
-        phase: "INTENT".to_string(),
+        phase: "INTENT_RESERVED".to_string(),
         track_id: None,
         error_code: None,
         error_message: None,
         created_at: now_iso.clone(),
         updated_at: now_iso,
     };
-    michi_db::upsert_aircat_push_journal(&state.db, &journal)
+    michi_db::upsert_aircat_push_journal_v2(&state.db, &journal)
         .await
         .map_err(|e| {
             v1_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "DATABASE_ERROR",
-                &format!("failed writing commit intent journal: {e}"),
+                &format!("failed writing INTENT_RESERVED journal: {e}"),
             )
         })?;
 
-    // R3-A04 Step 2: Atomic zero-overwrite file publication with hard_link + fsync
-    let staged_pub = staged.clone();
-    let incoming_pub = incoming_dir.clone();
-    let safe_pub = rec.safe_filename.clone();
-    let sha_pub = rec.expected_sha256.clone();
-    let sid_pub = session_id.to_string();
+    if let Some(ref hk) = hook {
+        if let Err(reason) = hk
+            .on_checkpoint(AirCatPublishCheckpoint::AfterIntentReserved)
+            .await
+        {
+            return Err(v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INJECTED_CRASH",
+                &reason,
+            ));
+        }
+    }
 
-    let pub_res = tokio::task::spawn_blocking(move || {
-        publish_file_atomic_no_overwrite(&staged_pub, &incoming_pub, &safe_pub, &sha_pub, &sid_pub)
+    // R4-A02 Step 2: Copy + SHA-256 verify + fsync into exclusive `O_NOFOLLOW` temp file
+    // (executed OUTSIDE the revocation fence so multi-GB disk I/O never stalls revocations).
+    let staged_copy = staged.clone();
+    let temp_copy = temp_path.clone();
+    let sha_copy = rec.expected_sha256.clone();
+    let temp_res = tokio::task::spawn_blocking(move || {
+        prepare_synced_temp_file(&staged_copy, &temp_copy, &sha_copy)
     })
     .await
     .map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "IO_ERROR",
-            &format!("atomic publish task failed: {e}"),
+            &format!("temp sync task failed: {e}"),
         )
     })?;
 
-    let final_dest = match pub_res {
-        Ok(p) => p,
-        Err(e) if is_read_only_io_error(&e) => {
+    if let Err(e) = temp_res {
+        if is_read_only_io_error(&e) {
             journal.phase = "IMPORT_PENDING".to_string();
             journal.error_code = Some("MUSIC_ROOT_READ_ONLY".to_string());
             journal.error_message =
                 Some("destination mount is read-only; staged file retained".to_string());
-            let _ = michi_db::upsert_aircat_push_journal(&state.db, &journal).await;
+            let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &journal).await;
             michi_db::transition_aircat_push_state_cas(
                 &state.db,
                 session_id,
@@ -2151,47 +2198,387 @@ async fn execute_commit_or_retry(
                 })),
             ));
         }
-        Err(e) => {
-            journal.phase = "FAILED".to_string();
-            journal.error_code = Some("IO_ERROR".to_string());
-            journal.error_message = Some(e.to_string());
-            let _ = michi_db::upsert_aircat_push_journal(&state.db, &journal).await;
-            let _ = michi_db::transition_aircat_push_state_cas(
-                &state.db,
-                session_id,
-                &["COMMITTING"],
-                "VERIFIED",
-                rec.received_bytes,
-                rec.computed_sha256.as_deref(),
-                None,
-                Some("IO_ERROR"),
-                Some("failed atomic publication into destination root"),
-                None,
-                None,
-            )
-            .await;
-            return Err(v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "IO_ERROR",
-                &format!("failed publishing verified file atomically: {e}"),
-            ));
-        }
-    };
+        journal.phase = "FAILED".to_string();
+        journal.error_code = Some("IO_ERROR".to_string());
+        journal.error_message = Some(e.to_string());
+        let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &journal).await;
+        let _ = michi_db::transition_aircat_push_state_cas(
+            &state.db,
+            session_id,
+            &["COMMITTING"],
+            "VERIFIED",
+            rec.received_bytes,
+            rec.computed_sha256.as_deref(),
+            None,
+            Some("IO_ERROR"),
+            Some("failed staging temp file in destination root"),
+            None,
+            None,
+        )
+        .await;
+        return Err(v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "IO_ERROR",
+            &format!("failed preparing synced temp file: {e}"),
+        ));
+    }
 
-    // R3-A05 Step 3: Persist PUBLISHED_FILE in journal BEFORE DB track indexing
-    journal.phase = "PUBLISHED_FILE".to_string();
-    journal.final_dest_path = Some(final_dest.to_string_lossy().to_string());
-    michi_db::upsert_aircat_push_journal(&state.db, &journal)
+    // Persist `TEMP_SYNCED` durably before entering publication fence
+    journal.phase = "TEMP_SYNCED".to_string();
+    michi_db::upsert_aircat_push_journal_v2(&state.db, &journal)
         .await
         .map_err(|e| {
             v1_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "DATABASE_ERROR",
-                &format!("failed persisting PUBLISHED_FILE journal state: {e}"),
+                &format!("failed persisting TEMP_SYNCED journal: {e}"),
             )
         })?;
 
-    // R3-A05 Step 4: Single-transaction track index + album projection + journal INDEXED + session PUBLISHED
+    if let Some(ref hk) = hook {
+        if let Err(reason) = hk
+            .on_checkpoint(AirCatPublishCheckpoint::AfterTempSynced)
+            .await
+        {
+            return Err(v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INJECTED_CRASH",
+                &reason,
+            ));
+        }
+        if let Err(reason) = hk
+            .on_checkpoint(AirCatPublishCheckpoint::BeforePublishFence)
+            .await
+        {
+            return Err(v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INJECTED_CRASH",
+                &reason,
+            ));
+        }
+    }
+
+    // R4-A04 Step 3: Enter linearizable `PublicationFence` (shared global-policy + per-principal
+    // read guard) for the brief atomic publish window (`PUBLISH_INTENT -> hard_link -> FILE_VISIBLE`).
+    let final_dest: PathBuf = {
+        let _publish_fence = state
+            .publication_fence
+            .lock_publish(&fresh.principal_id)
+            .await;
+
+        if let Some(ref hk) = hook {
+            if let Err(reason) = hk
+                .on_checkpoint(AirCatPublishCheckpoint::InsidePublishFenceBeforeHardLink)
+                .await
+            {
+                return Err(v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INJECTED_CRASH",
+                    &reason,
+                ));
+            }
+        }
+
+        // Re-check revocation, grant revision, global policy, and allowlist INSIDE the fence!
+        let fenced_principal = match ensure_principal_push_still_active(state, principal).await {
+            Ok(p) => p,
+            Err(err) => {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                journal.phase = "ROLLED_BACK".to_string();
+                journal.error_code = Some("GRANT_REVOKED".to_string());
+                journal.error_message =
+                    Some("grant or policy revoked inside publication fence".to_string());
+                let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &journal).await;
+                let _ = michi_db::transition_aircat_push_state_cas(
+                    &state.db,
+                    session_id,
+                    &["COMMITTING"],
+                    "CANCELLED",
+                    rec.received_bytes,
+                    rec.computed_sha256.as_deref(),
+                    None,
+                    Some("GRANT_REVOKED"),
+                    Some("grant revoked before publication"),
+                    None,
+                    None,
+                )
+                .await;
+                return Err(err);
+            }
+        };
+
+        if !fenced_principal.allows_destination_root(&effective_root_id) {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            journal.phase = "ROLLED_BACK".to_string();
+            journal.error_code = Some("DESTINATION_ROOT_DENIED".to_string());
+            journal.error_message =
+                Some("destination root allowlist narrowed inside publication fence".to_string());
+            let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &journal).await;
+            let _ = michi_db::transition_aircat_push_state_cas(
+                &state.db,
+                session_id,
+                &["COMMITTING"],
+                "CANCELLED",
+                rec.received_bytes,
+                rec.computed_sha256.as_deref(),
+                None,
+                Some("DESTINATION_ROOT_DENIED"),
+                Some("destination root allowlist changed before publication"),
+                None,
+                None,
+            )
+            .await;
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "DESTINATION_ROOT_DENIED",
+                &format!(
+                    "principal is no longer permitted to publish to destination root '{effective_root_id}'"
+                ),
+            ));
+        }
+
+        // Re-verify symlink-free destination parent immediately before hard_link (TOCTOU defense)
+        if !is_path_symlink_free(&root_entry.physical_path, &incoming_dir) {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            journal.phase = "ROLLED_BACK".to_string();
+            journal.error_code = Some("SYMLINK_REJECTED".to_string());
+            journal.error_message = Some("destination parent replaced with symlink".to_string());
+            let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &journal).await;
+            let _ = michi_db::transition_aircat_push_state_cas(
+                &state.db,
+                session_id,
+                &["COMMITTING"],
+                "FAILED",
+                rec.received_bytes,
+                rec.computed_sha256.as_deref(),
+                None,
+                Some("SYMLINK_REJECTED"),
+                Some("destination incoming path contains a forbidden symlink"),
+                None,
+                None,
+            )
+            .await;
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "SYMLINK_REJECTED",
+                "music incoming path contains a forbidden symlink",
+            ));
+        }
+
+        journal.grant_revision = fenced_principal.grant_revision;
+        let candidates = candidate_filenames_for(&rec.safe_filename, &rec.expected_sha256);
+        let mut chosen_dest: Option<PathBuf> = None;
+
+        for cand_rel in candidates {
+            let cand_path = incoming_dir.join(&cand_rel);
+
+            // R4-A02: Persist exact `PUBLISH_INTENT` (candidate_rel_path + final_dest_path)
+            // BEFORE executing `hard_link` so a crash right after `hard_link` is 100% recoverable!
+            journal.attempt_seq += 1;
+            journal.phase = "PUBLISH_INTENT".to_string();
+            journal.candidate_rel_path = Some(cand_rel.clone());
+            journal.final_dest_path = Some(cand_path.to_string_lossy().to_string());
+            michi_db::upsert_aircat_push_journal_v2(&state.db, &journal)
+                .await
+                .map_err(|e| {
+                    v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DATABASE_ERROR",
+                        &format!("failed persisting PUBLISH_INTENT journal: {e}"),
+                    )
+                })?;
+
+            if let Some(ref hk) = hook {
+                if let Err(reason) = hk
+                    .on_checkpoint(AirCatPublishCheckpoint::AfterPublishIntentBeforeHardLink)
+                    .await
+                {
+                    return Err(v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "INJECTED_CRASH",
+                        &reason,
+                    ));
+                }
+            }
+
+            let t_link = temp_path.clone();
+            let c_link = cand_path.clone();
+            let sha_link = rec.expected_sha256.clone();
+            let link_res = tokio::task::spawn_blocking(move || {
+                try_hard_link_candidate(&t_link, &c_link, &sha_link)
+            })
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "IO_ERROR",
+                    &format!("hard_link task failed: {e}"),
+                )
+            })?;
+
+            match link_res {
+                Ok(HardLinkOutcome::Linked | HardLinkOutcome::IdempotentReuse) => {
+                    if let Some(ref hk) = hook {
+                        if let Err(reason) = hk
+                            .on_checkpoint(AirCatPublishCheckpoint::AfterHardLinkBeforeFileVisible)
+                            .await
+                        {
+                            // Simulate process death RIGHT after `hard_link` succeeded and BEFORE
+                            // `FILE_VISIBLE` is written! Do NOT unlink temp or alter journal.
+                            return Err(v1_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "INJECTED_CRASH",
+                                &reason,
+                            ));
+                        }
+                    }
+
+                    let _ = tokio::fs::remove_file(&temp_path).await;
+                    let inc_sync = incoming_dir.clone();
+                    let _ =
+                        tokio::task::spawn_blocking(move || sync_dir_best_effort(&inc_sync)).await;
+
+                    journal.device_inode = file_device_inode(&cand_path);
+                    journal.phase = "FILE_VISIBLE".to_string();
+                    michi_db::upsert_aircat_push_journal_v2(&state.db, &journal)
+                        .await
+                        .map_err(|e| {
+                            v1_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "DATABASE_ERROR",
+                                &format!("failed persisting FILE_VISIBLE journal state: {e}"),
+                            )
+                        })?;
+
+                    chosen_dest = Some(cand_path);
+                    break;
+                }
+                Ok(HardLinkOutcome::CollisionTryNext) => continue,
+                Err(e) if is_read_only_io_error(&e) => {
+                    let _ = tokio::fs::remove_file(&temp_path).await;
+                    journal.phase = "IMPORT_PENDING".to_string();
+                    journal.error_code = Some("MUSIC_ROOT_READ_ONLY".to_string());
+                    journal.error_message =
+                        Some("destination mount is read-only; staged file retained".to_string());
+                    let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &journal).await;
+                    michi_db::transition_aircat_push_state_cas(
+                        &state.db,
+                        session_id,
+                        &["COMMITTING"],
+                        "IMPORT_PENDING",
+                        rec.received_bytes,
+                        rec.computed_sha256.as_deref(),
+                        None,
+                        Some("MUSIC_ROOT_READ_ONLY"),
+                        Some("destination mount is read-only; verified file safely held in staging for retry"),
+                        Some("STAGED_ONLY"),
+                        None,
+                    )
+                    .await
+                    .map_err(|db_err| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &db_err.to_string(),
+                        )
+                    })?;
+                    let updated = michi_db::get_aircat_push_session(&state.db, session_id)
+                        .await
+                        .map_err(|db_err| {
+                            v1_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "DATABASE_ERROR",
+                                &db_err.to_string(),
+                            )
+                        })?
+                        .unwrap_or(rec);
+                    let ext_now = michi_db::get_aircat_push_session_ext(&state.db, session_id)
+                        .await
+                        .ok()
+                        .flatten();
+                    return Ok((
+                        StatusCode::ACCEPTED,
+                        Json(serde_json::json!({
+                            "session": session_dto(&updated, ext_now.as_ref()),
+                            "reason": "MUSIC_ROOT_READ_ONLY",
+                        })),
+                    ));
+                }
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&temp_path).await;
+                    journal.phase = "FAILED".to_string();
+                    journal.error_code = Some("IO_ERROR".to_string());
+                    journal.error_message = Some(e.to_string());
+                    let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &journal).await;
+                    let _ = michi_db::transition_aircat_push_state_cas(
+                        &state.db,
+                        session_id,
+                        &["COMMITTING"],
+                        "VERIFIED",
+                        rec.received_bytes,
+                        rec.computed_sha256.as_deref(),
+                        None,
+                        Some("IO_ERROR"),
+                        Some("failed atomic publication into destination root"),
+                        None,
+                        None,
+                    )
+                    .await;
+                    return Err(v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "IO_ERROR",
+                        &format!("failed publishing verified file atomically: {e}"),
+                    ));
+                }
+            }
+        }
+
+        match chosen_dest {
+            Some(p) => p,
+            None => {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                journal.phase = "FAILED".to_string();
+                journal.error_code = Some("DESTINATION_COLLISION_EXHAUSTED".to_string());
+                journal.error_message =
+                    Some("exhausted unique non-colliding destination filenames".to_string());
+                let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &journal).await;
+                let _ = michi_db::transition_aircat_push_state_cas(
+                    &state.db,
+                    session_id,
+                    &["COMMITTING"],
+                    "VERIFIED",
+                    rec.received_bytes,
+                    rec.computed_sha256.as_deref(),
+                    None,
+                    Some("DESTINATION_COLLISION_EXHAUSTED"),
+                    Some("exhausted unique non-colliding destination filenames"),
+                    None,
+                    None,
+                )
+                .await;
+                return Err(v1_error(
+                    StatusCode::CONFLICT,
+                    "DESTINATION_COLLISION_EXHAUSTED",
+                    "exhausted unique non-colliding destination filenames",
+                ));
+            }
+        }
+    };
+
+    if let Some(ref hk) = hook {
+        if let Err(reason) = hk
+            .on_checkpoint(AirCatPublishCheckpoint::AfterFileVisibleBeforeIndex)
+            .await
+        {
+            return Err(v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INJECTED_CRASH",
+                &reason,
+            ));
+        }
+    }
+
+    // R4-A02 Step 4: Single-transaction track index + album projection + journal INDEXED + session PUBLISHED
     let track = build_track_from_published(
         &final_dest,
         &rec.safe_filename,
@@ -2211,11 +2598,11 @@ async fn execute_commit_or_retry(
     {
         Ok(tid) => tid,
         Err(e) => {
-            // Keep staging + PUBLISHED_FILE journal intact for startup/manual reconciliation!
+            // Keep staging + FILE_VISIBLE/INDEX_PENDING journal intact for startup/manual reconciliation!
             journal.phase = "INDEX_PENDING".to_string();
             journal.error_code = Some("INDEX_ERROR".to_string());
             journal.error_message = Some(e.to_string());
-            let _ = michi_db::upsert_aircat_push_journal(&state.db, &journal).await;
+            let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &journal).await;
             return Err(v1_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "INDEX_ERROR",
@@ -2224,7 +2611,7 @@ async fn execute_commit_or_retry(
         }
     };
 
-    // R3-A05 Step 5: Remove staging ONLY after atomic DB commit succeeded
+    // R4-A02 Step 5: Remove staging ONLY after atomic DB receipt commit succeeded!
     if let Some(parent) = staged.parent() {
         let _ = tokio::fs::remove_dir_all(parent).await;
     }
@@ -2333,46 +2720,28 @@ pub async fn aircat_push_cancel_handler(
         ));
     }
 
-    let staged = staging_file_path(&state, &rec);
-    if let Some(parent) = staged.parent() {
-        let _ = tokio::fs::remove_dir_all(parent).await;
-    }
-
-    let transitioned = michi_db::transition_aircat_push_state_cas(
-        &state.db,
-        &session_id,
-        &[
-            "PROPOSED",
-            "ADMITTED",
-            "RECEIVING",
-            "VERIFIED",
-            "IMPORT_PENDING",
-            "FAILED",
-            "EXPIRED",
-        ],
-        "CANCELLED",
-        0,
-        None,
-        None,
-        Some("CANCELLED_BY_CALLER"),
-        Some("cancelled by session owner"),
-        None,
-        None,
-    )
-    .await
-    .map_err(|e| {
-        v1_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DATABASE_ERROR",
-            &e.to_string(),
-        )
-    })?;
+    // R4-A03: Atomically transition to CANCELLED inside BEGIN IMMEDIATE verifying NO unresolved
+    // publish journal exists BEFORE deleting any staging bytes on disk.
+    let transitioned = michi_db::cancel_aircat_push_session_atomic(&state.db, &session_id)
+        .await
+        .map_err(|e| {
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &e.to_string(),
+            )
+        })?;
     if !transitioned {
         return Err(v1_error(
             StatusCode::CONFLICT,
             "INVALID_SESSION_STATE",
-            "session cannot be cancelled in its current state",
+            "session cannot be cancelled while committing, published, or holding an unresolved publish intent",
         ));
+    }
+
+    let staged = staging_file_path(&state, &rec);
+    if let Some(parent) = staged.parent() {
+        let _ = tokio::fs::remove_dir_all(parent).await;
     }
 
     let updated = michi_db::get_aircat_push_session(&state.db, &session_id)
@@ -2454,158 +2823,273 @@ pub struct AirCatPushReconcileSummary {
     pub intent_rolled_back: usize,
     pub published_reindexed: usize,
     pub committing_restored: usize,
+    pub quarantined: usize,
     pub errors: usize,
 }
 
-/// Reconciles incomplete AirCat Push commit journals and expired/interrupted sessions cleanly.
-/// Safe and idempotent to run at server startup and during recovery tests.
+fn is_verified_regular_file(path: &FsPath, expected_size: i64, expected_sha: &str) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return false;
+    }
+    compute_file_sha256_and_len(path)
+        .map(|(sha, len)| len as i64 == expected_size && sha.eq_ignore_ascii_case(expected_sha))
+        .unwrap_or(false)
+}
+
+/// Reconciles incomplete AirCat Push commit journals FIRST (with cursor pagination over >200 rows),
+/// recovers crashes after `hard_link` via pre-recorded `PUBLISH_INTENT` paths, quarantines corrupt
+/// journal rows without deleting published files, and ONLY THEN expires overdue pre-commit sessions
+/// that hold zero unresolved journals (R4-A02 + R4-A03).
 pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconcileSummary {
     let mut summary = AirCatPushReconcileSummary::default();
 
-    // 1. Mark and clean expired sessions
-    if let Ok(expired_ids) = michi_db::mark_expired_aircat_push_sessions(&state.db).await {
+    // 1. Reconcile ALL incomplete commit journals FIRST using bounded cursor pagination
+    //    (NEVER capped at 200 rows; zero starvation even with hundreds of pending journals).
+    let mut cursor: Option<String> = None;
+    loop {
+        let journals = match michi_db::list_incomplete_aircat_push_journals_cursor(
+            &state.db,
+            cursor.as_deref(),
+            100,
+        )
+        .await
+        {
+            Ok(batch) => batch,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed reading incomplete aircat push journals");
+                summary.errors += 1;
+                break;
+            }
+        };
+
+        if journals.is_empty() {
+            break;
+        }
+        cursor = journals.last().map(|j| j.session_id.clone());
+
+        for mut j in journals {
+            match j.phase.as_str() {
+                "INTENT" | "INTENT_RESERVED" | "TEMP_SYNCED" | "PUBLISH_INTENT" => {
+                    // Remove any orphan temp file recorded in journal
+                    if let Some(ref tmp) = j.temp_dest_path {
+                        let _ = tokio::fs::remove_file(tmp).await;
+                    }
+
+                    // R4-A02 critical recovery: if `PUBLISH_INTENT` recorded a destination candidate
+                    // AND `hard_link` already succeeded before the crash, adopt & index it idempotently!
+                    if let Some(ref final_path_str) = j.final_dest_path {
+                        let final_path = PathBuf::from(final_path_str);
+                        if is_verified_regular_file(
+                            &final_path,
+                            j.expected_size_bytes,
+                            &j.expected_sha256,
+                        ) {
+                            let rec_opt =
+                                michi_db::get_aircat_push_session(&state.db, &j.session_id)
+                                    .await
+                                    .ok()
+                                    .flatten();
+                            let safe_filename = rec_opt
+                                .as_ref()
+                                .map(|r| r.safe_filename.clone())
+                                .or_else(|| j.candidate_rel_path.clone())
+                                .or_else(|| {
+                                    final_path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .map(ToString::to_string)
+                                })
+                                .unwrap_or_else(|| "recovered.flac".to_string());
+
+                            j.device_inode = file_device_inode(&final_path);
+                            j.phase = "FILE_VISIBLE".to_string();
+                            let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &j).await;
+
+                            let meta = michi_metadata::read_metadata_safe(&final_path);
+                            let track = build_track_from_published(
+                                &final_path,
+                                &safe_filename,
+                                &j.expected_sha256,
+                                j.expected_size_bytes,
+                                meta,
+                            );
+                            let receipt_id = format!("rcpt_rec_{}", Uuid::new_v4().simple());
+                            match michi_db::index_published_aircat_track_atomic(
+                                &state.db,
+                                &j.session_id,
+                                &track,
+                                &receipt_id,
+                            )
+                            .await
+                            {
+                                Ok(_) => {
+                                    let staged = PathBuf::from(&j.staging_path);
+                                    if let Some(parent) = staged.parent() {
+                                        let _ = tokio::fs::remove_dir_all(parent).await;
+                                    }
+                                    summary.published_reindexed += 1;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        session_id = %j.session_id,
+                                        error = %e,
+                                        "failed indexing recovered PUBLISH_INTENT file"
+                                    );
+                                    j.phase = "INDEX_PENDING".to_string();
+                                    j.error_code = Some("INDEX_ERROR".to_string());
+                                    j.error_message = Some(e.to_string());
+                                    let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &j)
+                                        .await;
+                                    summary.errors += 1;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+
+                    // Otherwise destination was NOT published: verify staging & restore cleanly.
+                    let staged = PathBuf::from(&j.staging_path);
+                    let staging_ok = is_verified_regular_file(
+                        &staged,
+                        j.expected_size_bytes,
+                        &j.expected_sha256,
+                    );
+
+                    if staging_ok {
+                        let _ = michi_db::transition_aircat_push_state_cas(
+                            &state.db,
+                            &j.session_id,
+                            &["COMMITTING"],
+                            "VERIFIED",
+                            j.expected_size_bytes,
+                            Some(&j.expected_sha256),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                        .await;
+                    } else {
+                        let _ = michi_db::transition_aircat_push_state_cas(
+                            &state.db,
+                            &j.session_id,
+                            &["COMMITTING"],
+                            "FAILED",
+                            0,
+                            None,
+                            None,
+                            Some("RECOVERY_STAGING_MISSING"),
+                            Some("staging file missing or invalid after interrupted commit"),
+                            None,
+                            None,
+                        )
+                        .await;
+                    }
+                    j.phase = "ROLLED_BACK".to_string();
+                    let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &j).await;
+                    summary.intent_rolled_back += 1;
+                }
+                "FILE_VISIBLE" | "PUBLISHED_FILE" | "INDEX_PENDING" => {
+                    if let Some(ref tmp) = j.temp_dest_path {
+                        let _ = tokio::fs::remove_file(tmp).await;
+                    }
+                    let Some(ref final_path_str) = j.final_dest_path else {
+                        let _ = michi_db::quarantine_aircat_push_journal(
+                            &state.db,
+                            &j.session_id,
+                            "missing final_dest_path in FILE_VISIBLE/INDEX_PENDING journal",
+                        )
+                        .await;
+                        summary.quarantined += 1;
+                        continue;
+                    };
+                    let final_path = PathBuf::from(final_path_str);
+                    let rec_opt = michi_db::get_aircat_push_session(&state.db, &j.session_id)
+                        .await
+                        .ok()
+                        .flatten();
+                    let safe_filename = rec_opt
+                        .as_ref()
+                        .map(|r| r.safe_filename.clone())
+                        .or_else(|| j.candidate_rel_path.clone())
+                        .or_else(|| {
+                            final_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(ToString::to_string)
+                        })
+                        .unwrap_or_else(|| "recovered.flac".to_string());
+
+                    if is_verified_regular_file(
+                        &final_path,
+                        j.expected_size_bytes,
+                        &j.expected_sha256,
+                    ) {
+                        let meta = michi_metadata::read_metadata_safe(&final_path);
+                        let track = build_track_from_published(
+                            &final_path,
+                            &safe_filename,
+                            &j.expected_sha256,
+                            j.expected_size_bytes,
+                            meta,
+                        );
+                        let receipt_id = format!("rcpt_rec_{}", Uuid::new_v4().simple());
+                        match michi_db::index_published_aircat_track_atomic(
+                            &state.db,
+                            &j.session_id,
+                            &track,
+                            &receipt_id,
+                        )
+                        .await
+                        {
+                            Ok(_) => {
+                                let staged = PathBuf::from(&j.staging_path);
+                                if let Some(parent) = staged.parent() {
+                                    let _ = tokio::fs::remove_dir_all(parent).await;
+                                }
+                                summary.published_reindexed += 1;
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    session_id = %j.session_id,
+                                    error = %e,
+                                    "failed re-indexing published aircat track during recovery"
+                                );
+                                summary.errors += 1;
+                            }
+                        }
+                    } else {
+                        tracing::warn!(
+                            session_id = %j.session_id,
+                            "published aircat file missing or digest mismatch; quarantining journal without deleting files"
+                        );
+                        let _ = michi_db::quarantine_aircat_push_journal(
+                            &state.db,
+                            &j.session_id,
+                            "published destination file missing or SHA-256 mismatch during recovery",
+                        )
+                        .await;
+                        summary.quarantined += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 2. ONLY AFTER journals are reconciled, safely expire overdue pre-commit sessions
+    //    that hold ZERO unresolved journals (R4-A03).
+    if let Ok(expired_ids) = michi_db::mark_expired_aircat_push_sessions_safe(&state.db).await {
         for sid in expired_ids {
             let dir = staging_root(state).join(&sid);
             if dir.exists() {
                 let _ = tokio::fs::remove_dir_all(&dir).await;
             }
             summary.expired_cleaned += 1;
-        }
-    }
-
-    // 2. Reconcile incomplete commit journals (`INTENT`, `PUBLISHED_FILE`, `INDEX_PENDING`)
-    let journals = match michi_db::list_incomplete_aircat_push_journals(&state.db, 200).await {
-        Ok(j) => j,
-        Err(e) => {
-            tracing::warn!(error = %e, "failed reading incomplete aircat push journals");
-            summary.errors += 1;
-            return summary;
-        }
-    };
-
-    for mut j in journals {
-        match j.phase.as_str() {
-            "INTENT" => {
-                // Remove any orphan temp file if recorded
-                if let Some(ref tmp) = j.temp_dest_path {
-                    let _ = tokio::fs::remove_file(tmp).await;
-                }
-                let staged = PathBuf::from(&j.staging_path);
-                let staging_ok = staged.is_file()
-                    && compute_file_sha256_and_len(&staged)
-                        .map(|(sha, len)| {
-                            len as i64 == j.expected_size_bytes
-                                && sha.eq_ignore_ascii_case(&j.expected_sha256)
-                        })
-                        .unwrap_or(false);
-
-                if staging_ok {
-                    let _ = michi_db::transition_aircat_push_state_cas(
-                        &state.db,
-                        &j.session_id,
-                        &["COMMITTING"],
-                        "VERIFIED",
-                        j.expected_size_bytes,
-                        Some(&j.expected_sha256),
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                    .await;
-                } else {
-                    let _ = michi_db::transition_aircat_push_state_cas(
-                        &state.db,
-                        &j.session_id,
-                        &["COMMITTING"],
-                        "FAILED",
-                        0,
-                        None,
-                        None,
-                        Some("RECOVERY_STAGING_MISSING"),
-                        Some("staging file missing or invalid after interrupted commit"),
-                        None,
-                        None,
-                    )
-                    .await;
-                }
-                j.phase = "ROLLED_BACK".to_string();
-                let _ = michi_db::upsert_aircat_push_journal(&state.db, &j).await;
-                summary.intent_rolled_back += 1;
-            }
-            "PUBLISHED_FILE" | "INDEX_PENDING" => {
-                let Some(ref final_path_str) = j.final_dest_path else {
-                    summary.errors += 1;
-                    continue;
-                };
-                let final_path = PathBuf::from(final_path_str);
-                let rec_opt = michi_db::get_aircat_push_session(&state.db, &j.session_id)
-                    .await
-                    .ok()
-                    .flatten();
-                let safe_filename = rec_opt
-                    .as_ref()
-                    .map(|r| r.safe_filename.clone())
-                    .or_else(|| {
-                        final_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .map(ToString::to_string)
-                    })
-                    .unwrap_or_else(|| "recovered.flac".to_string());
-
-                let verified_disk = final_path.is_file()
-                    && compute_file_sha256_and_len(&final_path)
-                        .map(|(sha, len)| {
-                            len as i64 == j.expected_size_bytes
-                                && sha.eq_ignore_ascii_case(&j.expected_sha256)
-                        })
-                        .unwrap_or(false);
-
-                if verified_disk {
-                    let meta = michi_metadata::read_metadata_safe(&final_path);
-                    let track = build_track_from_published(
-                        &final_path,
-                        &safe_filename,
-                        &j.expected_sha256,
-                        j.expected_size_bytes,
-                        meta,
-                    );
-                    let receipt_id = format!("rcpt_rec_{}", Uuid::new_v4().simple());
-                    match michi_db::index_published_aircat_track_atomic(
-                        &state.db,
-                        &j.session_id,
-                        &track,
-                        &receipt_id,
-                    )
-                    .await
-                    {
-                        Ok(_) => {
-                            let staged = PathBuf::from(&j.staging_path);
-                            if let Some(parent) = staged.parent() {
-                                let _ = tokio::fs::remove_dir_all(parent).await;
-                            }
-                            summary.published_reindexed += 1;
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                session_id = %j.session_id,
-                                error = %e,
-                                "failed re-indexing published aircat track during recovery"
-                            );
-                            summary.errors += 1;
-                        }
-                    }
-                } else {
-                    tracing::warn!(
-                        session_id = %j.session_id,
-                        "published aircat file missing or digest mismatch during recovery"
-                    );
-                    summary.errors += 1;
-                }
-            }
-            _ => {}
         }
     }
 
@@ -2620,14 +3104,7 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
     for sid in stranded_ids {
         if let Ok(Some(rec)) = michi_db::get_aircat_push_session(&state.db, &sid).await {
             let staged = staging_file_path(state, &rec);
-            let intact = staged.is_file()
-                && compute_file_sha256_and_len(&staged)
-                    .map(|(sha, len)| {
-                        len as i64 == rec.declared_size_bytes
-                            && sha.eq_ignore_ascii_case(&rec.expected_sha256)
-                    })
-                    .unwrap_or(false);
-            if intact {
+            if is_verified_regular_file(&staged, rec.declared_size_bytes, &rec.expected_sha256) {
                 let _ = michi_db::transition_aircat_push_state_cas(
                     &state.db,
                     &sid,
