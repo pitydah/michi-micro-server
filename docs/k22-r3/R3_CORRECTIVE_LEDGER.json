@@ -1,0 +1,509 @@
+{
+  "schema": "michi.k22_r3.corrective_ledger.v1",
+  "note": "Independent 100-point R3 corrective delta across packages A(30), B(25), C(15), D(15), E(15). Never summed into the 400 R2 points.",
+  "denominator": 100,
+  "verified_points": 0,
+  "packages": {
+    "A": 30,
+    "B": 25,
+    "C": 15,
+    "D": 15,
+    "E": 15
+  },
+  "tickets": [
+    {
+      "id": "R3-A01",
+      "package": "A",
+      "weight": 8,
+      "priority": "P0",
+      "owner_r2": "MSH05",
+      "title": "Idempotencia linealizable de comandos, receipts y autoridad",
+      "r3_test_ids": [
+        "R3-T001",
+        "R3-T002",
+        "R3-T003",
+        "R3-T004",
+        "R3-T005",
+        "R3-T006",
+        "R3-T007",
+        "R3-T008"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-A02",
+      "package": "A",
+      "weight": 4,
+      "priority": "P0",
+      "owner_r2": "MSH04",
+      "title": "Consistencia transaccional de playlists, cola y ajustes CAS",
+      "r3_test_ids": [
+        "R3-T009",
+        "R3-T010",
+        "R3-T011",
+        "R3-T012"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-A03",
+      "package": "A",
+      "weight": 5,
+      "priority": "P0",
+      "owner_r2": "MSH08",
+      "title": "Admision AirCat Push, cuota real y transferencia reanudable",
+      "r3_test_ids": [
+        "R3-T013",
+        "R3-T014",
+        "R3-T015",
+        "R3-T016",
+        "R3-T017",
+        "R3-T018",
+        "R3-T019",
+        "R3-T020"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-A04",
+      "package": "A",
+      "weight": 7,
+      "priority": "P0",
+      "owner_r2": "MSH08",
+      "title": "Publicacion atomica de originales, destino seguro y no-overwrite",
+      "r3_test_ids": [
+        "R3-T021",
+        "R3-T022",
+        "R3-T023",
+        "R3-T024",
+        "R3-T025",
+        "R3-T026",
+        "R3-T027",
+        "R3-T028"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-A05",
+      "package": "A",
+      "weight": 6,
+      "priority": "P0",
+      "owner_r2": "MSH08",
+      "title": "Journal FS/DB, recuperacion IMPORT_PENDING y durabilidad",
+      "r3_test_ids": [
+        "R3-T029",
+        "R3-T030",
+        "R3-T031",
+        "R3-T032",
+        "R3-T033",
+        "R3-T034",
+        "R3-T035",
+        "R3-T036",
+        "R3-T037"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-B01",
+      "package": "B",
+      "weight": 6,
+      "priority": "P0",
+      "owner_r2": "MSH01",
+      "title": "ACL conservadora, migracion y politicas globales",
+      "r3_test_ids": [
+        "R3-T038",
+        "R3-T039",
+        "R3-T040",
+        "R3-T041",
+        "R3-T042",
+        "R3-T043"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-B02",
+      "package": "B",
+      "weight": 6,
+      "priority": "P0",
+      "owner_r2": "MSH01",
+      "title": "Autorizacion por metodo, recurso, bytes y frontera de mutacion",
+      "r3_test_ids": [
+        "R3-T044",
+        "R3-T045",
+        "R3-T046",
+        "R3-T047",
+        "R3-T048",
+        "R3-T049",
+        "R3-T050"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-B03",
+      "package": "B",
+      "weight": 4,
+      "priority": "P1",
+      "owner_r2": "MSH02",
+      "title": "Acceso efectivo, grants, solicitudes y consistencia UI/API",
+      "r3_test_ids": [
+        "R3-T051",
+        "R3-T052",
+        "R3-T053",
+        "R3-T054",
+        "R3-T055"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-B04",
+      "package": "B",
+      "weight": 5,
+      "priority": "P1",
+      "owner_r2": "MSH02",
+      "title": "Una unica verdad contractual, OpenAPI/fixtures y adopcion Link",
+      "r3_test_ids": [
+        "R3-T056",
+        "R3-T057",
+        "R3-T058",
+        "R3-T059",
+        "R3-T060",
+        "R3-T061"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-B05",
+      "package": "B",
+      "weight": 4,
+      "priority": "P1",
+      "owner_r2": "I01",
+      "title": "PIN strict truth, Home y observabilidad diferencial actual",
+      "r3_test_ids": [
+        "R3-T062",
+        "R3-T063",
+        "R3-T064",
+        "R3-T065",
+        "R3-T066",
+        "R3-T067",
+        "R3-T068"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-C01",
+      "package": "C",
+      "weight": 5,
+      "priority": "P1",
+      "owner_r2": "MSH03",
+      "title": "Paginacion verdadera, revision consistente y compatibilidad cliente",
+      "r3_test_ids": [
+        "R3-T069",
+        "R3-T070",
+        "R3-T071",
+        "R3-T072",
+        "R3-T073",
+        "R3-T074",
+        "R3-T075"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-C02",
+      "package": "C",
+      "weight": 4,
+      "priority": "P1",
+      "owner_r2": "MSH03",
+      "title": "Identidad estable de albumes y detalle indexado",
+      "r3_test_ids": [
+        "R3-T076",
+        "R3-T077",
+        "R3-T078",
+        "R3-T079",
+        "R3-T080"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-C03",
+      "package": "C",
+      "weight": 3,
+      "priority": "P1",
+      "owner_r2": "MSH04",
+      "title": "Contrato y escala de playlists, search y DTO seguros",
+      "r3_test_ids": [
+        "R3-T081",
+        "R3-T082",
+        "R3-T083",
+        "R3-T084"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-C04",
+      "package": "C",
+      "weight": 3,
+      "priority": "P0",
+      "owner_r2": "MSH10",
+      "title": "Completar MSH06/07/09/10 y funciones cotidianas de Hub",
+      "r3_test_ids": [
+        "R3-T085",
+        "R3-T086",
+        "R3-T087",
+        "R3-T088",
+        "R3-T089",
+        "R3-T090",
+        "R3-T091",
+        "R3-T092",
+        "R3-T093",
+        "R3-T094"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-D01",
+      "package": "D",
+      "weight": 3,
+      "priority": "P1",
+      "owner_r2": "W04",
+      "title": "Hero contextual completo y arquitectura de Inicio",
+      "r3_test_ids": [
+        "R3-T095",
+        "R3-T096",
+        "R3-T097",
+        "R3-T098"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-D02",
+      "package": "D",
+      "weight": 3,
+      "priority": "P1",
+      "owner_r2": "W05",
+      "title": "Refinar Ajustes, Handoff, Servicios, Estado, Listas e Historial",
+      "r3_test_ids": [
+        "R3-T099",
+        "R3-T100",
+        "R3-T101",
+        "R3-T102",
+        "R3-T103"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-D03",
+      "package": "D",
+      "weight": 2,
+      "priority": "P1",
+      "owner_r2": "W07",
+      "title": "Shell adaptativo y mini-player segun contexto real",
+      "r3_test_ids": [
+        "R3-T104",
+        "R3-T105",
+        "R3-T106"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-D04",
+      "package": "D",
+      "weight": 2,
+      "priority": "P0",
+      "owner_r2": "W01",
+      "title": "Accesibilidad adversarial, contraste, modales y Michi Link usable",
+      "r3_test_ids": [
+        "R3-T107",
+        "R3-T108",
+        "R3-T109",
+        "R3-T110",
+        "R3-T111"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-D05",
+      "package": "D",
+      "weight": 3,
+      "priority": "P2",
+      "owner_r2": "W10",
+      "title": "Optimizacion real de entrega, assets, cascada y rendimiento",
+      "r3_test_ids": [
+        "R3-T112",
+        "R3-T113",
+        "R3-T114",
+        "R3-T115",
+        "R3-T116"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-D06",
+      "package": "D",
+      "weight": 2,
+      "priority": "P2",
+      "owner_r2": "W11",
+      "title": "Descomposicion incremental de hotspots JS, ownership y contratos UI",
+      "r3_test_ids": [
+        "R3-T117",
+        "R3-T118",
+        "R3-T119"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-E01",
+      "package": "E",
+      "weight": 4,
+      "priority": "P0",
+      "owner_r2": "C01",
+      "title": "Restaurar criterios originales, matriz de equivalencias y ledger auditable",
+      "r3_test_ids": [
+        "R3-T120",
+        "R3-T121",
+        "R3-T122",
+        "R3-T123",
+        "R3-T124"
+      ],
+      "status": "IN_PROGRESS",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-E02",
+      "package": "E",
+      "weight": 3,
+      "priority": "P0",
+      "owner_r2": "C02",
+      "title": "Certificacion adversarial, visual, cobertura CI y carga real",
+      "r3_test_ids": [
+        "R3-T125",
+        "R3-T126",
+        "R3-T127",
+        "R3-T128",
+        "R3-T129",
+        "R3-T130",
+        "R3-T131"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-E03",
+      "package": "E",
+      "weight": 3,
+      "priority": "P1",
+      "owner_r2": "I09",
+      "title": "Laboratorio diferencial Mobile-Micro Server-Link y convergencia real",
+      "r3_test_ids": [
+        "R3-T132",
+        "R3-T133",
+        "R3-T134",
+        "R3-T135",
+        "R3-T136",
+        "R3-T137"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-E04",
+      "package": "E",
+      "weight": 4,
+      "priority": "P0",
+      "owner_r2": "C05",
+      "title": "C05 real: patches, migracion/rollback y Docker AMD64 verificable",
+      "r3_test_ids": [
+        "R3-T138",
+        "R3-T139",
+        "R3-T140",
+        "R3-T141",
+        "R3-T142",
+        "R3-T143"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    },
+    {
+      "id": "R3-E05",
+      "package": "E",
+      "weight": 1,
+      "priority": "P1",
+      "owner_r2": "C06",
+      "title": "Informe final, handoffs y cierre de ejecucion persistente",
+      "r3_test_ids": [
+        "R3-T144"
+      ],
+      "status": "NOT_STARTED",
+      "verified_points": 0,
+      "evidence_commits": [],
+      "notes": ""
+    }
+  ]
+}
