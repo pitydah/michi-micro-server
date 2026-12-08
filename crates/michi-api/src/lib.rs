@@ -1469,6 +1469,41 @@ impl AppState {
             }
         }
 
+        // R3-A01: Reconcile any IN_FLIGHT idempotency records from a prior crash into UNKNOWN
+        let current_boot_id = self.queue_coordinator.server_boot_id().to_string();
+        match michi_db::reconcile_stale_inflight_operations(&self.db, &current_boot_id).await {
+            Ok(count) if count > 0 => {
+                tracing::info!(
+                    count,
+                    "operation idempotency recovery: marked stale IN_FLIGHT records as UNKNOWN"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "operation idempotency recovery encountered error during bootstrap"
+                );
+            }
+        }
+
+        // R3-A05: Reconcile incomplete AirCat Push journals & expired staging sessions
+        let push_rec = crate::routes::v1::aircat_push::reconcile_aircat_push_journal(self).await;
+        if push_rec.expired_cleaned > 0
+            || push_rec.intent_rolled_back > 0
+            || push_rec.published_reindexed > 0
+            || push_rec.committing_restored > 0
+        {
+            tracing::info!(
+                expired_cleaned = push_rec.expired_cleaned,
+                intent_rolled_back = push_rec.intent_rolled_back,
+                published_reindexed = push_rec.published_reindexed,
+                committing_restored = push_rec.committing_restored,
+                errors = push_rec.errors,
+                "aircat push journal recovery completed"
+            );
+        }
+
         tracing::info!("spawning sync upload startup crash recovery scan in background");
         let sync_mgr = self.sync_manager.clone();
         let shutdown_tok = self.shutdown_token.clone();
@@ -2921,7 +2956,17 @@ fn v1_link_routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/access/requests",
-            post(routes::v1::access::create_access_request_handler),
+            get(routes::v1::access::list_my_access_requests_handler)
+                .post(routes::v1::access::create_access_request_handler),
+        )
+        .route(
+            "/api/v1/admin/access/policies",
+            get(routes::v1::access::admin_get_policies_handler)
+                .put(routes::v1::access::admin_update_policies_handler),
+        )
+        .route(
+            "/api/v1/admin/aircat/roots",
+            get(routes::v1::aircat_push::admin_list_aircat_roots_handler),
         )
         .route(
             "/api/v1/admin/access/grants",
@@ -3057,8 +3102,17 @@ fn v1_link_routes() -> Router<AppState> {
                 .layer(axum::extract::DefaultBodyLimit::max(260 * 1024 * 1024)),
         )
         .route(
+            "/api/v1/aircat/push/:session_id/chunks/:offset",
+            put(routes::v1::aircat_push::aircat_push_chunk_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(17 * 1024 * 1024)),
+        )
+        .route(
             "/api/v1/aircat/push/:session_id/commit",
             post(routes::v1::aircat_push::aircat_push_commit_handler),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id/retry",
+            post(routes::v1::aircat_push::aircat_push_retry_handler),
         )
         .route(
             "/api/v1/aircat/push/:session_id/cancel",
@@ -3090,6 +3144,14 @@ fn v1_link_routes() -> Router<AppState> {
             "/api/v1/playlists/:playlist_id/tracks/:track_id",
             post(routes::v1::playlists::add_playlist_track_handler)
                 .delete(routes::v1::playlists::remove_playlist_track_handler),
+        )
+        .route(
+            "/api/v1/playlists/:playlist_id/entries/:entry_id",
+            delete(routes::v1::playlists::remove_playlist_entry_handler),
+        )
+        .route(
+            "/api/v1/playlists/:id/play",
+            post(routes::v1::playlists::play_playlist_handler),
         )
         .route(
             "/api/v1/playlists/:id/reorder",

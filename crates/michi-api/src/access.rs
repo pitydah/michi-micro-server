@@ -33,11 +33,13 @@ impl PrincipalAuthKind {
     }
 }
 
-/// Canonical granular authorization scopes for Michi Hub Server (MSH01/MSH02).
+/// Canonical granular authorization scopes for Michi Hub Server (MSH01/MSH02 + K22-R3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AccessScope {
     #[serde(rename = "catalog.read")]
     CatalogRead,
+    #[serde(rename = "stream.read")]
+    StreamRead,
     #[serde(rename = "playlist.read")]
     PlaylistRead,
     #[serde(rename = "playlist.write")]
@@ -81,6 +83,7 @@ pub enum AccessScope {
 impl AccessScope {
     pub const ALL: &'static [AccessScope] = &[
         Self::CatalogRead,
+        Self::StreamRead,
         Self::PlaylistRead,
         Self::PlaylistWrite,
         Self::PlaybackRead,
@@ -104,6 +107,7 @@ impl AccessScope {
 
     pub const DELEGATABLE: &'static [AccessScope] = &[
         Self::CatalogRead,
+        Self::StreamRead,
         Self::PlaylistRead,
         Self::PlaylistWrite,
         Self::PlaybackRead,
@@ -125,6 +129,7 @@ impl AccessScope {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::CatalogRead => "catalog.read",
+            Self::StreamRead => "stream.read",
             Self::PlaylistRead => "playlist.read",
             Self::PlaylistWrite => "playlist.write",
             Self::PlaybackRead => "playback.read",
@@ -150,6 +155,7 @@ impl AccessScope {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "catalog.read" => Some(Self::CatalogRead),
+            "stream.read" => Some(Self::StreamRead),
             "playlist.read" => Some(Self::PlaylistRead),
             "playlist.write" => Some(Self::PlaylistWrite),
             "playback.read" => Some(Self::PlaybackRead),
@@ -179,6 +185,36 @@ impl AccessScope {
             Self::DeviceManage | Self::SecurityAdmin | Self::MaintenanceAdmin
         )
     }
+
+    /// Explicit prerequisite scopes enforced by `validate_scope_dependencies` (R3-B03).
+    pub fn required_prerequisites(&self) -> &'static [AccessScope] {
+        match self {
+            Self::PlaylistWrite => &[Self::PlaylistRead],
+            Self::PlaybackControl => &[Self::PlaybackRead],
+            Self::QueueWrite => &[Self::PlaybackRead],
+            Self::OutputControl => &[Self::OutputRead],
+            Self::RoomsManage => &[Self::OutputRead],
+            Self::SettingsWriteSafe => &[Self::SettingsRead],
+            Self::SyncWrite => &[Self::SyncRead],
+            _ => &[],
+        }
+    }
+}
+
+/// Validates that a scope set satisfies explicit read-before-write/control dependencies.
+pub fn validate_scope_dependencies(scopes: &BTreeSet<AccessScope>) -> Result<(), String> {
+    for scope in scopes {
+        for prereq in scope.required_prerequisites() {
+            if !scopes.contains(prereq) {
+                return Err(format!(
+                    "scope '{}' requires prerequisite scope '{}'",
+                    scope.as_str(),
+                    prereq.as_str()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// UX preset profiles that always expand to explicit canonical scope lists.
@@ -282,6 +318,79 @@ impl PresetProfile {
     }
 }
 
+/// Fail-closed typed resource allowlist parsed from `device_access_grants.resources_json` (R3-B02).
+///
+/// `None` on a field means no additional per-resource narrowing beyond the principal's scopes.
+/// `Some(set)` restricts access exclusively to the listed IDs (empty set = deny all).
+/// Unknown keys or non-array/wildcard values ALWAYS fail closed during parsing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceAllowlist {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlists: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rooms: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination_roots: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aircat_assets: Option<BTreeSet<String>>,
+}
+
+impl ResourceAllowlist {
+    pub fn is_empty(&self) -> bool {
+        self.playlists.is_none()
+            && self.outputs.is_none()
+            && self.rooms.is_none()
+            && self.destination_roots.is_none()
+            && self.aircat_assets.is_none()
+    }
+}
+
+pub fn parse_resources_json(raw: &str) -> Result<ResourceAllowlist, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid resources_json: {e}"))?;
+    let Some(obj) = val.as_object() else {
+        return Err("resources_json must be a JSON object".to_string());
+    };
+
+    let mut out = ResourceAllowlist::default();
+    for (k, v) in obj {
+        let Some(arr) = v.as_array() else {
+            return Err(format!("resource restriction '{k}' must be a JSON array"));
+        };
+        let mut set = BTreeSet::new();
+        for item in arr {
+            let Some(s) = item.as_str() else {
+                return Err(format!(
+                    "resource restriction '{k}' contains non-string entry"
+                ));
+            };
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed == "*" || trimmed.len() > 200 {
+                return Err(format!(
+                    "resource restriction '{k}' contains invalid or wildcard entry"
+                ));
+            }
+            set.insert(trimmed.to_string());
+        }
+        match k.as_str() {
+            "playlists" => out.playlists = Some(set),
+            "outputs" => out.outputs = Some(set),
+            "rooms" => out.rooms = Some(set),
+            "destination_roots" => out.destination_roots = Some(set),
+            "aircat_assets" => out.aircat_assets = Some(set),
+            unknown => {
+                // R3-B02 fail-closed: unknown resource restriction MUST NOT degrade into wildcard!
+                return Err(format!(
+                    "unknown resource restriction key '{unknown}' cannot be enforced"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Typed authenticated principal attached to request extensions by `v1_auth_middleware`.
 /// Derived exclusively from verified credentials and DB ACL state — NEVER from client headers or body.
 #[derive(Debug, Clone)]
@@ -294,18 +403,20 @@ pub struct AuthenticatedPrincipal {
     pub grant_revision: i64,
     pub explicit_grant: bool,
     pub revoked: bool,
+    pub expired: bool,
     pub scopes: BTreeSet<AccessScope>,
+    pub resources: ResourceAllowlist,
     pub preset_profile: Option<String>,
     pub expires_at: Option<String>,
 }
 
 impl AuthenticatedPrincipal {
     pub fn is_admin(&self) -> bool {
-        self.auth_kind == PrincipalAuthKind::AdminUser && !self.revoked
+        self.auth_kind == PrincipalAuthKind::AdminUser && !self.revoked && !self.expired
     }
 
     pub fn has_scope(&self, scope: AccessScope) -> bool {
-        if self.revoked {
+        if self.revoked || self.expired {
             return false;
         }
         if self.auth_kind == PrincipalAuthKind::AdminUser {
@@ -318,48 +429,104 @@ impl AuthenticatedPrincipal {
     }
 
     pub fn scope_names(&self) -> Vec<&'static str> {
-        if self.revoked {
+        if self.revoked || self.expired {
             return Vec::new();
         }
         self.scopes.iter().map(AccessScope::as_str).collect()
     }
+
+    pub fn allows_playlist(&self, playlist_id: &str) -> bool {
+        if self.revoked || self.expired {
+            return false;
+        }
+        if self.is_admin() {
+            return true;
+        }
+        match &self.resources.playlists {
+            None => true,
+            Some(allowed) => allowed.contains(playlist_id),
+        }
+    }
+
+    pub fn allows_output(&self, output_id: &str) -> bool {
+        if self.revoked || self.expired {
+            return false;
+        }
+        if self.is_admin() {
+            return true;
+        }
+        match &self.resources.outputs {
+            None => true,
+            Some(allowed) => allowed.contains(output_id),
+        }
+    }
+
+    pub fn allows_room(&self, room_id: &str) -> bool {
+        if self.revoked || self.expired {
+            return false;
+        }
+        if self.is_admin() {
+            return true;
+        }
+        match &self.resources.rooms {
+            None => true,
+            Some(allowed) => allowed.contains(room_id),
+        }
+    }
+
+    pub fn allows_destination_root(&self, root_id: &str) -> bool {
+        if self.revoked || self.expired {
+            return false;
+        }
+        if self.is_admin() {
+            return true;
+        }
+        match &self.resources.destination_roots {
+            None => true,
+            Some(allowed) => allowed.contains(root_id),
+        }
+    }
+
+    pub fn allows_aircat_asset(&self, asset_id: &str) -> bool {
+        if self.revoked || self.expired {
+            return false;
+        }
+        if self.is_admin() {
+            return true;
+        }
+        match &self.resources.aircat_assets {
+            None => true,
+            Some(allowed) => allowed.contains(asset_id),
+        }
+    }
+
+    pub fn grant_status(&self) -> &'static str {
+        if self.revoked {
+            "revoked"
+        } else if self.expired {
+            "expired"
+        } else if self.explicit_grant {
+            "explicit"
+        } else if self.is_admin() {
+            "admin_session"
+        } else {
+            "default_minimal"
+        }
+    }
 }
 
+/// R3-B01 (K22-DEF-01): Conservative minimal defaults when no explicit grant exists in DB.
+/// NEVER grants write, playback control, queue mutation, sync, stream bytes, or AirCat by default.
 pub fn default_scopes_for_kind(kind: PrincipalAuthKind) -> BTreeSet<AccessScope> {
     match kind {
         PrincipalAuthKind::AdminUser => AccessScope::ALL.iter().copied().collect(),
-        PrincipalAuthKind::NonAdminUser => [
+        PrincipalAuthKind::NonAdminUser
+        | PrincipalAuthKind::PinDevice
+        | PrincipalAuthKind::HomeMember => [
             AccessScope::HubRead,
             AccessScope::CatalogRead,
             AccessScope::PlaylistRead,
             AccessScope::PlaybackRead,
-        ]
-        .into_iter()
-        .collect(),
-        PrincipalAuthKind::PinDevice => [
-            AccessScope::HubRead,
-            AccessScope::CatalogRead,
-            AccessScope::PlaylistRead,
-            AccessScope::PlaylistWrite,
-            AccessScope::PlaybackRead,
-            AccessScope::PlaybackControl,
-            AccessScope::QueueWrite,
-            AccessScope::SyncRead,
-            AccessScope::SyncWrite,
-        ]
-        .into_iter()
-        .collect(),
-        PrincipalAuthKind::HomeMember => [
-            AccessScope::HubRead,
-            AccessScope::CatalogRead,
-            AccessScope::PlaylistRead,
-            AccessScope::PlaylistWrite,
-            AccessScope::PlaybackRead,
-            AccessScope::PlaybackControl,
-            AccessScope::QueueWrite,
-            AccessScope::AircatPull,
-            AccessScope::SyncRead,
-            AccessScope::SyncWrite,
         ]
         .into_iter()
         .collect(),
@@ -398,11 +565,26 @@ pub enum RoutePolicy {
     AdminOnly,
     AnyAuthenticated,
     RequireScope(AccessScope),
+    RequireAllScopes(&'static [AccessScope]),
     Deny,
 }
 
-/// Default-deny authorization policy table mapping `(HTTP Method, path)` to the exact required scope.
+/// Default-deny authorization policy table mapping `(HTTP Method, path)` to the exact required scope(s).
 pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
+    // Reject non-normalized paths fail-closed (no traversal or double-slash middleware bypass).
+    if !path.starts_with('/')
+        || path.contains("//")
+        || path.contains("/../")
+        || path.contains("/./")
+        || path.ends_with("/..")
+        || path.ends_with("/.")
+        || path.contains('\\')
+        || path.to_ascii_lowercase().contains("%2e")
+        || path.to_ascii_lowercase().contains("%2f")
+    {
+        return RoutePolicy::Deny;
+    }
+
     // Public claim/svg paths under /api/v1/pair/qr/ are served via public router,
     // never admin-only even if matched defensively here.
     if path.starts_with("/api/v1/pair/qr/") && (path.ends_with("/claim") || path.ends_with("/svg"))
@@ -410,15 +592,15 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
         return RoutePolicy::AnyAuthenticated;
     }
 
-    // 1. Self-service access introspection and scope requests
+    // 1. Self-service access introspection and own scope requests
     if path == "/api/v1/access/me" && method == Method::GET {
         return RoutePolicy::AnyAuthenticated;
     }
-    if path == "/api/v1/access/requests" && method == Method::POST {
+    if path == "/api/v1/access/requests" && matches!(*method, Method::GET | Method::POST) {
         return RoutePolicy::AnyAuthenticated;
     }
 
-    // 2. Strict Admin-only namespaces (security, identity, backup, maintenance, integrations, admin ACL)
+    // 2. Strict Admin-only namespaces (security, identity, backup, maintenance, integrations, admin ACL, policy)
     if path.starts_with("/api/v1/admin/")
         || path.starts_with("/api/v1/aircat/enrollment-qr")
         || path.starts_with("/api/v1/audit")
@@ -434,6 +616,7 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
         || path.starts_with("/api/v1/modules")
         || path.starts_with("/api/v1/pair/sessions")
         || path.starts_with("/api/v1/pair/qr")
+        || path == "/api/v1/policy/lan"
         || path.starts_with("/api/v1/setup")
         || path.starts_with("/api/v1/sources")
         || path.starts_with("/api/v1/webhook")
@@ -465,11 +648,8 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
         return RoutePolicy::AdminOnly;
     }
 
-    // 3. Hub summary, policy probe, activity projection
+    // 3. Hub summary & caller activity projection
     if path == "/api/v1/hub/summary" && method == Method::GET {
-        return RoutePolicy::RequireScope(AccessScope::HubRead);
-    }
-    if path == "/api/v1/policy/lan" && method == Method::POST {
         return RoutePolicy::RequireScope(AccessScope::HubRead);
     }
     if path == "/api/v1/activity/my" && method == Method::GET {
@@ -487,7 +667,7 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
         return RoutePolicy::RequireScope(AccessScope::CatalogRead);
     }
 
-    // 5. AirCat pull & push vs raw track download (no /download bypass!)
+    // 5. AirCat pull & push vs raw track download & audio streaming (strictly separated from catalog.read!)
     if path.starts_with("/api/v1/aircat/push") {
         return match *method {
             Method::GET | Method::POST | Method::PUT | Method::DELETE => {
@@ -516,24 +696,38 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
         return RoutePolicy::RequireScope(AccessScope::AircatPull);
     }
 
-    // 6. Catalog, streaming, search, albums, artwork, insights, history, favorites, bookmarks
+    // Audio byte streaming strictly requires `stream.read` (NEVER granted by `catalog.read` alone — R3-ADV-02)
+    if path == "/api/v1/stream/handoff/offer" {
+        return if method == Method::POST {
+            RoutePolicy::RequireAllScopes(&[
+                AccessScope::PlaybackControl,
+                AccessScope::OutputControl,
+            ])
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+    if path.starts_with("/api/v1/stream/") || path.starts_with("/api/v1/hls/") {
+        return if method == Method::GET || method == Method::HEAD {
+            RoutePolicy::RequireScope(AccessScope::StreamRead)
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+
+    // 6. Catalog metadata, search, albums, artwork, insights, history, favorites, bookmarks
     if path == "/api/v1/tracks"
         || path.starts_with("/api/v1/tracks/")
         || path == "/api/v1/albums"
         || path.starts_with("/api/v1/albums/")
         || path == "/api/v1/search"
         || path == "/api/v1/search/advanced"
-        || path.starts_with("/api/v1/stream/")
-        || path.starts_with("/api/v1/hls/")
         || path.starts_with("/api/v1/artwork/")
         || path.starts_with("/api/v1/artists/")
         || path == "/api/v1/starred"
         || path == "/api/v1/history/stats"
         || path == "/api/v1/history/export"
     {
-        if path == "/api/v1/stream/handoff/offer" && method == Method::POST {
-            return RoutePolicy::RequireScope(AccessScope::PlaybackControl);
-        }
         return if method == Method::GET {
             RoutePolicy::RequireScope(AccessScope::CatalogRead)
         } else {
@@ -562,6 +756,17 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
     }
 
     // 7. Playlists & shares & radio & chains
+    if path.starts_with("/api/v1/playlists/") && path.ends_with("/play") {
+        return if method == Method::POST {
+            RoutePolicy::RequireAllScopes(&[
+                AccessScope::PlaylistRead,
+                AccessScope::PlaybackControl,
+                AccessScope::QueueWrite,
+            ])
+        } else {
+            RoutePolicy::Deny
+        };
+    }
     if path == "/api/v1/playlists" || path.starts_with("/api/v1/playlists/") {
         return match *method {
             Method::GET => RoutePolicy::RequireScope(AccessScope::PlaylistRead),
@@ -588,9 +793,19 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
         };
     }
     if path == "/api/v1/chains" || path.starts_with("/api/v1/chains/") {
-        if path.ends_with("/play") || path.ends_with("/stop") || path.ends_with("/volume") {
+        if path.ends_with("/volume") {
             return if method == Method::POST {
-                RoutePolicy::RequireScope(AccessScope::PlaybackControl)
+                RoutePolicy::RequireScope(AccessScope::OutputControl)
+            } else {
+                RoutePolicy::Deny
+            };
+        }
+        if path.ends_with("/play") || path.ends_with("/stop") {
+            return if method == Method::POST {
+                RoutePolicy::RequireAllScopes(&[
+                    AccessScope::PlaybackControl,
+                    AccessScope::OutputControl,
+                ])
             } else {
                 RoutePolicy::Deny
             };
@@ -607,8 +822,8 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
     // 8. Playback, queue, events, sessions, players
     if path == "/api/v1/playback/output" {
         return match *method {
-            Method::GET => RoutePolicy::RequireScope(AccessScope::PlaybackRead),
-            Method::PUT | Method::POST => RoutePolicy::RequireScope(AccessScope::PlaybackControl),
+            Method::GET => RoutePolicy::RequireScope(AccessScope::OutputRead),
+            Method::PUT | Method::POST => RoutePolicy::RequireScope(AccessScope::OutputControl),
             _ => RoutePolicy::Deny,
         };
     }
@@ -626,10 +841,17 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
             RoutePolicy::Deny
         };
     }
-    if path.starts_with("/api/v1/playback/")
-        || path.starts_with("/api/v1/playback-transfer/")
-        || path.starts_with("/api/v1/player/")
-    {
+    if path.starts_with("/api/v1/playback-transfer/") {
+        return if method == Method::POST {
+            RoutePolicy::RequireAllScopes(&[
+                AccessScope::PlaybackControl,
+                AccessScope::OutputControl,
+            ])
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+    if path.starts_with("/api/v1/playback/") || path.starts_with("/api/v1/player/") {
         return if method == Method::POST {
             RoutePolicy::RequireScope(AccessScope::PlaybackControl)
         } else {
@@ -736,7 +958,17 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
         };
     }
     if path.starts_with("/api/v1/rooms/") {
-        if path.ends_with("/play") || path.ends_with("/volume") || path.ends_with("/mute") {
+        if path.ends_with("/play") {
+            return if method == Method::POST {
+                RoutePolicy::RequireAllScopes(&[
+                    AccessScope::PlaybackControl,
+                    AccessScope::OutputControl,
+                ])
+            } else {
+                RoutePolicy::Deny
+            };
+        }
+        if path.ends_with("/volume") || path.ends_with("/mute") {
             return if method == Method::POST {
                 RoutePolicy::RequireScope(AccessScope::OutputControl)
             } else {
@@ -792,10 +1024,49 @@ mod tests {
             route_policy_for(&Method::DELETE, "/api/v1/tracks"),
             RoutePolicy::Deny
         );
+        assert_eq!(
+            route_policy_for(&Method::GET, "/api/v1//tracks"),
+            RoutePolicy::Deny
+        );
+        assert_eq!(
+            route_policy_for(&Method::GET, "/api/v1/tracks/../admin/access/grants"),
+            RoutePolicy::Deny
+        );
+    }
+
+    #[test]
+    fn test_conservative_defaults_never_grant_write_or_control() {
+        for kind in [
+            PrincipalAuthKind::NonAdminUser,
+            PrincipalAuthKind::PinDevice,
+            PrincipalAuthKind::HomeMember,
+        ] {
+            let defaults = default_scopes_for_kind(kind);
+            assert!(!defaults.contains(&AccessScope::PlaybackControl));
+            assert!(!defaults.contains(&AccessScope::QueueWrite));
+            assert!(!defaults.contains(&AccessScope::PlaylistWrite));
+            assert!(!defaults.contains(&AccessScope::SyncWrite));
+            assert!(!defaults.contains(&AccessScope::AircatPull));
+            assert!(!defaults.contains(&AccessScope::AircatPush));
+            assert!(!defaults.contains(&AccessScope::StreamRead));
+        }
+    }
+
+    #[test]
+    fn test_resources_json_fail_closed_on_unknown_key_or_wildcard() {
+        assert!(parse_resources_json("{}").is_ok());
+        assert!(parse_resources_json(r#"{"playlists":["pl-1"],"outputs":["out-1"]}"#).is_ok());
+        assert!(parse_resources_json(r#"{"unknown_res":["a"]}"#).is_err());
+        assert!(parse_resources_json(r#"{"playlists":["*"]}"#).is_err());
+        assert!(parse_resources_json("[]").is_err());
     }
 
     #[test]
     fn test_admin_routes_strictly_protected() {
+        assert_eq!(
+            route_policy_for(&Method::POST, "/api/v1/policy/lan"),
+            RoutePolicy::AdminOnly
+        );
         assert_eq!(
             route_policy_for(&Method::POST, "/api/v1/receivers/pair/start"),
             RoutePolicy::AdminOnly
@@ -819,7 +1090,15 @@ mod tests {
     }
 
     #[test]
-    fn test_download_requires_aircat_pull() {
+    fn test_stream_and_download_separated_from_catalog_read() {
+        assert_eq!(
+            route_policy_for(&Method::GET, "/api/v1/stream/123"),
+            RoutePolicy::RequireScope(AccessScope::StreamRead)
+        );
+        assert_eq!(
+            route_policy_for(&Method::GET, "/api/v1/hls/123/seg0.ts"),
+            RoutePolicy::RequireScope(AccessScope::StreamRead)
+        );
         assert_eq!(
             route_policy_for(&Method::GET, "/api/v1/download/123"),
             RoutePolicy::RequireScope(AccessScope::AircatPull)
@@ -827,6 +1106,17 @@ mod tests {
         assert_eq!(
             route_policy_for(&Method::GET, "/api/v1/tracks/123/download"),
             RoutePolicy::RequireScope(AccessScope::AircatPull)
+        );
+    }
+
+    #[test]
+    fn test_room_play_requires_both_playback_and_output_control() {
+        assert_eq!(
+            route_policy_for(&Method::POST, "/api/v1/rooms/r1/play"),
+            RoutePolicy::RequireAllScopes(&[
+                AccessScope::PlaybackControl,
+                AccessScope::OutputControl
+            ])
         );
     }
 }

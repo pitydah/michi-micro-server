@@ -2507,6 +2507,13 @@ pub async fn home_enrollment_approve_handler(
     state
         .aircat_security
         .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);
+    materialize_home_role_grant(
+        &state,
+        &membership.device_michi_id,
+        &membership.roles,
+        "admin:home_enrollment_approve",
+    )
+    .await;
     let _ = state.tx.send(
         serde_json::json!({
             "type": "home_enrollments_updated",
@@ -2811,6 +2818,13 @@ pub async fn home_members_direct_enroll_handler(
     state
         .aircat_security
         .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);
+    materialize_home_role_grant(
+        &state,
+        &membership.device_michi_id,
+        &membership.roles,
+        "admin:home_direct_enroll",
+    )
+    .await;
     let _ = state.tx.send(
         serde_json::json!({
             "type": "home_enrollments_updated",
@@ -2828,6 +2842,60 @@ pub async fn home_members_direct_enroll_handler(
         home_root_public_key: Some(state.home_root_authority.public_key_base64url()),
         membership: Some(membership),
     }))
+}
+
+/// Materializes an explicit durable grant for admin-approved Home enrollment roles (R3-B01).
+/// Never escalates beyond the exact roles approved by the administrator.
+async fn materialize_home_role_grant(
+    state: &AppState,
+    member_michi_id: &str,
+    roles: &[michi_identity::Role],
+    actor: &str,
+) {
+    use crate::access::AccessScope;
+    let mut scopes = std::collections::BTreeSet::new();
+    scopes.insert(AccessScope::HubRead);
+    scopes.insert(AccessScope::CatalogRead);
+    scopes.insert(AccessScope::PlaylistRead);
+    scopes.insert(AccessScope::PlaybackRead);
+
+    for role in roles {
+        match role {
+            michi_identity::Role::RemoteController => {
+                scopes.insert(AccessScope::PlaybackControl);
+                scopes.insert(AccessScope::QueueWrite);
+            }
+            michi_identity::Role::MobilePlayer => {
+                scopes.insert(AccessScope::AircatPull);
+            }
+            michi_identity::Role::SyncClient => {
+                scopes.insert(AccessScope::SyncRead);
+                scopes.insert(AccessScope::SyncWrite);
+            }
+            _ => {}
+        }
+    }
+
+    let principal_id = format!("home:{member_michi_id}");
+    if let Ok(Some(_)) = michi_db::get_device_access_grant(&state.db, &principal_id).await {
+        return;
+    }
+    let scopes_vec: Vec<&'static str> = scopes.iter().map(AccessScope::as_str).collect();
+    let scopes_json = serde_json::to_string(&scopes_vec).unwrap_or_else(|_| "[]".to_string());
+    let input = michi_db::UpsertDeviceAccessGrantInput {
+        principal_id,
+        server_identity: state.identity.michi_id().to_string(),
+        auth_kind: crate::access::PrincipalAuthKind::HomeMember
+            .as_str()
+            .to_string(),
+        scopes_json,
+        resources_json: "{}".to_string(),
+        preset_profile: None,
+        issued_by: actor.to_string(),
+        expires_at: None,
+        audit_details_json: serde_json::json!({ "source": actor }).to_string(),
+    };
+    let _ = michi_db::upsert_device_access_grant(&state.db, &input).await;
 }
 
 /// GET /api/v1/aircat/status

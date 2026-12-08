@@ -1522,6 +1522,29 @@ async fn test_three_way_integration_e2e_flow() {
     let device_token = confirm_json["token"].as_str().unwrap();
     assert!(!device_token.is_empty());
 
+    // R3-B01: Explicitly grant remote_control + queue.write + output.control to the paired mobile device
+    let paired_dev_id = state
+        .token_store
+        .validate(device_token, michi_link::auth::TokenType::Device)
+        .await
+        .unwrap();
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("device:{paired_dev_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "pin_device".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","playback.control","queue.write","output.read","output.control"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("remote_control".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
     // 5. Register an active receiver endpoint into Micro Server
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

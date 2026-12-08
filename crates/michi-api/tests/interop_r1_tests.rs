@@ -1105,6 +1105,22 @@ async fn test_r1_legacy_server_code_preserved_but_rejected_by_aircat_strict_and_
     )
     .unwrap();
     let home_auth = format!("Bearer {}", sess.session_token);
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("home:{client_michi_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "home_member".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","aircat.pull"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("transfers".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
 
     // Omitting X-Michi-Device-Id -> 200 OK
     let ok_omit = app
