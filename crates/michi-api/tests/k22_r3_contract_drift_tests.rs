@@ -48,7 +48,10 @@ fn test_r3_b04_single_contractual_truth_zero_drift() {
         .iter()
         .map(|s| s.as_str().to_string())
         .collect();
-    assert_eq!(doc_all, code_all, "all_scopes drifted between Rust and contract bundle");
+    assert_eq!(
+        doc_all, code_all,
+        "all_scopes drifted between Rust and contract bundle"
+    );
 
     // 2. Exact set equality for AccessScope::DELEGATABLE
     let doc_del: BTreeSet<String> = bundle["delegatable_scopes"]
@@ -70,7 +73,10 @@ fn test_r3_b04_single_contractual_truth_zero_drift() {
         .map(|p| p.as_str().to_string())
         .collect();
     let doc_preset_names: BTreeSet<String> = doc_presets.keys().cloned().collect();
-    assert_eq!(doc_preset_names, code_preset_names, "preset_profiles set drifted");
+    assert_eq!(
+        doc_preset_names, code_preset_names,
+        "preset_profiles set drifted"
+    );
 
     for preset in PresetProfile::ALL {
         let doc_expanded: BTreeSet<String> = doc_presets[preset.as_str()]
@@ -123,7 +129,10 @@ fn test_r3_b04_single_contractual_truth_zero_drift() {
         "deny"
     );
     assert_eq!(
-        policy_descriptor(route_policy_for(&Method::GET, "/api/v1/tracks/../admin/access/grants")),
+        policy_descriptor(route_policy_for(
+            &Method::GET,
+            "/api/v1/tracks/../admin/access/grants"
+        )),
         "deny"
     );
 }

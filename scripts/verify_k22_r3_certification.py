@@ -314,11 +314,40 @@ def main() -> int:
     r3 = json.loads((r3_dir / "R3_CORRECTIVE_LEDGER.json").read_text(encoding="utf-8"))
     tm = json.loads((r3_dir / "R3_TEST_MATRIX.json").read_text(encoding="utf-8"))
 
-    head = git_out(repo, "rev-parse", "HEAD") if args.check_head_bindings else None
-    tree = git_out(repo, "rev-parse", "HEAD^{tree}") if args.check_head_bindings else None
+    head: str | None = None
+    tree: str | None = None
+    manifest_errors: list[str] = []
+    if args.check_head_bindings:
+        manifest_path = r3_dir / "R3_CERTIFICATION_MANIFEST.json"
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            head = manifest.get("certified_code_commit")
+            tree = manifest.get("certified_code_tree")
+            if not head or not tree:
+                manifest_errors.append("R3_CERTIFICATION_MANIFEST.json missing certified_code_commit or certified_code_tree")
+            else:
+                proc = subprocess.run(
+                    ["git", "-C", str(repo), "merge-base", "--is-ancestor", head, "HEAD"],
+                    capture_output=True,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    manifest_errors.append(f"certified_code_commit {head} is not an ancestor of HEAD")
+                actual_tree = git_out(repo, "rev-parse", f"{head}^{{tree}}")
+                if actual_tree != tree:
+                    manifest_errors.append(f"certified_code_tree mismatch: manifest={tree} != actual={actual_tree}")
+                non_doc_diff = git_out(repo, "diff", "--name-only", f"{head}..HEAD", "--", ":!docs/k22-r3/")
+                if non_doc_diff:
+                    manifest_errors.append(
+                        f"Code/non-cert files changed after certified_code_commit {head}: {non_doc_diff.splitlines()}"
+                    )
+        else:
+            head = git_out(repo, "rev-parse", "HEAD")
+            tree = git_out(repo, "rev-parse", "HEAD^{tree}")
 
     errors = (
-        check_repo_invariants(repo)
+        manifest_errors
+        + check_repo_invariants(repo)
         + validate_crosswalk(cw)
         + validate_ledgers(r2, r3, tm, expected_head=head, expected_tree=tree)
     )
