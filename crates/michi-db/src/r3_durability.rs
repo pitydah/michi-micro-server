@@ -2559,7 +2559,7 @@ pub fn compute_album_release_key_and_ids(
     let mut hasher = Sha256::new();
     hasher.update(release_key.as_bytes());
     let digest = hex::encode(hasher.finalize());
-    let album_id = format!("alb2_{}", &digest[..24]);
+    let album_id = format!("alb_v2_{}", &digest[..24]);
 
     let mut legacy_hasher = Sha256::new();
     legacy_hasher.update(album_title.trim().to_ascii_lowercase().as_bytes());
