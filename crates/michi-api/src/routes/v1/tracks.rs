@@ -38,17 +38,19 @@ fn v1_error_with_details(
     )
 }
 
-// ── R3-C01: Versioned Opaque Bound Cursor (`cur1_<base64url>`) ────────────────
+// ── R4-B01 / R4-B02: HMAC-SHA256 Authenticated Keyset Cursor (`cur2_<b64>.<mac>`) ─
 
 #[derive(Debug, Serialize, Deserialize)]
-struct BoundCursorPayload {
+struct KeysetCursorEnvelope<K> {
     v: u8,
     sid: String,
     ep: String,
     fh: String,
+    sort: String,
     rev: String,
-    off: i64,
     sh: String,
+    approx_off: i64,
+    k: K,
 }
 
 fn hash_short(input: &str) -> String {
@@ -70,38 +72,55 @@ fn principal_scope_hash(principal: Option<&AuthenticatedPrincipal>) -> String {
     }
 }
 
-fn encode_bound_cursor(
+#[allow(clippy::too_many_arguments)]
+fn encode_hmac_keyset_cursor<K: Serialize>(
+    hmac_key: &[u8; 32],
     server_id: &str,
     endpoint: &str,
     filter_key: &str,
+    sort_key: &str,
     catalog_revision: &str,
-    offset: i64,
     scope_hash: &str,
+    approx_off: i64,
+    keyset: K,
 ) -> String {
-    let payload = BoundCursorPayload {
-        v: 1,
+    let payload = KeysetCursorEnvelope {
+        v: 2,
         sid: server_id.to_string(),
         ep: endpoint.to_string(),
         fh: hash_short(filter_key),
+        sort: sort_key.to_string(),
         rev: catalog_revision.to_string(),
-        off: offset,
         sh: scope_hash.to_string(),
+        approx_off,
+        k: keyset,
     };
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
-    format!(
-        "cur1_{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-    )
+    let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes);
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, hmac_key);
+    let tag = ring::hmac::sign(&key, payload_b64.as_bytes());
+    let mac_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(tag.as_ref());
+    format!("cur2_{payload_b64}.{mac_b64}")
 }
 
-fn decode_and_verify_cursor(
+enum DecodedCursor<K> {
+    LegacyNumericOffset(i64),
+    AuthenticatedKeyset {
+        expected_revision: String,
+        approx_off: i64,
+        keyset: K,
+    },
+}
+
+fn decode_and_verify_hmac_cursor<K: for<'de> Deserialize<'de>>(
     raw: &str,
+    hmac_key: &[u8; 32],
     expected_server_id: &str,
     expected_endpoint: &str,
     expected_filter_key: &str,
-    current_catalog_revision: &str,
+    expected_sort_key: &str,
     expected_scope_hash: &str,
-) -> Result<i64, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<DecodedCursor<K>, (StatusCode, Json<serde_json::Value>)> {
     let trimmed = raw.trim();
     if let Ok(numeric) = trimmed.parse::<i64>() {
         if numeric < 0 {
@@ -111,60 +130,81 @@ fn decode_and_verify_cursor(
                 "numeric cursor must be non-negative",
             ));
         }
-        return Ok(numeric);
+        return Ok(DecodedCursor::LegacyNumericOffset(numeric));
     }
 
-    let Some(b64) = trimmed.strip_prefix("cur1_") else {
+    let Some(rest) = trimmed.strip_prefix("cur2_") else {
         return Err(v1_error(
             StatusCode::BAD_REQUEST,
             "INVALID_CURSOR",
-            "unrecognized cursor format",
+            "cursor must be an authenticated cur2_* token or a non-negative legacy numeric offset",
         ));
     };
-    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(b64)
+
+    let Some((payload_b64, mac_b64)) = rest.split_once('.') else {
+        return Err(v1_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CURSOR",
+            "malformed authenticated cursor structure",
+        ));
+    };
+
+    let mac_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(mac_b64)
         .map_err(|_| {
             v1_error(
                 StatusCode::BAD_REQUEST,
                 "INVALID_CURSOR",
-                "malformed base64url cursor token",
+                "malformed cursor MAC encoding",
             )
         })?;
-    let payload: BoundCursorPayload = serde_json::from_slice(&decoded).map_err(|_| {
+
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, hmac_key);
+    ring::hmac::verify(&key, payload_b64.as_bytes(), &mac_bytes).map_err(|_| {
         v1_error(
             StatusCode::BAD_REQUEST,
             "INVALID_CURSOR",
-            "corrupt cursor payload",
+            "cursor signature verification failed (tampered or foreign server cursor)",
         )
     })?;
 
-    if payload.v != 1
-        || payload.off < 0
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .map_err(|_| {
+            v1_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_CURSOR",
+                "malformed base64url cursor payload",
+            )
+        })?;
+    let payload: KeysetCursorEnvelope<K> = serde_json::from_slice(&decoded).map_err(|_| {
+        v1_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CURSOR",
+            "corrupt authenticated cursor payload",
+        )
+    })?;
+
+    if payload.v != 2
+        || payload.approx_off < 0
         || payload.sid != expected_server_id
         || payload.ep != expected_endpoint
         || payload.fh != hash_short(expected_filter_key)
+        || payload.sort != expected_sort_key
         || payload.sh != expected_scope_hash
     {
         return Err(v1_error(
             StatusCode::BAD_REQUEST,
             "INVALID_CURSOR",
-            "cursor is bound to a different server, endpoint, query filter, or principal scope",
+            "cursor is bound to a different server, endpoint, sort order, filter, or principal scope",
         ));
     }
 
-    if payload.rev != current_catalog_revision {
-        return Err(v1_error_with_details(
-            StatusCode::CONFLICT,
-            "STALE_CURSOR",
-            "catalog changed since cursor was issued; restart pagination from page 1",
-            serde_json::json!({
-                "cursor_catalog_revision": payload.rev,
-                "actual_catalog_revision": current_catalog_revision,
-            }),
-        ));
-    }
-
-    Ok(payload.off)
+    Ok(DecodedCursor::AuthenticatedKeyset {
+        expected_revision: payload.rev,
+        approx_off: payload.approx_off,
+        keyset: payload.k,
+    })
 }
 
 fn validate_limit_and_page_size(
@@ -338,36 +378,37 @@ pub async fn tracks_handler(
         500
     };
 
-    // Peek revision first only when verifying an opaque bound cursor so stale cursors return 409 immediately
-    let offset = if let Some(ref raw_cursor) = query.cursor {
-        let (_, cur_rev) = michi_db::count_tracks_and_revision(&state.db)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &e.to_string(),
-                )
-            })?;
-        decode_and_verify_cursor(
-            raw_cursor,
-            &server_id,
-            "/api/v1/tracks",
-            "",
-            &cur_rev,
-            &scope_hash,
-        )?
-    } else if let Some(o) = query.offset {
-        o.max(0)
-    } else if let Some(p) = query.page {
-        (p.max(1) - 1).saturating_mul(limit)
+    let has_explicit_legacy_offset = query.offset.is_some() || query.page.is_some();
+
+    let decoded_cursor = if let Some(ref raw_cursor) = query.cursor {
+        Some(
+            decode_and_verify_hmac_cursor::<michi_db::TrackKeysetCursor>(
+                raw_cursor,
+                &state.cursor_hmac_key,
+                &server_id,
+                "/api/v1/tracks",
+                "",
+                "default_v1",
+                &scope_hash,
+            )?,
+        )
     } else {
-        0
+        None
     };
 
-    // Consistent single-transaction snapshot of (tracks, total, catalog_revision)
-    let (tracks, total, catalog_revision) =
-        michi_db::get_catalog_tracks_snapshot_paged(&state.db, limit, offset)
+    let (tracks, total, catalog_revision, has_more, offset, next_keyset) = match decoded_cursor {
+        Some(DecodedCursor::AuthenticatedKeyset {
+            expected_revision,
+            approx_off,
+            keyset,
+        }) => {
+            // Single SQLite read-snapshot: atomic revision verification + O(log N) keyset seek!
+            match michi_db::get_catalog_tracks_keyset_snapshot(
+                &state.db,
+                Some(&expected_revision),
+                Some(&keyset),
+                limit,
+            )
             .await
             .map_err(|e| {
                 v1_error(
@@ -375,23 +416,124 @@ pub async fn tracks_handler(
                     "DATABASE_ERROR",
                     &e.to_string(),
                 )
-            })?;
+            })? {
+                michi_db::TracksKeysetSnapshotOutcome::Ok {
+                    tracks,
+                    total,
+                    catalog_revision,
+                    has_more,
+                    next_keyset,
+                } => (
+                    tracks,
+                    total,
+                    catalog_revision,
+                    has_more,
+                    approx_off,
+                    next_keyset,
+                ),
+                michi_db::TracksKeysetSnapshotOutcome::StaleCursor {
+                    expected_revision,
+                    actual_revision,
+                } => {
+                    return Err(v1_error_with_details(
+                        StatusCode::CONFLICT,
+                        "STALE_CURSOR",
+                        "catalog changed since cursor was issued; restart pagination from page 1",
+                        serde_json::json!({
+                            "cursor_catalog_revision": expected_revision,
+                            "actual_catalog_revision": actual_revision,
+                        }),
+                    ));
+                }
+            }
+        }
+        Some(DecodedCursor::LegacyNumericOffset(off)) => {
+            let (tracks, total, catalog_revision) =
+                michi_db::get_catalog_tracks_snapshot_paged(&state.db, limit, off)
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &e.to_string(),
+                        )
+                    })?;
+            let returned = tracks.len() as i64;
+            let has_more = off.saturating_add(returned) < total;
+            let next_keyset = if has_more {
+                tracks.last().map(michi_db::TrackKeysetCursor::from_track)
+            } else {
+                None
+            };
+            (tracks, total, catalog_revision, has_more, off, next_keyset)
+        }
+        None if has_explicit_legacy_offset => {
+            let off = if let Some(o) = query.offset {
+                o.max(0)
+            } else if let Some(p) = query.page {
+                (p.max(1) - 1).saturating_mul(limit)
+            } else {
+                0
+            };
+            let (tracks, total, catalog_revision) =
+                michi_db::get_catalog_tracks_snapshot_paged(&state.db, limit, off)
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &e.to_string(),
+                        )
+                    })?;
+            let returned = tracks.len() as i64;
+            let has_more = off.saturating_add(returned) < total;
+            let next_keyset = if has_more {
+                tracks.last().map(michi_db::TrackKeysetCursor::from_track)
+            } else {
+                None
+            };
+            (tracks, total, catalog_revision, has_more, off, next_keyset)
+        }
+        None => {
+            // Canonical page 1: single SQLite read-snapshot + O(log N) keyset index scan!
+            match michi_db::get_catalog_tracks_keyset_snapshot(&state.db, None, None, limit)
+                .await
+                .map_err(|e| {
+                    v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DATABASE_ERROR",
+                        &e.to_string(),
+                    )
+                })? {
+                michi_db::TracksKeysetSnapshotOutcome::Ok {
+                    tracks,
+                    total,
+                    catalog_revision,
+                    has_more,
+                    next_keyset,
+                } => (tracks, total, catalog_revision, has_more, 0, next_keyset),
+                michi_db::TracksKeysetSnapshotOutcome::StaleCursor { .. } => unreachable!(),
+            }
+        }
+    };
 
     let returned = tracks.len() as i64;
-    let has_more = offset.saturating_add(returned) < total;
     let next_offset = if has_more {
         Some(offset.saturating_add(returned))
     } else {
         None
     };
-    let next_cursor_token = next_offset.map(|off| {
-        encode_bound_cursor(
+    let next_cursor_token = next_keyset.map(|ks| {
+        encode_hmac_keyset_cursor(
+            &state.cursor_hmac_key,
             &server_id,
             "/api/v1/tracks",
             "",
+            "default_v1",
             &catalog_revision,
-            off,
             &scope_hash,
+            offset.saturating_add(returned),
+            ks,
         )
     });
     let page = (offset / limit) + 1;
@@ -489,34 +631,37 @@ pub async fn albums_handler(
         .to_lowercase();
 
     let limit = query.limit.or(query.page_size).unwrap_or(50).clamp(1, 200);
-    let offset = if let Some(ref raw_cursor) = query.cursor {
-        let (_, cur_rev) = michi_db::count_tracks_and_revision(&state.db)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &e.to_string(),
-                )
-            })?;
-        decode_and_verify_cursor(
-            raw_cursor,
-            &server_id,
-            "/api/v1/albums",
-            &filter_key,
-            &cur_rev,
-            &scope_hash,
-        )?
-    } else if let Some(o) = query.offset {
-        o.max(0)
-    } else if let Some(p) = query.page {
-        (p.max(1) - 1).saturating_mul(limit)
+    let has_explicit_legacy_offset = query.offset.is_some() || query.page.is_some();
+
+    let decoded_cursor = if let Some(ref raw_cursor) = query.cursor {
+        Some(
+            decode_and_verify_hmac_cursor::<michi_db::AlbumKeysetCursor>(
+                raw_cursor,
+                &state.cursor_hmac_key,
+                &server_id,
+                "/api/v1/albums",
+                &filter_key,
+                "default_v1",
+                &scope_hash,
+            )?,
+        )
     } else {
-        0
+        None
     };
 
-    let (albums, total, catalog_revision) =
-        michi_db::list_albums_indexed_paged(&state.db, query.q.as_deref(), limit, offset)
+    let (albums, total, catalog_revision, has_more, offset, next_keyset) = match decoded_cursor {
+        Some(DecodedCursor::AuthenticatedKeyset {
+            expected_revision,
+            approx_off,
+            keyset,
+        }) => {
+            match michi_db::get_catalog_albums_keyset_snapshot(
+                &state.db,
+                query.q.as_deref(),
+                Some(&expected_revision),
+                Some(&keyset),
+                limit,
+            )
             .await
             .map_err(|e| {
                 v1_error(
@@ -524,24 +669,130 @@ pub async fn albums_handler(
                     "DATABASE_ERROR",
                     &e.to_string(),
                 )
-            })?;
+            })? {
+                michi_db::AlbumsKeysetSnapshotOutcome::Ok {
+                    albums,
+                    total,
+                    catalog_revision,
+                    has_more,
+                    next_keyset,
+                } => (
+                    albums,
+                    total,
+                    catalog_revision,
+                    has_more,
+                    approx_off,
+                    next_keyset,
+                ),
+                michi_db::AlbumsKeysetSnapshotOutcome::StaleCursor {
+                    expected_revision,
+                    actual_revision,
+                } => {
+                    return Err(v1_error_with_details(
+                        StatusCode::CONFLICT,
+                        "STALE_CURSOR",
+                        "catalog changed since cursor was issued; restart pagination from page 1",
+                        serde_json::json!({
+                            "cursor_catalog_revision": expected_revision,
+                            "actual_catalog_revision": actual_revision,
+                        }),
+                    ));
+                }
+            }
+        }
+        Some(DecodedCursor::LegacyNumericOffset(off)) => {
+            let (albums, total, catalog_revision) =
+                michi_db::list_albums_indexed_paged(&state.db, query.q.as_deref(), limit, off)
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &e.to_string(),
+                        )
+                    })?;
+            let returned = albums.len() as i64;
+            let has_more = off.saturating_add(returned) < total;
+            let next_keyset = if has_more {
+                albums.last().map(michi_db::AlbumKeysetCursor::from_album)
+            } else {
+                None
+            };
+            (albums, total, catalog_revision, has_more, off, next_keyset)
+        }
+        None if has_explicit_legacy_offset => {
+            let off = if let Some(o) = query.offset {
+                o.max(0)
+            } else if let Some(p) = query.page {
+                (p.max(1) - 1).saturating_mul(limit)
+            } else {
+                0
+            };
+            let (albums, total, catalog_revision) =
+                michi_db::list_albums_indexed_paged(&state.db, query.q.as_deref(), limit, off)
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &e.to_string(),
+                        )
+                    })?;
+            let returned = albums.len() as i64;
+            let has_more = off.saturating_add(returned) < total;
+            let next_keyset = if has_more {
+                albums.last().map(michi_db::AlbumKeysetCursor::from_album)
+            } else {
+                None
+            };
+            (albums, total, catalog_revision, has_more, off, next_keyset)
+        }
+        None => {
+            match michi_db::get_catalog_albums_keyset_snapshot(
+                &state.db,
+                query.q.as_deref(),
+                None,
+                None,
+                limit,
+            )
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &e.to_string(),
+                )
+            })? {
+                michi_db::AlbumsKeysetSnapshotOutcome::Ok {
+                    albums,
+                    total,
+                    catalog_revision,
+                    has_more,
+                    next_keyset,
+                } => (albums, total, catalog_revision, has_more, 0, next_keyset),
+                michi_db::AlbumsKeysetSnapshotOutcome::StaleCursor { .. } => unreachable!(),
+            }
+        }
+    };
 
     let page_items: Vec<serde_json::Value> = albums.iter().map(indexed_album_to_json).collect();
     let returned = page_items.len() as i64;
-    let has_more = offset.saturating_add(returned) < total;
     let next_offset = if has_more {
         Some(offset.saturating_add(returned))
     } else {
         None
     };
-    let next_cursor_token = next_offset.map(|off| {
-        encode_bound_cursor(
+    let next_cursor_token = next_keyset.map(|ks| {
+        encode_hmac_keyset_cursor(
+            &state.cursor_hmac_key,
             &server_id,
             "/api/v1/albums",
             &filter_key,
+            "default_v1",
             &catalog_revision,
-            off,
             &scope_hash,
+            offset.saturating_add(returned),
+            ks,
         )
     });
     let page = (offset / limit) + 1;
@@ -691,14 +942,35 @@ pub async fn search_handler(
         })?;
 
     let offset = if let Some(ref raw_cursor) = query.cursor {
-        decode_and_verify_cursor(
+        match decode_and_verify_hmac_cursor::<i64>(
             raw_cursor,
+            &state.cursor_hmac_key,
             &server_id,
             "/api/v1/search",
             &q_trimmed.to_lowercase(),
-            &catalog_revision,
+            "search_v1",
             &scope_hash,
-        )?
+        )? {
+            DecodedCursor::LegacyNumericOffset(off) => off,
+            DecodedCursor::AuthenticatedKeyset {
+                expected_revision,
+                keyset,
+                ..
+            } => {
+                if expected_revision != catalog_revision {
+                    return Err(v1_error_with_details(
+                        StatusCode::CONFLICT,
+                        "STALE_CURSOR",
+                        "catalog changed since cursor was issued; restart search from page 1",
+                        serde_json::json!({
+                            "cursor_catalog_revision": expected_revision,
+                            "actual_catalog_revision": catalog_revision,
+                        }),
+                    ));
+                }
+                keyset.max(0)
+            }
+        }
     } else {
         query.offset.unwrap_or(0).max(0)
     };
@@ -716,13 +988,17 @@ pub async fn search_handler(
     let returned = tracks.len() as i64;
     let has_more = offset.saturating_add(returned) < total;
     let next_cursor_token = if has_more {
-        Some(encode_bound_cursor(
+        let next_off = offset.saturating_add(returned);
+        Some(encode_hmac_keyset_cursor(
+            &state.cursor_hmac_key,
             &server_id,
             "/api/v1/search",
             &q_trimmed.to_lowercase(),
+            "search_v1",
             &catalog_revision,
-            offset.saturating_add(returned),
             &scope_hash,
+            next_off,
+            next_off,
         ))
     } else {
         None

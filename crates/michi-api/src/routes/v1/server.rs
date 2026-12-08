@@ -69,6 +69,7 @@ pub struct V1Features {
     pub aircat_authorize_v1: bool,
     pub aircat_original_download_v1: bool,
     pub endpoint_identity_proof_v1: bool,
+    pub pair_start_v1: bool,
 }
 
 pub async fn server_info_handler(State(state): State<AppState>) -> Json<V1ServerInfo> {
@@ -140,6 +141,7 @@ pub async fn server_info_handler(State(state): State<AppState>) -> Json<V1Server
             aircat_authorize_v1: caps.canonical.aircat_authorize_v1,
             aircat_original_download_v1: caps.canonical.aircat_original_download_v1,
             endpoint_identity_proof_v1: true,
+            pair_start_v1: true,
         },
         auth: V1AuthInfo {
             required: true,

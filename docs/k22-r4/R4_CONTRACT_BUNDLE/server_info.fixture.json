@@ -1,0 +1,61 @@
+{
+  "api_version": "v1",
+  "auth": {
+    "required": true,
+    "strategy": "SERVER_CODE",
+    "token_refresh": true
+  },
+  "commit": "7b2da7d76192e3404b7a2a65e80c1c17982c275a",
+  "deployment_platform": "test",
+  "device_type": "server",
+  "discovery": {
+    "mdns_enabled": false,
+    "mdns_service_type": "_michi-link._tcp.local.",
+    "multicast_group": "224.0.0.167",
+    "multicast_port": 53318,
+    "whisker_enabled": false
+  },
+  "features": {
+    "aircat_authorize_v1": true,
+    "aircat_manifest_v1": true,
+    "aircat_original_download_v1": true,
+    "aircat_original_v1": true,
+    "artwork": true,
+    "download": true,
+    "endpoint_identity_proof_v1": true,
+    "events": true,
+    "home_tls_spki_pinned": true,
+    "import": true,
+    "library": true,
+    "multiroom": true,
+    "pair_start_v1": true,
+    "playback": true,
+    "playlists": true,
+    "queue": true,
+    "receivers": true,
+    "rooms": true,
+    "search": true,
+    "streaming": true,
+    "sync": true,
+    "sync_manifest": true,
+    "token_refresh": true,
+    "transcoding": true
+  },
+  "identity_scheme": "ed25519-blake3-v1",
+  "michi_home_id": "6GV_d-_bmHwEMWuvwxjCtzowj-pGnBn64A-BmWzC0cA",
+  "michi_id": "k2-wzcU_rL-Ujh67OW8kF6YR_2Xdx5yYZWPSnw9MT_Q",
+  "name": "Michi Micro Server",
+  "public_key": "rpQetq2MzOScsZpjJ7koanFRoTZaSdrbMqacaOQMFkQ",
+  "ready": true,
+  "roles": [
+    "music_server",
+    "library_host",
+    "playback_host"
+  ],
+  "server_boot_id": "8fcafffd-293a-45c0-84ed-f2c793ea08f8",
+  "server_id": "3e0623d7-65fb-4209-9387-427b5a4db6ab",
+  "service": "michi-micro-server",
+  "tls_port": 9443,
+  "tls_ready": true,
+  "version": "test-k22-r4"
+}

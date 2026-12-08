@@ -240,7 +240,7 @@ async fn test_r3_c01_c02_c04_bound_cursors_ambiguous_album_alias_vary_and_sync_c
     .await;
     assert_eq!(st_p1, StatusCode::OK);
     let cur_tok = p1_body["next_cursor_token"].as_str().unwrap().to_string();
-    assert!(cur_tok.starts_with("cur1_"));
+    assert!(cur_tok.starts_with("cur2_"));
 
     // Valid bound cursor for same principal/endpoint/revision -> 200 OK
     let (st_p2, _, p2_body) = send_json_with_headers(

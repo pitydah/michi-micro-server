@@ -1,0 +1,43 @@
+{
+  "catalog_revision": "cat-seq-2-n-1",
+  "has_more": false,
+  "limit": 1,
+  "next_cursor": null,
+  "next_cursor_token": null,
+  "offset": 0,
+  "page": 1,
+  "page_size": 1,
+  "total": 1,
+  "tracks": [
+    {
+      "album": "Contract Album",
+      "album_artist": "Contract Artist",
+      "album_id": "alb_v2_f0661b16d7f766cb72a8d2b9",
+      "artist": "Contract Artist",
+      "artwork_id": null,
+      "bit_depth": 16,
+      "channels": 2,
+      "cover_id": null,
+      "created_at": "2026-12-08T17:16:35.809845747Z",
+      "disc_number": 1,
+      "download_url": "/api/v1/download/7fab0489-9209-40e9-8eb1-51729e78be43",
+      "duration_ms": 120000,
+      "format": "wav",
+      "genre": "Hi-Fi",
+      "id": "7fab0489-9209-40e9-8eb1-51729e78be43",
+      "legacy_album_id": "alb_3185b22ea701357e",
+      "rating": 0,
+      "replaygain_track_gain": null,
+      "replaygain_track_peak": null,
+      "sample_rate": 44100,
+      "starred": false,
+      "starred_at": null,
+      "stream_url": "/api/v1/stream/7fab0489-9209-40e9-8eb1-51729e78be43",
+      "title": "Contract Song",
+      "track_number": 1,
+      "updated_at": "2026-12-08T17:16:35.809845747Z",
+      "year": 2026
+    }
+  ],
+  "truncated_default_window": false
+}

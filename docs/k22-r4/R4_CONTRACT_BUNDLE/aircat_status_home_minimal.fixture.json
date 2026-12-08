@@ -1,0 +1,21 @@
+{
+  "android_default_trust_compatible": false,
+  "android_trust_verification_status": "not_verified",
+  "cert_chain_len": 2,
+  "cert_not_after": "2027-03-08T17:16:35.385947863+00:00",
+  "cert_not_before": "2026-12-07T17:16:35.385941591+00:00",
+  "certificate_profile": "ca_issued_chain_present",
+  "chain_cryptographically_verified": true,
+  "effective_aircat_pull_allowed": false,
+  "effective_aircat_push_allowed": false,
+  "pending_enrollments": null,
+  "pinned_base_url": "https://127.0.0.1:9443",
+  "projection": "home_member_minimal",
+  "protocol": "michi.aircat.original.v1",
+  "stats": null,
+  "tls_configured": true,
+  "tls_listener_ready": true,
+  "tls_port": 9443,
+  "tls_spki_sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  "tls_trust_mode": "ca_chained"
+}

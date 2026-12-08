@@ -1,0 +1,40 @@
+{
+  "caller_principal_id": "home:oIcdMggertpjF1JOCcKttYbAy8CtihLKHwpIbwjrbfc",
+  "library": {
+    "catalog_revision": "cat-seq-3-n-1",
+    "total_playlists": 0,
+    "total_tracks": 1
+  },
+  "platform": "test",
+  "playback": {
+    "has_output": false,
+    "lifecycle": "idle",
+    "playing": false
+  },
+  "schema": "michi.hub.summary.v1",
+  "server_identity": "k2-wzcU_rL-Ujh67OW8kF6YR_2Xdx5yYZWPSnw9MT_Q",
+  "service": "michi-micro-server",
+  "services": {
+    "aircat": true,
+    "backup": true,
+    "playback": true,
+    "scan": true,
+    "stream": true,
+    "sync": true
+  },
+  "storage": {
+    "import_writable_available": true,
+    "root_count": 1,
+    "roots": [
+      {
+        "kind": "music_library",
+        "label": "Music Library #1",
+        "read_only_reason": null,
+        "root_id": "music_0",
+        "writable": true
+      }
+    ]
+  },
+  "uptime_secs": 0,
+  "version": "test-k22-r4"
+}
