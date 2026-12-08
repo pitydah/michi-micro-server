@@ -190,7 +190,7 @@ pub async fn playback_state_handler(
         "lifecycle": snap.lifecycle,
         "generation_id": snap.generation_id,
         "server_boot_id": state.queue_coordinator.server_boot_id(),
-        "queue_id": active_queue_id,
+        "queue_id": active_queue_id.map(|id| id.to_string()).unwrap_or_default(),
         "queue_version": state.queue_coordinator.version(),
         "current_index": current_index,
         "current_item_id": current_item_id,

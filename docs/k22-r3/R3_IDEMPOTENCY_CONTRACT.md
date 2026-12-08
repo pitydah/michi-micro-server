@@ -28,7 +28,7 @@ K22-R3 eliminates all non-linearizable, RAM-only, and non-transactional state mu
    - Mismatched `expected_version` returns `409 Conflict` (`PLAYLIST_VERSION_CONFLICT`) with zero partial mutations and zero modification to audio files on disk.
 
 4. **Safe Settings CAS (`R3-C03`)**
-   - `PUT /api/v1/settings/safe` validates `If-Match` / `expected_revision`, rejects conflicting revisions with `409 Conflict`, rejects unknown/sensitive keys (never exposing tokens, PINs, TLS keys, or raw filesystem paths), and accepts all 9 canonical WebUI locales (`en`, `es`, `fr`, `de`, `pt`, `it`, `ja`, `ko`, `zh`).
+   - `PUT /api/v1/settings/safe` validates `If-Match` / `expected_revision`, rejects conflicting revisions with `409 Conflict`, rejects unknown/sensitive keys (never exposing tokens, PINs, TLS keys, or raw filesystem paths), and accepts all 9 canonical WebUI locales (`de`, `en`, `es`, `fr`, `it`, `ja`, `pt`, `ru`, `zh`).
 
 ## 2. Covered Mutation Endpoints
 

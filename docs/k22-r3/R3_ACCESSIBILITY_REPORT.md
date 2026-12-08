@@ -30,4 +30,4 @@ Verified across Chromium and Firefox (`target/release-evidence/k22-r3/webui_chec
 - **Reflow and Zoom Distinction (`R3-T128`)**:
   - `320px` CSS viewport reflow (WCAG 1.4.10): `0 px` horizontal overflow verified in Chromium and Firefox.
   - Real browser 200% zoom (`real_zoom_200_and_reduced_motion_ok: true`) and `prefers-reduced-motion: reduce`: verified separately from 320px reflow in both Chromium and Firefox.
-- **Locale Inventory**: `861` i18n keys x `9` locales (`en`, `es`, `fr`, `de`, `pt`, `it`, `ja`, `ko`, `zh`), `312` static HTML keys, zero nested translated leaves, `0` emoji violations.
+- **Locale Inventory**: `861` i18n keys x `9` locales (`de`, `en`, `es`, `fr`, `it`, `ja`, `pt`, `ru`, `zh`), `312` static HTML keys, zero nested translated leaves, `0` emoji violations.

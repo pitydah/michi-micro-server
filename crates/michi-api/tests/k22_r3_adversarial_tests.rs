@@ -1111,8 +1111,25 @@ async fn test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_r
     let t1 = seed_track(&h.pool, &h.state.config.music_paths[0], 1).await;
     let home1_pid = format!("home:{}", h.home_member_id);
 
-    // 1. R3-T038: Fresh ungranted PIN and Home principals are strictly read-only (ZERO mutations, ZERO stream.read, ZERO policy/lan)
+    // 1. R3-T038 + R3-NEW-05: Fresh ungranted PIN and Home principals can read playback/state
+    // with string `queue_id` (never `null`, matching frozen Mobile PlaybackStateDto), while mutations are strictly read-only.
     for tok in [&h.pin_device_token, &h.home_member_token] {
+        let (st_pb, pb_body) = send_req(
+            &h.app,
+            Method::GET,
+            "/api/v1/playback/state",
+            Some(tok),
+            None,
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(st_pb, StatusCode::OK);
+        assert!(
+            pb_body["queue_id"].is_string(),
+            "GET /api/v1/playback/state queue_id MUST be a JSON string (never null): {pb_body}"
+        );
+
         let (st_ctrl, _) = send_req(
             &h.app,
             Method::POST,
