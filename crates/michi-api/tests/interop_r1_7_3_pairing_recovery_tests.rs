@@ -884,7 +884,37 @@ async fn test_r173_ms08_to_ms17_home_qr_svg_approval_rejection_auth_and_revocati
     let home_bearer = auth_sess["session_token"].as_str().unwrap().to_string();
     assert!(home_bearer.starts_with("michi_home_"));
 
-    // Authenticated Home session can read AirCat manifest
+    // R4-A01 / R4-T002: Fresh Home session starts conservative (manifest denied until explicit admin grant)
+    let manifest_pre = app
+        .clone()
+        .oneshot(https_req(
+            "GET",
+            "/api/v1/aircat/manifest",
+            Some(&home_bearer),
+            None,
+            Ipv4Addr::new(192, 168, 31, 50),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(manifest_pre.status(), StatusCode::FORBIDDEN);
+
+    let grant_res = app
+        .clone()
+        .oneshot(https_req(
+            "PUT",
+            &format!("/api/v1/admin/access/grants/home:{mid1}"),
+            Some(&admin_token),
+            Some(json!({
+                "scopes": ["hub.read", "catalog.read", "aircat.pull"],
+                "note": "R4-A01 explicit grant for MS16 AirCat manifest test"
+            })),
+            Ipv4Addr::LOCALHOST,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(grant_res.status(), StatusCode::OK);
+
+    // Authenticated Home session with explicit grant can read AirCat manifest
     let manifest_ok = app
         .clone()
         .oneshot(https_req(

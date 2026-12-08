@@ -2507,13 +2507,10 @@ pub async fn home_enrollment_approve_handler(
     state
         .aircat_security
         .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);
-    materialize_home_role_grant(
-        &state,
-        &membership.device_michi_id,
-        &membership.roles,
-        "admin:home_enrollment_approve",
-    )
-    .await;
+    // R4-A01 / R4-T002: Home membership establishes cryptographic identity ONLY; fresh Home members
+    // start with strictly conservative read-only defaults (`hub.read`, `catalog.read`, `playlist.read`,
+    // `playback.read`). Transfer (`aircat.pull`, `aircat.push`), `stream.read`, and control scopes
+    // MUST be granted explicitly by an administrator via `/api/v1/admin/access/grants/:principal_id`.
     let _ = state.tx.send(
         serde_json::json!({
             "type": "home_enrollments_updated",
@@ -2818,13 +2815,7 @@ pub async fn home_members_direct_enroll_handler(
     state
         .aircat_security
         .advance_member_serial_and_expire(&membership.device_michi_id, membership.serial);
-    materialize_home_role_grant(
-        &state,
-        &membership.device_michi_id,
-        &membership.roles,
-        "admin:home_direct_enroll",
-    )
-    .await;
+    // R4-A01 / R4-T002: Direct enrollment establishes identity only; transfer/mutation scopes require explicit admin grants.
     let _ = state.tx.send(
         serde_json::json!({
             "type": "home_enrollments_updated",
@@ -2844,79 +2835,50 @@ pub async fn home_members_direct_enroll_handler(
     }))
 }
 
-/// Materializes an explicit durable grant for admin-approved Home enrollment roles (R3-B01).
-/// Never escalates beyond the exact roles approved by the administrator.
-async fn materialize_home_role_grant(
-    state: &AppState,
-    member_michi_id: &str,
-    roles: &[michi_identity::Role],
-    actor: &str,
-) {
-    use crate::access::AccessScope;
-    let mut scopes = std::collections::BTreeSet::new();
-    scopes.insert(AccessScope::HubRead);
-    scopes.insert(AccessScope::CatalogRead);
-    scopes.insert(AccessScope::PlaylistRead);
-    scopes.insert(AccessScope::PlaybackRead);
-
-    for role in roles {
-        match role {
-            michi_identity::Role::RemoteController => {
-                scopes.insert(AccessScope::PlaybackControl);
-                scopes.insert(AccessScope::QueueWrite);
-            }
-            michi_identity::Role::MobilePlayer => {
-                scopes.insert(AccessScope::AircatPull);
-            }
-            michi_identity::Role::SyncClient => {
-                scopes.insert(AccessScope::SyncRead);
-                scopes.insert(AccessScope::SyncWrite);
-            }
-            _ => {}
-        }
-    }
-
-    let principal_id = format!("home:{member_michi_id}");
-    if let Ok(Some(_)) = michi_db::get_device_access_grant(&state.db, &principal_id).await {
-        return;
-    }
-    let scopes_vec: Vec<&'static str> = scopes.iter().map(AccessScope::as_str).collect();
-    let scopes_json = serde_json::to_string(&scopes_vec).unwrap_or_else(|_| "[]".to_string());
-    let input = michi_db::UpsertDeviceAccessGrantInput {
-        principal_id,
-        server_identity: state.identity.michi_id().to_string(),
-        auth_kind: crate::access::PrincipalAuthKind::HomeMember
-            .as_str()
-            .to_string(),
-        scopes_json,
-        resources_json: "{}".to_string(),
-        preset_profile: None,
-        issued_by: actor.to_string(),
-        expires_at: None,
-        audit_details_json: serde_json::json!({ "source": actor }).to_string(),
-    };
-    let _ = michi_db::upsert_device_access_grant(&state.db, &input).await;
-}
-
 /// GET /api/v1/aircat/status
 ///
-/// Returns AirCat TLS/SPKI readiness, X.509 trust mode, pending enrollment count,
-/// and runtime transfer/revocation observability metrics.
+/// Returns AirCat TLS/SPKI readiness, X.509 trust mode, and effective per-principal AirCat
+/// capability flags. Admin-only operational metrics (`pending_enrollments`, `stats`) are
+/// projected ONLY for authenticated administrators; non-admin Home members receive a minimal
+/// safe projection (`R4-A01`).
 pub async fn aircat_status_handler(
     State(state): State<AppState>,
+    axum::Extension(principal): axum::Extension<crate::access::AuthenticatedPrincipal>,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
     let _authenticated_member = resolve_webui_or_bearer_caller(&state, &headers, false).await?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let tls_info = state.aircat_tls.read().await.clone();
     let tls_listener_ready = state.is_aircat_tls_ready().await;
-    let stats = state.aircat_security.stats_snapshot(now_ms);
     let home_id = state.home_root_authority.home_id();
-    let pending_enrollments =
-        michi_db::list_pending_home_enrollments_db(&state.db, &home_id, now_ms)
+    let is_admin = principal.is_admin();
+    let global_policies = michi_db::get_global_hub_policies(&state.db).await.ok();
+    let effective_aircat_pull_allowed = is_admin
+        || (principal.has_scope(crate::access::AccessScope::AircatPull)
+            && global_policies
+                .as_ref()
+                .map(|p| p.aircat_pull_enabled)
+                .unwrap_or(false));
+    let effective_aircat_push_allowed = is_admin
+        || (principal.has_scope(crate::access::AccessScope::AircatPush)
+            && global_policies
+                .as_ref()
+                .map(|p| p.aircat_push_enabled)
+                .unwrap_or(false));
+
+    let (pending_enrollments, stats) = if is_admin {
+        let pending = michi_db::list_pending_home_enrollments_db(&state.db, &home_id, now_ms)
             .await
             .map(|v| v.len())
             .unwrap_or(0);
+        let st = state.aircat_security.stats_snapshot(now_ms);
+        (
+            serde_json::Value::from(pending),
+            serde_json::to_value(st).unwrap_or(serde_json::Value::Null),
+        )
+    } else {
+        (serde_json::Value::Null, serde_json::Value::Null)
+    };
     let certificate_profile = tls_info
         .as_ref()
         .map(|t| t.certificate_profile)
@@ -2938,6 +2900,7 @@ pub async fn aircat_status_handler(
         aircat_json_headers(),
         Json(serde_json::json!({
             "protocol": AIRCAT_PROTOCOL_VALUE,
+            "projection": if is_admin { "admin_full" } else { "home_member_minimal" },
             "tls_configured": tls_info.is_some(),
             "tls_listener_ready": tls_listener_ready,
             "tls_port": tls_info.as_ref().map(|t| t.tls_port),
@@ -2951,6 +2914,8 @@ pub async fn aircat_status_handler(
             "cert_chain_len": tls_info.as_ref().map(|t| t.cert_chain_len).unwrap_or(0),
             "cert_not_before": tls_info.as_ref().and_then(|t| t.cert_not_before.clone()),
             "cert_not_after": tls_info.as_ref().and_then(|t| t.cert_not_after.clone()),
+            "effective_aircat_pull_allowed": effective_aircat_pull_allowed,
+            "effective_aircat_push_allowed": effective_aircat_push_allowed,
             "pending_enrollments": pending_enrollments,
             "stats": stats,
         })),

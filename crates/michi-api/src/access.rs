@@ -676,10 +676,17 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
             _ => RoutePolicy::Deny,
         };
     }
-    if path == "/api/v1/aircat/manifest"
-        || path == "/api/v1/aircat/status"
-        || path.starts_with("/api/v1/aircat/download/")
-    {
+    // R4-A01: Observing AirCat readiness/status requires a verified Home or Admin session with
+    // read-only `hub.read` (enforced with Home/Admin auth-kind check in v1_auth_middleware),
+    // strictly separated from `aircat.pull` transfer authority.
+    if path == "/api/v1/aircat/status" {
+        return if method == Method::GET {
+            RoutePolicy::RequireScope(AccessScope::HubRead)
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+    if path == "/api/v1/aircat/manifest" || path.starts_with("/api/v1/aircat/download/") {
         return if method == Method::GET {
             RoutePolicy::RequireScope(AccessScope::AircatPull)
         } else {

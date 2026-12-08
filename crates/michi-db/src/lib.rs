@@ -7059,7 +7059,7 @@ pub async fn upsert_device_access_grant(
     input: &UpsertDeviceAccessGrantInput,
 ) -> Result<DeviceAccessGrantRecord, DbError> {
     let now = Utc::now().to_rfc3339();
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let existing_rev: Option<i64> = sqlx::query_scalar(
         "SELECT grant_revision FROM device_access_grants WHERE principal_id = ?",
@@ -7170,7 +7170,7 @@ pub async fn revoke_device_access_grant(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(240).collect::<String>());
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let existing_rev: Option<i64> = sqlx::query_scalar(
         "SELECT grant_revision FROM device_access_grants WHERE principal_id = ?",

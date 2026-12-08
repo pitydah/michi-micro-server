@@ -942,6 +942,23 @@ async fn test_r17_05_and_07_concurrent_home_clients_and_aircat_concurrent_downlo
     assert_eq!(st_old_a, StatusCode::UNAUTHORIZED);
 
     // 2. Concurrent AirCat Strict original-bytes downloads by Client A and Client B!
+    // R4-A01 / R4-T002: Explicitly grant `aircat.pull` to both Home members before AirCat download test.
+    for mid in [&mid_a, &mid_b] {
+        let (st_g, _) = send_req(
+            &app,
+            build_req(
+                "PUT",
+                &format!("/api/v1/admin/access/grants/home:{mid}"),
+                [127, 0, 0, 60],
+                true,
+                Some(&admin_auth),
+                None,
+                Some(json!({ "preset_profile": "transfers" })),
+            ),
+        )
+        .await;
+        assert_eq!(st_g, StatusCode::OK);
+    }
     let download_for = |bearer: String, mid: String, ip: [u8; 4], nonce_byte: u8| {
         let app = app.clone();
         let server_mid = server_mid.clone();

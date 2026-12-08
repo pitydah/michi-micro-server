@@ -851,6 +851,27 @@ pub async fn v1_auth_middleware(
         .get(axum::http::header::AUTHORIZATION)
         .is_some();
 
+    // R4-A01: `/api/v1/aircat/status` is strictly restricted to verified Home sessions or
+    // administrators (preserving S731-T15/T16 rejection of SERVER_CODE / LEGACY_QR / non-admin),
+    // while keeping read-only `hub.read` separate from `aircat.pull` transfer authority.
+    if path == "/api/v1/aircat/status"
+        && principal.auth_kind != crate::access::PrincipalAuthKind::HomeMember
+        && !principal.is_admin()
+    {
+        if !has_auth_header {
+            return auth_error(
+                StatusCode::UNAUTHORIZED,
+                "AirCat status requires Bearer Home session or administrator authentication",
+            );
+        }
+        return crate::routes::v1::aircat::aircat_error(
+            StatusCode::FORBIDDEN,
+            "HOME_SESSION_REQUIRED",
+            "AirCat status requires an authenticated Michi Home session or administrator session",
+        )
+        .into_response();
+    }
+
     let check_single_scope = |scope: crate::access::AccessScope,
                               policies: Option<&michi_db::GlobalHubPolicies>|
      -> Result<(), Response> {

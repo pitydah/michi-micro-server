@@ -1687,6 +1687,46 @@ async fn test_r1_1_real_tcp_http_vs_real_rustls_https_full_mobile_lifecycle() {
         .unwrap();
     assert_eq!(tracks_https.status(), StatusCode::OK);
 
+    // R4-A01 / R4-T002: Fresh Home member starts read-only (no implicit aircat.pull);
+    // /api/v1/aircat/status succeeds with minimal safe projection while /api/v1/aircat/manifest returns 403.
+    let status_pre_grant = https_client
+        .get(format!("{base_https}/api/v1/aircat/status"))
+        .bearer_auth(&sess.session_token)
+        .header("X-Michi-Device-Id", &mid)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status_pre_grant.status(), StatusCode::OK);
+    let status_pre_json: serde_json::Value = status_pre_grant.json().await.unwrap();
+    assert_eq!(status_pre_json["projection"], "home_member_minimal");
+    assert_eq!(status_pre_json["effective_aircat_pull_allowed"], false);
+    assert!(status_pre_json["stats"].is_null());
+
+    let manifest_pre_grant = https_client
+        .get(format!("{base_https}/api/v1/aircat/manifest"))
+        .bearer_auth(&sess.session_token)
+        .header("X-Michi-Device-Id", &mid)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(manifest_pre_grant.status(), StatusCode::FORBIDDEN);
+
+    // Explicit admin grant enables aircat.pull for this Home member
+    https_client
+        .put(format!(
+            "{base_https}/api/v1/admin/access/grants/home:{mid}"
+        ))
+        .bearer_auth(&admin_token)
+        .json(&serde_json::json!({
+            "preset_profile": "transfers",
+            "scopes": ["catalog.read", "hub.read", "aircat.pull"]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
     let manifest_https = https_client
         .get(format!("{base_https}/api/v1/aircat/manifest"))
         .bearer_auth(&sess.session_token)

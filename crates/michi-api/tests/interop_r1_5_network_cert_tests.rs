@@ -1147,6 +1147,40 @@ async fn test_r15_10_multiboot_reconnection_revocation_and_live_schema_validatio
         .unwrap();
     let token_1 = sess1["session_token"].as_str().unwrap().to_string();
 
+    // R4-A01 / R4-T002: Fresh Home membership starts conservative (queue.write denied until explicit admin grant)
+    let pre_grant_resp = http1
+        .post(format!("{base1}/api/v1/queue/items"))
+        .bearer_auth(&token_1)
+        .header("X-Michi-Device-Id", &client_mid)
+        .json(&json!({ "track_ids": [track.id], "position": "end" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pre_grant_resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    http1
+        .put(format!(
+            "{base1}/api/v1/admin/access/grants/home:{client_mid}"
+        ))
+        .bearer_auth(&admin_tok1)
+        .json(&json!({
+            "scopes": [
+                "hub.read",
+                "catalog.read",
+                "stream.read",
+                "playback.read",
+                "playback.control",
+                "queue.write",
+                "aircat.pull"
+            ],
+            "note": "R4-A01 explicit grant for multi-boot schema certification"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
     // Live JSON Schema validation of R1.5 endpoints over real HTTPS!
     let _ = http1
         .post(format!("{base1}/api/v1/queue/items"))

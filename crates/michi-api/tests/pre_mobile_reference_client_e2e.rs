@@ -597,6 +597,28 @@ async fn test_r14_pre_mobile_reference_client_full_19_phase_e2e() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    // R4-A01 / R4-T002: Membership establishes identity only; admin explicitly grants control + AirCat pull scopes.
+    https_client
+        .put(format!(
+            "{base_https}/api/v1/admin/access/grants/home:{client_mid}"
+        ))
+        .bearer_auth(&admin_token)
+        .json(&json!({
+            "scopes": [
+                "catalog.read",
+                "hub.read",
+                "playback.read",
+                "playback.control",
+                "queue.write",
+                "playlist.read",
+                "aircat.pull"
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     phases.insert("ADMIN_APPROVAL", "PASS");
 
     // ── PHASE 7: MEMBERSHIP_VERIFICATION ────────────────────────────────────

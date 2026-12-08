@@ -1428,6 +1428,40 @@ async fn test_r16_09_and_10_ecosystem_peers_segregation_and_aircat_session_polic
         enroll_and_auth_mobile(&app, &admin_auth, &mobile_key, &home_id, &server_mid).await;
     let bearer = format!("Bearer {session_token}");
 
+    // R4-A01 / R4-T002: Fresh Home membership starts conservative (aircat.pull denied until explicit admin grant)
+    let (st_pre, _) = send_req(
+        &app,
+        tls_req(
+            "GET",
+            "/api/v1/aircat/manifest",
+            Some(&bearer),
+            Some(&device_mid),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st_pre, StatusCode::FORBIDDEN);
+
+    let (st_grant, grant_body) = send_req(
+        &app,
+        tls_req(
+            "PUT",
+            &format!("/api/v1/admin/access/grants/home:{device_mid}"),
+            Some(&admin_auth),
+            None,
+            Some(json!({
+                "scopes": ["hub.read", "catalog.read", "aircat.pull"],
+                "note": "R4-A01 explicit grant for AirCat R16-09 manifest/download test"
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        st_grant,
+        StatusCode::OK,
+        "explicit grant failed: {grant_body}"
+    );
+
     // Manifest
     let (st, manifest) = send_req(
         &app,
