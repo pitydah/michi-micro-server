@@ -163,19 +163,6 @@ body {
 .hero-dashboard { display: grid; min-height: 300px; max-height: 520px; aspect-ratio: 2.72 / 1; grid-template-columns: minmax(0, 52%) minmax(300px, 48%); align-items: center; overflow: hidden; padding: clamp(20px, 2.2vw, 34px); border: 1px solid transparent; background: linear-gradient(var(--acoustic-ink), var(--acoustic-ink)) padding-box, linear-gradient(112deg, var(--hero-frame-coral), var(--hero-frame-brass) 58%, rgba(213, 164, 102, .28)) border-box; box-shadow: var(--shadow-structural); isolation: isolate; }
 .hero-dashboard::before { content: ""; position: absolute; z-index: 2; right: 0; bottom: 0; left: 0; height: 19%; background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--acoustic-ink) 76%, transparent) 72%); pointer-events: none; }
 .hero-dashboard::after { content: ""; position: absolute; z-index: 2; inset: 0; background: radial-gradient(ellipse 24% 64% at 43% 38%, rgba(227, 107, 104, .2), transparent 72%), radial-gradient(ellipse 20% 58% at 37% 50%, rgba(213, 164, 102, .17), transparent 74%), linear-gradient(90deg, transparent 37%, rgba(9, 11, 16, .14) 51%, rgba(9, 11, 16, .7) 76%, rgba(9, 11, 16, .88)); pointer-events: none; }
-.hero-atmosphere { position: absolute; z-index: 3; inset: 0; overflow: hidden; pointer-events: none; }
-.hero-equalizer { position: absolute; bottom: 12%; left: 2%; display: flex; width: 39%; height: 64%; align-items: center; justify-content: space-between; opacity: .9; -webkit-mask-image: radial-gradient(ellipse 42% 66% at 56% 56%, transparent 0 52%, #000 78%); mask-image: radial-gradient(ellipse 42% 66% at 56% 56%, transparent 0 52%, #000 78%); }
-.hero-equalizer span { width: clamp(2px, .28vw, 4px); height: 24%; border-radius: 999px; background: linear-gradient(180deg, transparent, var(--hero-equalizer) 26%, var(--hero-frame-brass) 72%, transparent); }
-.hero-equalizer span:nth-child(2), .hero-equalizer span:nth-child(10) { height: 42%; }
-.hero-equalizer span:nth-child(3), .hero-equalizer span:nth-child(9) { height: 66%; }
-.hero-equalizer span:nth-child(4), .hero-equalizer span:nth-child(8) { height: 88%; }
-.hero-equalizer span:nth-child(5), .hero-equalizer span:nth-child(7) { height: 72%; }
-.hero-equalizer span:nth-child(6) { height: 54%; }
-.hero-equalizer span:nth-child(11) { height: 31%; }
-.hero-rings { position: absolute; bottom: -11%; left: 7%; width: 39%; height: 34%; transform: rotate(-2deg); }
-.hero-rings span { position: absolute; inset: 0; border: 1px solid var(--hero-rings); border-radius: 50%; }
-.hero-rings span:nth-child(2) { inset: 14% 9%; opacity: .72; }
-.hero-rings span:nth-child(3) { inset: 28% 18%; opacity: .48; }
 .hero-cat-media { position: absolute; z-index: 1; top: 0; bottom: 0; left: 5.5%; display: block; width: min(74%, 1040px); }
 .hero-cat-media img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: left center; filter: contrast(1.08) saturate(1.08) brightness(.88); }
 .listening-copy { position: relative; z-index: 4; grid-column: 2; min-width: 0; max-width: 48ch; justify-self: end; padding: clamp(22px, 2.5vw, 38px); border: 1px solid var(--glass-edge); border-radius: var(--radius-structural); background: color-mix(in srgb, var(--glass-strong) 82%, transparent); box-shadow: var(--shadow-structural), inset 0 1px var(--glass-edge); color: var(--text); }
@@ -378,8 +365,6 @@ tr.playing td { color: var(--primary); }
   .mini-player:not(.hidden) { display: none; }
   .hero-dashboard { min-height: 360px; aspect-ratio: 2.45 / 1; grid-template-columns: 45% 55%; }
   .hero-cat-media { left: 2%; width: 82%; }
-  .hero-equalizer { width: 43%; }
-  .hero-rings { left: 4%; width: 44%; }
 }
 
 @media (max-width: 1024px) {
@@ -406,9 +391,6 @@ tr.playing td { color: var(--primary); }
   .hero-dashboard::before { height: 8%; }
   .hero-dashboard::after { display: none; }
   [data-theme="light"] .hero-dashboard { background: var(--bg-elevated); }
-  .hero-atmosphere { height: clamp(250px, 72vw, 360px); }
-  .hero-equalizer { bottom: 16%; left: 1%; width: 48%; height: 54%; opacity: .5; }
-  .hero-rings { bottom: -4%; left: 5%; width: 62%; height: 22%; opacity: .62; }
   .hero-cat-media { position: relative; top: auto; bottom: auto; left: auto; width: 100%; height: clamp(250px, 72vw, 360px); }
   .hero-cat-media img { object-fit: cover; object-position: 24% 46%; }
   .listening-copy { grid-column: 1; max-width: none; justify-self: stretch; margin: 0 12px 12px; padding: 24px 20px 26px; }
@@ -1080,10 +1062,8 @@ body.sidebar-collapsed {
   .settings-content .panel, .stab-content { width: 100%; max-width: 100%; }
 }
 @media (max-width: 760px) {
-  .hero-dashboard .hero-atmosphere,
   .hero-dashboard .hero-cat-media { height: clamp(142px, 44vw, 210px); }
   .hero-dashboard .hero-cat-media img { object-fit: cover; object-position: 26% 36%; }
-  .hero-dashboard .hero-equalizer { opacity: .4; }
   .hero-dashboard .listening-copy {
     margin: 0 10px 10px;
     padding: 17px 17px 18px;
@@ -1113,7 +1093,6 @@ body.sidebar-collapsed {
   .card:nth-child(2n) { border-right: 0; }
   .hero-dashboard .listening-actions { flex-direction: row; }
   .hero-dashboard .listening-actions .btn { flex: 1 1 0; font-size: var(--qh-type-xs,.75rem); padding: 8px 7px; }
-  .hero-dashboard .hero-atmosphere,
   .hero-dashboard .hero-cat-media { height: clamp(126px, 41vw, 180px); }
 }
 /* Tablet Now Playing remains present, but it must not force horizontal scroll. */
@@ -1303,6 +1282,9 @@ body { --sidebar-w:var(--qh-rail); --right-w:0px; --topbar-h:var(--qh-topbar);
 body::before, body::after { display:none; }
 ::selection { background:var(--qh-accent); color:var(--qh-on-accent); }
 body[data-qh-player="expanded"] { --right-w:var(--qh-player); --qh-bottom:0px; }
+body[data-qh-mini-compact="slim"] { --qh-bottom:calc(44px + env(safe-area-inset-bottom, 0px)); }
+body[data-qh-mini-compact="slim"] .mini-player:not(.hidden) { padding-block:2px; background:color-mix(in srgb, var(--qh-surface) 94%, transparent); }
+body[data-qh-mini-compact="slim"] .np-mini-cover { width:32px; height:32px; }
 body.sidebar-collapsed, [data-sidebar-collapsed="true"] body { --sidebar-w:var(--qh-rail-compact); }
 .sidebar, .topbar, .now-playing, .mini-player, .modal, .toast,
 [data-theme="light"] :is(.sidebar,.topbar,.now-playing,.mini-player,.modal,.toast) {
@@ -1352,7 +1334,7 @@ body[data-qh-section="settings"] .section-page { max-width:1200px; }
 .qh-visually-hidden { position:absolute!important; width:1px!important; height:1px!important; padding:0!important; margin:-1px!important; overflow:hidden!important; clip-path:inset(50%); white-space:nowrap; border:0!important; }
 /* K20.2 (P49): Seamless Quiet Hi-Fi hero integration — canonical photo preserved byte-for-byte with soft edge blend into surface. */
 .hero-dashboard, [data-theme="light"] .hero-dashboard { position:relative; min-height:220px; max-height:none; aspect-ratio:auto; grid-template-columns:minmax(260px, 44%) minmax(0, 1fr); gap:0; padding:0; border:1px solid var(--qh-divider); border-radius:var(--qh-radius-hero); background:var(--qh-surface); box-shadow:none; overflow:hidden; align-items:stretch; }
-.hero-dashboard::before, .hero-dashboard::after, .hero-dashboard .hero-atmosphere { display:none; }
+.hero-dashboard::before, .hero-dashboard::after { display:none; }
 .hero-dashboard .hero-cat-media { position:relative; inset:auto; width:100%; height:100%; min-height:220px; min-width:0; max-width:none; align-self:stretch; justify-self:stretch; overflow:hidden; background:var(--qh-surface); }
 .hero-dashboard .hero-cat-media::after { content:""; position:absolute; inset:0; pointer-events:none; background:linear-gradient(90deg, transparent 58%, color-mix(in srgb, var(--qh-surface) 72%, transparent) 84%, var(--qh-surface) 100%), linear-gradient(180deg, color-mix(in srgb, var(--qh-surface) 28%, transparent) 0%, transparent 16%, transparent 84%, color-mix(in srgb, var(--qh-surface) 45%, transparent) 100%); }
 [data-theme="light"] .hero-dashboard .hero-cat-media::after { background:linear-gradient(90deg, transparent 54%, color-mix(in srgb, var(--qh-surface) 78%, transparent) 82%, var(--qh-surface) 100%), linear-gradient(180deg, color-mix(in srgb, var(--qh-surface) 38%, transparent) 0%, transparent 18%, transparent 82%, color-mix(in srgb, var(--qh-surface) 52%, transparent) 100%); }

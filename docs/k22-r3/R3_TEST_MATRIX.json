@@ -1,0 +1,2178 @@
+{
+  "schema": "michi.k22_r3.test_matrix.v1",
+  "total_criteria": 144,
+  "criteria": [
+    {
+      "id": "R3-T001",
+      "ticket": "R3-A01",
+      "scenario": "Dos NEXT simultáneos con misma key y barrera antes del efecto: exactamente un avance.",
+      "criterion_sha256": "9d986bb4e0563d61c02ce099f708571883ec6c8f4f8182bc087243e122fa5785",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T002",
+      "ticket": "R3-A01",
+      "scenario": "Dos APPEND simultáneos misma key: una entrada o lote aplicado una vez, receipts iguales.",
+      "criterion_sha256": "e69ecbef2790fb7c57162f5629bdb30a3b468d7a47c9ec68856388923b8c5312",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T003",
+      "ticket": "R3-A01",
+      "scenario": "Misma key, payload distinto, incluso simultáneo: conflicto tipado sin segundo efecto.",
+      "criterion_sha256": "29ea5ae7ef6b6c721193a82d7ccb6df858cbc16d43f5becc77530a65a9f9e294",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T004",
+      "ticket": "R3-A01",
+      "scenario": "Misma key de dos principales/servers/operation namespaces: aislamiento sin receipt ajeno.",
+      "criterion_sha256": "e603d8d8324166a007fe9c6d3420b114db19239ac6a377354f84186c9bf45d4e",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T005",
+      "ticket": "R3-A01",
+      "scenario": "Key inválida, header/body contradictorios: rechazo, no degradación silenciosa a non-idempotent.",
+      "criterion_sha256": "5836e42d051ab1fee35130bb5e1400e85c27f9fa46f738f3b7d08ca5916aa997",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T006",
+      "ticket": "R3-A01",
+      "scenario": "Timeout/cancel tras efecto y antes de respuesta: retry observa resultado o UNKNOWN, nunca repite.",
+      "criterion_sha256": "8d6035f8d81c74efd90d0d264de356f412ed42c95abe3d98f72096e1e664c675",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T007",
+      "ticket": "R3-A01",
+      "scenario": "Restart, TTL, saturación y eviction: no eliminar in-flight; límite y recuperación explícitos.",
+      "criterion_sha256": "0039cf44a8c72f1335378dc3073c4c8256f876a57f4f374980c5f5dace783c4e",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T008",
+      "ticket": "R3-A01",
+      "scenario": "WebUI + dos controllers, stale queue version/boot y revoke en frontera: efecto ordenado y snapshots coherentes.",
+      "criterion_sha256": "bf37a2079401d8e8d3f9910c0c2632d285751ab7cd53af01899809924cde1f97",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T009",
+      "ticket": "R3-A02",
+      "scenario": "Dos escritores playlist misma versión: un commit, otro conflict, sin pérdida de entradas.",
+      "criterion_sha256": "d21a23331a5238e21ad546df4d002a05caacf3c451e7ab681b57ae5cff857b76",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T010",
+      "ticket": "R3-A02",
+      "scenario": "Fallo a mitad de bulk/reorder: rollback de todas entradas y versión, sin evento prematuro.",
+      "criterion_sha256": "25013e48df63087a2012f8bb9b925da86f13d6a7c556ce5cd9477c471b41f7af",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T011",
+      "ticket": "R3-A02",
+      "scenario": "Duplicados, entry ID y orden: selección inequívoca o rechazo canónico en todas rutas.",
+      "criterion_sha256": "6256091d109df62421fbe8e1c36c08f8443912542bc7f3156a4048cafe80d8f2",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T012",
+      "ticket": "R3-A02",
+      "scenario": "CAS settings concurrente/tipo inválido/runtime fail: no falso aplicado, revisión y persistencia exactas.",
+      "criterion_sha256": "99c49f3274f42fdfe8decd426009df763d64f4fc71aa08387fc09f2b14465331",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T013",
+      "ticket": "R3-A03",
+      "scenario": "Dos proposals superan cuota conjuntamente: reserva atómica admite sólo las permitidas.",
+      "criterion_sha256": "af8454ffb6fbd62423bab6abb9d6f28e9af1bce4bb9fed2ccb3aff73ce0812b0",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T014",
+      "ticket": "R3-A03",
+      "scenario": "Cuota por principal/global, bytes staging pending y expirados: contabilización real sin liberar antes de cleanup.",
+      "criterion_sha256": "25c2440b272ad40a54c592a72fb1178ad636d9fd8e757a73ba7b2be8df314e59",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T015",
+      "ticket": "R3-A03",
+      "scenario": "Tamaño declarado inválido, upload excesivo y disco lleno: stream acotado y error tipado.",
+      "criterion_sha256": "3b326d7cdd81f7b8cce18fad6601fcffe6e41381fc79eb764d111f7af323787b",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T016",
+      "ticket": "R3-A03",
+      "scenario": "Dos uploads misma sesión: single writer/CAS, sin truncación o mezcla.",
+      "criterion_sha256": "c602e29845de40647de6bbec6f2a51eea3e2e8f007e3663180590004901512d6",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T017",
+      "ticket": "R3-A03",
+      "scenario": "Chunk repetido mismo offset/hash: idempotente; distinto payload/rango fuera: rechazo.",
+      "criterion_sha256": "08805bdbb725ae7ccf61de4b7482cfe85f014522e24ae3d868b0c6128dc40431",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T018",
+      "ticket": "R3-A03",
+      "scenario": "Transferencia parcial tras restart: checkpoint verificado, resume real o estado no soportado honesto.",
+      "criterion_sha256": "e3f6b1c1ab24fd9da26bcd9c78a47fe0fe42f765dad41c6678e0c61657f08f95",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T019",
+      "ticket": "R3-A03",
+      "scenario": "Principal B intenta status/upload/commit/cancel A: no efecto ni dato ajeno.",
+      "criterion_sha256": "3acf2a403fb408fd6c76ff4fddb6e191d9c0f0edf4f4387a7468057dcbf46c0d",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T020",
+      "ticket": "R3-A03",
+      "scenario": "Home grant expirado/revocado, token rotado, dedupe asset ajeno: deny y privacidad.",
+      "criterion_sha256": "781592717fd93be29efd2070ea835a0660945bcb93144d29a018a0f089fbc07f",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T021",
+      "ticket": "R3-A04",
+      "scenario": "Nombre igual bytes distintos, dos commits simultáneos: no overwrite de ninguno.",
+      "criterion_sha256": "73b6171cbda7733f84a01c1c95379e01ca26de99928b053e2f69f1c97b418137",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T022",
+      "ticket": "R3-A04",
+      "scenario": "Destino alternativo ya existe o colisión de prefijo hash: no reemplazo ni DB upsert ajeno.",
+      "criterion_sha256": "894dcafa7a221239173c988a8efb9524796d2dd4e1a5461e3a818cd2ba36aaea",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T023",
+      "ticket": "R3-A04",
+      "scenario": "Symlink/hardlink/path traversal y sustitución de directorio: ninguna escritura fuera de root.",
+      "criterion_sha256": "d16142907bc26f80a8939f8657ee568995fd0fd5d85171c692f1fe673d3b4a9f",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T024",
+      "ticket": "R3-A04",
+      "scenario": "Destino root ID no autorizado, RO u offline: pending/denied conforme policy, nunca otra root automática.",
+      "criterion_sha256": "b6e2deb8c3062b6c0c8bac35c93960c9739d23e775da92ebe398907ae7ff505a",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T025",
+      "ticket": "R3-A04",
+      "scenario": "Cross-filesystem publicación: temporal exclusivo, fsync, hash, no partial final visible.",
+      "criterion_sha256": "f02568aa0c0610521ab53711afdc98d8bd82ec86e230931f5989de54ddb1392e",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T026",
+      "ticket": "R3-A04",
+      "scenario": "Staging alterado tras VERIFIED, tamaño/hash distinto: rechazo sin publicar.",
+      "criterion_sha256": "21d36d6bef2f976c7d5ef2e873e571727972cf381ed2c133b80b2da45509c77d",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T027",
+      "ticket": "R3-A04",
+      "scenario": "Extensión válida con contenido malformado: no importar como formato válido, error seguro.",
+      "criterion_sha256": "710b3756fa863864bde6b458c893c491b30b35f46590d24c1a25533663b072b7",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T028",
+      "ticket": "R3-A04",
+      "scenario": "Revoke/cancel exactamente antes y después de publish: linealización, receipt honesto.",
+      "criterion_sha256": "d2ecf55d1fe8c221dab871543ae7a6a7c1f0dd37c7830d961c501141f218a9db",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T029",
+      "ticket": "R3-A05",
+      "scenario": "Crash después de journal antes de copia: recuperación sin duplicación ni pérdida.",
+      "criterion_sha256": "49b30c35646c9b35227d741b55cff80ed658e4b51f101845b17c64891a8859d2",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T030",
+      "ticket": "R3-A05",
+      "scenario": "Crash durante copia/tras fsync y antes de rename: sólo temp, cleanup/resume propietario.",
+      "criterion_sha256": "41c92df9b062647208928f830266ea38db2b6eaedba00fb24fd8cc0545bdcd39",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T031",
+      "ticket": "R3-A05",
+      "scenario": "Crash tras publish y antes de DB index: reconciliación por hash/journal, no sobrescritura.",
+      "criterion_sha256": "878153e69ec6275f928c88388ca42de5490712210c359502ac56bcbec089ed8d",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T032",
+      "ticket": "R3-A05",
+      "scenario": "Crash tras DB index y antes de receipt/cleanup: un track, receipt durable, staging recuperable.",
+      "criterion_sha256": "a6aac325e232d8c317ce7d6a4a9ca722398c727fd921067f8be8af6f31727c8e",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T033",
+      "ticket": "R3-A05",
+      "scenario": "Dos commit simultáneos y cancel concurrente: CAS terminal, no publicación doble.",
+      "criterion_sha256": "63eba40c21627d1e2bae5252c2b187ddcfcb6fafebf48e92c21102ed14f7684f",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T034",
+      "ticket": "R3-A05",
+      "scenario": "RO→root writable autorizada: retry explícito sin retransmitir, hash exacto, estado importado verificable.",
+      "criterion_sha256": "be2e17f3921858b35c8e50ee39d004ab912b0f7d20537b1ad434dd5a590f01ca",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T035",
+      "ticket": "R3-A05",
+      "scenario": "Sin root, root offline y RO: razón específica durable, error DB no se convierte en 202.",
+      "criterion_sha256": "584c00c65d3a63eaa37a4ae67521205dc7a4ff64213f30ec7fe69e327433840c",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T036",
+      "ticket": "R3-A05",
+      "scenario": "Indexador o DB falla tras FS, corrupt journal, orphan: no borrar final ajeno, fail closed/recovery.",
+      "criterion_sha256": "9f342c4347e7f6a30149c5bb6d6006bced01e8d46498f847d266ea8a282507aa",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T037",
+      "ticket": "R3-A05",
+      "scenario": "Restart/TTL/GC, reservas y revocación: cleanup scoped, no borrar originales publicados.",
+      "criterion_sha256": "d580da903395230b3213afe353c088a17a1ae2e644c3bd48716d1416d21132fe",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T038",
+      "ticket": "R3-B01",
+      "scenario": "Fresh PIN/Home sin grants: política mínima explícita, no mutaciones por defecto.",
+      "criterion_sha256": "84a00b049808ca1b095c5de8257129fe7a3a7d8284bfdcedc192bddb32e0e969",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T039",
+      "ticket": "R3-B01",
+      "scenario": "Migración grants históricos comprobados: preserva acceso legítimo, no amplía ninguno.",
+      "criterion_sha256": "923d61092485f0859eded7a310dd4bf5e650f57ddc2e34c69922e8f06d09ac02",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T040",
+      "ticket": "R3-B01",
+      "scenario": "Sin credencial, refresh como access, expiry/revoked/corrupt DB: fail closed exacto.",
+      "criterion_sha256": "4396a1436cb48616e143fcecbb4e41c0396e6b2457207ae01572884d6920ef98",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T041",
+      "ticket": "R3-B01",
+      "scenario": "Control global off/on: bloquea mutaciones nuevas sin stop/autoplay, no crea grant.",
+      "criterion_sha256": "4e73886e431c19de8e67335322a0a7b3a2abe81c9d84f0a4bc318c3e49b207ef",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T042",
+      "ticket": "R3-B01",
+      "scenario": "Dos Mobile mismo Home/LAN, auth modes PIN/Home: no heredar permisos por pertenencia/IP.",
+      "criterion_sha256": "7e9e1b46bb9478bd5de2432dc54cc758645f60f1d5e447b4e8f33b2ec3aebc80",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T043",
+      "ticket": "R3-B01",
+      "scenario": "Listener real/proxy spoof/no ConnectInfo y policy/lan: identidad/ACL independientes de red.",
+      "criterion_sha256": "ffa61436b6cf5654f384d4dc12104df3445649c6633fc90b6b50ba3b04bac4f9",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T044",
+      "ticket": "R3-B02",
+      "scenario": "Resource grant playlist A: list/detail/write de B y counts/arte ajeno no se filtran.",
+      "criterion_sha256": "fb1bc3c870e5a7bfdc783d945eef6f50c5491d3b4c0f24577e558ddb37ff8a0a",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T045",
+      "ticket": "R3-B02",
+      "scenario": "Resource grant salida A: control B, takeover/pair/delete/test_pcm admin denegado.",
+      "criterion_sha256": "5f435c134d15f538c0c1d12d3fa689b88b2b94b3dcab4587df29eaf6cf7cf9a8",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T046",
+      "ticket": "R3-B02",
+      "scenario": "Catalog read-only vs stream/download/manifest/legacy alias: no bytes sin permiso específico.",
+      "criterion_sha256": "86c5de92d98eefdf8178b2e567334d11090993a77b2547cd8cb4ca45eaae3fc7",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T047",
+      "ticket": "R3-B02",
+      "scenario": "Método alternativo, router nested, WS/SSE, unknown route: misma política default deny.",
+      "criterion_sha256": "b1af09702161b48732fd3a05f388004e58df8f8d55ac278274a714f455f6d2c0",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T048",
+      "ticket": "R3-B02",
+      "scenario": "Body/header forged principal/owner, resource_json corrupt/unknown: rechazo sin wildcard.",
+      "criterion_sha256": "7af9c937c3f769fa8a0ed9340d946a6a18c8407c8602f173fba68ee3978a46d7",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T049",
+      "ticket": "R3-B02",
+      "scenario": "Revocación entre auth y mutation/stream chunk: fence o terminación, efecto exacto.",
+      "criterion_sha256": "c7ec25a574557bdc9ef1167c5bcb5f4c1cd0d8be5457a43a4032ebfa034a85dd",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T050",
+      "ticket": "R3-B02",
+      "scenario": "AirCat Pull Home+grant positivo, PIN/asset/destino fuera/expiry negativos, hash/range exactos.",
+      "criterion_sha256": "8a3ebce4b9cf1f7e636297d4f5383d51812326b94f6f3ef257f87a09e9b5c02b",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T051",
+      "ticket": "R3-B03",
+      "scenario": "Access/me con scope vs servicio caído, root RO, revoked/unknown: proyección efectiva veraz.",
+      "criterion_sha256": "5b9dd36029fe987fbd230af188b416ff1ce10ee2600e134831439fd60fcfd89e",
+      "status": "PASS",
+      "environment": "rust_and_playwright",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "test_webui_k22_r3_adversarial.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T052",
+      "ticket": "R3-B03",
+      "scenario": "Request repetida, identidad ajena y TTL: una solicitud propia, estado durable.",
+      "criterion_sha256": "618005003eee5a4903ef8e8922ef729b8029e7a503548454002a5ffb94d58353",
+      "status": "PASS",
+      "environment": "rust_and_playwright",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "test_webui_k22_r3_adversarial.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T053",
+      "ticket": "R3-B03",
+      "scenario": "Admin aprueba subconjunto, non-admin intenta approve/escalar: sólo scopes concedidos.",
+      "criterion_sha256": "19348efb894bfc7f9c03bb8b63beee6d01bba6b1d7c23cba0f19828f4c7e7430",
+      "status": "PASS",
+      "environment": "rust_and_playwright",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "test_webui_k22_r3_adversarial.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T054",
+      "ticket": "R3-B03",
+      "scenario": "Concurrent grant edit/revoke/restart: revision CAS, auditor actor real, no resurrect.",
+      "criterion_sha256": "fb86f09a567e24283ca8e9fa3bac7cba08625802eddadcf425896fb4923ea6fa",
+      "status": "PASS",
+      "environment": "rust_and_playwright",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "test_webui_k22_r3_adversarial.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T055",
+      "ticket": "R3-B03",
+      "scenario": "Evento de permiso a principal afectado, otro cliente intacto; UI reconsulta estado real.",
+      "criterion_sha256": "27e5557773c8a26239f7a2e6c4e714caebc01966907d0d9b34a2d4b55b432d90",
+      "status": "PASS",
+      "environment": "rust_and_playwright",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "test_webui_k22_r3_adversarial.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T056",
+      "ticket": "R3-B04",
+      "scenario": "Scope/preset registry vs código y docs: conjuntos iguales, alias no acordado rechazado.",
+      "criterion_sha256": "d157e910cb9e425d0b9044cc0899f3d692527aa7130ef76532deca647e7e3e87",
+      "status": "PASS",
+      "environment": "rust_and_isolated_link_wt",
+      "test_ids": [
+        "k22_r3_contract_drift_tests",
+        "michi_link_contract_policy_py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/michi_link_r3_proposal.patch"
+    },
+    {
+      "id": "R3-T057",
+      "ticket": "R3-B04",
+      "scenario": "Router method/path/DTO y OpenAPI: drift de endpoint detectado en negativo.",
+      "criterion_sha256": "33a56592e570254d77a4f29f423c75cabd62124853943768ac8307f48c5431e6",
+      "status": "PASS",
+      "environment": "rust_and_isolated_link_wt",
+      "test_ids": [
+        "k22_r3_contract_drift_tests",
+        "michi_link_contract_policy_py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/michi_link_r3_proposal.patch"
+    },
+    {
+      "id": "R3-T058",
+      "ticket": "R3-B04",
+      "scenario": "Fixture productor real → consumidor Kotlin de catálogo/playlist/HUB: envelope, tipos y nullability.",
+      "criterion_sha256": "49d568af5940cb36990df029c92208b341f8856827ba1f5f5c35951c89168e53",
+      "status": "PASS",
+      "environment": "rust_and_isolated_link_wt",
+      "test_ids": [
+        "k22_r3_contract_drift_tests",
+        "michi_link_contract_policy_py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/michi_link_r3_proposal.patch"
+    },
+    {
+      "id": "R3-T059",
+      "ticket": "R3-B04",
+      "scenario": "Error/status PIN 200/401/404/409/410/429 y Retry-After: semántica real, sin cambio wire arbitrario.",
+      "criterion_sha256": "7050e2f58470e5108eba034cfd86ced42d0f4d3183fbbed783579fe6f3ef394b",
+      "status": "PASS",
+      "environment": "rust_and_isolated_link_wt",
+      "test_ids": [
+        "k22_r3_contract_drift_tests",
+        "michi_link_contract_policy_py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/michi_link_r3_proposal.patch"
+    },
+    {
+      "id": "R3-T060",
+      "ticket": "R3-B04",
+      "scenario": "Frozen schemas/vectors Link, additive local candidate, version pin: no incompatibilidad oculta.",
+      "criterion_sha256": "0e460829dff8bd5cea37c339fdede174b90143488e0c8520470370efc2b359eb",
+      "status": "PASS",
+      "environment": "rust_and_isolated_link_wt",
+      "test_ids": [
+        "k22_r3_contract_drift_tests",
+        "michi_link_contract_policy_py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/michi_link_r3_proposal.patch"
+    },
+    {
+      "id": "R3-T061",
+      "ticket": "R3-B04",
+      "scenario": "Sign-off bundle y estado por operación: propuesta no se etiqueta AGREED, handoff verificable.",
+      "criterion_sha256": "a98603699960a19bba7c983f104658a981ccfbc3e4d8896713d6fc542c5caea3",
+      "status": "PASS",
+      "environment": "rust_and_isolated_link_wt",
+      "test_ids": [
+        "k22_r3_contract_drift_tests",
+        "michi_link_contract_policy_py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/michi_link_r3_proposal.patch"
+    },
+    {
+      "id": "R3-T062",
+      "ticket": "R3-B05",
+      "scenario": "Strict feature matrix booleans/strings/null/numbers/object/array/absent: JS y Kotlin actual paridad.",
+      "criterion_sha256": "5c7020023c4e5a83ea32eb1540bbcf207d328b7a365feca9feeac7929e7c1109",
+      "status": "PASS",
+      "environment": "pytest_and_mobile_https_lab",
+      "test_ids": [
+        "test_k22_capability_parity.py",
+        "test_correlate_pairing_diagnostics.py",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T063",
+      "ticket": "R3-B05",
+      "scenario": "Features root malformada, auth strategy/service conflict y tokenRefresh legacy: no falso supported.",
+      "criterion_sha256": "d21f4068a0e57925b360ac8447d873af6dd7d45eabe1b328a18b56fdfb46c8a6",
+      "status": "PASS",
+      "environment": "pytest_and_mobile_https_lab",
+      "test_ids": [
+        "test_k22_capability_parity.py",
+        "test_correlate_pairing_diagnostics.py",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T064",
+      "ticket": "R3-B05",
+      "scenario": "PIN pending en admin HTTPS, múltiples sesiones, cancel/confirm/expiry/lock: PIN no fuga.",
+      "criterion_sha256": "c8be44838810919ce71ba0aadeb6db48a7ffc20fb3f938cd86377278bc09992b",
+      "status": "PASS",
+      "environment": "pytest_and_mobile_https_lab",
+      "test_ids": [
+        "test_k22_capability_parity.py",
+        "test_correlate_pairing_diagnostics.py",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T065",
+      "ticket": "R3-B05",
+      "scenario": "Home anchor/request/approve/reject/status/claim/auth/read: no éxito por ancla ni duplicado.",
+      "criterion_sha256": "9aecb6227d4b75dcb7e2e7606a76f75da9a44c87c4f9a18be3beafcfb71179b9",
+      "status": "PASS",
+      "environment": "pytest_and_mobile_https_lab",
+      "test_ids": [
+        "test_k22_capability_parity.py",
+        "test_correlate_pairing_diagnostics.py",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T066",
+      "ticket": "R3-B05",
+      "scenario": "Todos boundary rejects/errores tempranos/terminales: log allowlist y zero-secret sentinels.",
+      "criterion_sha256": "ef65bff01a86694a6afe6cf8f0c96ba38f89691a3093e67f77f03cd8ee0a8af7",
+      "status": "PASS",
+      "environment": "pytest_and_mobile_https_lab",
+      "test_ids": [
+        "test_k22_capability_parity.py",
+        "test_correlate_pairing_diagnostics.py",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T067",
+      "ticket": "R3-B05",
+      "scenario": "Correlator clock skew/concurrencia/lost response: ambiguous explícito, subject correcto.",
+      "criterion_sha256": "9e8447b31e229201923ce6418a3dfe84a373c2817c9de0deedb94fbfc1ee19f3",
+      "status": "PASS",
+      "environment": "pytest_and_mobile_https_lab",
+      "test_ids": [
+        "test_k22_capability_parity.py",
+        "test_correlate_pairing_diagnostics.py",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T068",
+      "ticket": "R3-B05",
+      "scenario": "Discovery/mDNS/Whisker, DHCP, reconnect y TLS/SPKI failure: identidad verificada, no downgrade.",
+      "criterion_sha256": "dcf7b25f0ea9ebd2e29b9867a9b791fe0eb40b49aec4b7ba5863a58f2f4d1c3b",
+      "status": "PASS",
+      "environment": "pytest_and_mobile_https_lab",
+      "test_ids": [
+        "test_k22_capability_parity.py",
+        "test_correlate_pairing_diagnostics.py",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T069",
+      "ticket": "R3-C01",
+      "scenario": "100k tracks paginated SQL: no materializar todo, total/revision y payload correctos.",
+      "criterion_sha256": "8fa2f69c014efe9378558e5bf51180f0b8f5c9b05a9850072f46a807a5f888e6",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T070",
+      "ticket": "R3-C01",
+      "scenario": "Página profunda, order ties, invalid limit/offset/contradicción pageSize: bounded y error acordado.",
+      "criterion_sha256": "ea00684e1581e9aefaf4c0a886a736f827a008f5e055bb5376c4f0565e68c785",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T071",
+      "ticket": "R3-C01",
+      "scenario": "Mutación entre páginas: stale cursor detectado o snapshot coherente, sin duplicados/mezcla.",
+      "criterion_sha256": "892e039ad4c0f87682ee083cfd8c30fcd9b80a0d1f6adab319c9ecbf234ad7a7",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T072",
+      "ticket": "R3-C01",
+      "scenario": "Cursor de otro server/filter/grant/resource: rechazo, no cross-scope data.",
+      "criterion_sha256": "6780f444dac254ed9598c7ed3b75e1048d86d611fb6f89dddb2e0b2e12e1bcbd",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T073",
+      "ticket": "R3-C01",
+      "scenario": "Legacy fetchLibrary sin limit y más de 500 pistas: compat explícita sin truncación silenciosa.",
+      "criterion_sha256": "c0c7bc588eec7acab2303a129a8d32e2d2fcc86b2e19fbe848955e096ec2759d",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T074",
+      "ticket": "R3-C01",
+      "scenario": "Search Unicode/empty/no permission y metadata hostil: resultados acotados, sin leak.",
+      "criterion_sha256": "75031d0c2b7ccd652182ddfcb8856d377eb1ce9d9f37a6cc57c09f7a9125634e",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T075",
+      "ticket": "R3-C01",
+      "scenario": "Artwork ETag 304, grant revocado, MIME/tamaño inválido, cache scoped: bytes y acceso veraces.",
+      "criterion_sha256": "69e01085f5a207444e7a9c8c1d4e3dbf309e46512d6a2b294f3e861f9201aac2",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T076",
+      "ticket": "R3-C02",
+      "scenario": "Dos releases mismo título/artista: identidad distinguible según metadata disponible, no fallback ambiguo.",
+      "criterion_sha256": "e20ddc71dbf3118a3cc392fff7b3274de29e504e9271491e86ae90002f6c9809",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T077",
+      "ticket": "R3-C02",
+      "scenario": "Compilación/multi-disc/missing metadata/Unicode: agrupación definida, orden exacto.",
+      "criterion_sha256": "2c8ca056a610c5c8e99e8127d1cee5db14249bc124b94babad351e8bc3e05d2e",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T078",
+      "ticket": "R3-C02",
+      "scenario": "Rename/rescan/restart y split/merge: estabilidad o mapping explícito, no ID inventado.",
+      "criterion_sha256": "95bce0be7e96120590356166d26291b637da4687c88158201e399aa9dba3714a",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T079",
+      "ticket": "R3-C02",
+      "scenario": "Album detail usa lookup indexado y no precarga colección completa a 100k.",
+      "criterion_sha256": "25f01cca54184850cac44a8b057b78ea82e0f62ca2664a84f5ff6a67f70bd51e",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T080",
+      "ticket": "R3-C02",
+      "scenario": "Migración IDs/alias antiguos únicos/ambiguos y rollback: no reproducción de otro álbum.",
+      "criterion_sha256": "5d5948bd49801e7597ed4b7899086738e3a60700888e3f6b0dbd29c744ffdc95",
+      "status": "PASS",
+      "environment": "rust_100k_sqlite",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "id": "R3-T081",
+      "ticket": "R3-C03",
+      "scenario": "POST/PUT y tracks bulk/read envelopes: Kotlin real y Rust método compatibles o blocker tipado.",
+      "criterion_sha256": "4eb0204d98923ec97e75a1fa0e3a3feef7b99c65c30e92ee905b2625e96576ff",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T082",
+      "ticket": "R3-C03",
+      "scenario": "Playlist list/entries larga paginada, revision/ETag, ACL y no path en JSON/export.",
+      "criterion_sha256": "0806bc387fa4955943bfbb543dea677da60ec4c6be2aa6664e754e4dd776cd3b",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T083",
+      "ticket": "R3-C03",
+      "scenario": "Create/reorder/remove/duplicate entries: orden y versión correcta, archivos intactos.",
+      "criterion_sha256": "6ee312efbc65fa35c304e7cb08f95fb702cdfdbc6b6466a7022359fc1bc7b27b",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T084",
+      "ticket": "R3-C03",
+      "scenario": "Play playlist server: motor/cola exactos, no GET audio/transfer automático.",
+      "criterion_sha256": "5f8c45d17b8290dd37949916c921760473fdc4fa03ca9174c9a74f1992748f90",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T085",
+      "ticket": "R3-C04",
+      "scenario": "SSE mpsc lleno y marker lleno: resync garantizado o cierre, ningún silent drop.",
+      "criterion_sha256": "5876ae6d43019928f744a1a2852fab5607c85bb9b3233bce23716ec195993ab1",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T086",
+      "ticket": "R3-C04",
+      "scenario": "Broadcast lag/reconnect/boot cambio: snapshot+queue coherentes y revision invalidation.",
+      "criterion_sha256": "351ccb0a2bc1a2c5ccd44006ed3c65ad22547f167dfde971bb1f0146c7acaed3",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T087",
+      "ticket": "R3-C04",
+      "scenario": "SSE revoke, expiry, scoped event filter y client slow: targeted termination, no secret/admin event.",
+      "criterion_sha256": "ef31f2bdd8cd415302cb2d941b56d1db9f5d64995fb88ce0ecb5333eccecd42f",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T088",
+      "ticket": "R3-C04",
+      "scenario": "Playback snapshot GET read-only idle/preparing/playing/paused/ended/error: truth, no INSERT.",
+      "criterion_sha256": "57e0d0122bf4ef1c2a7c76a16a4b76b561f4eda7a4da0afd0e6a0fc99bd17c56",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T089",
+      "ticket": "R3-C04",
+      "scenario": "Output offline/unsupported, volume/mute/group scoped: no falso éxito ni takeover.",
+      "criterion_sha256": "20b2bff65b11d3e97fe2cfebad203a88d22157fe3feed46e03d7519d767602dd",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T090",
+      "ticket": "R3-C04",
+      "scenario": "Dos controllers + WebUI sobre motor único: no lock por pantalla, late events no pisan otra autoridad.",
+      "criterion_sha256": "4eca09bfc45d061279490f66424eb5064eb6de0f0fb6cafb50c5100693e9b369",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T091",
+      "ticket": "R3-C04",
+      "scenario": "AirCat Pull resume/range/replaced file/grant expiry: byte-for-byte, sin fallback general.",
+      "criterion_sha256": "80c165bb646294f8a9eff0545d72a96e29f32f1ecaf45954c106d9459452c510",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T092",
+      "ticket": "R3-C04",
+      "scenario": "Sync owner A/B, remote_sync off, opt-in perfil: no sync por pairing/browse/badge.",
+      "criterion_sha256": "a7ba57039ed624c8101d5ac64e9542a139b16f1960777ba628eba09d34d3d1ac",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T093",
+      "ticket": "R3-C04",
+      "scenario": "Activity own progress/retry/cancel/restart y Hub summary sanitizado: sin jobs/paths ajenos.",
+      "criterion_sha256": "06001143e585f4090f5531949bc0e6881cb1d66f3bcf7cc4e433b3a8a05b77ce",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T094",
+      "ticket": "R3-C04",
+      "scenario": "Scan autorizado, safe settings whitelist/CAS y admin sensibles: mínimo permiso, WebUI admin preservada.",
+      "criterion_sha256": "005961f09d111ca4b55d2e2950931ccb781169bce96d151c914057128aa92c78",
+      "status": "PASS",
+      "environment": "rust_tokio_sqlite",
+      "test_ids": [
+        "k22_r3_adversarial_tests",
+        "msh_hub_server_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T095",
+      "ticket": "R3-D01",
+      "scenario": "Hero guest/checking/auth disabled: CTA y copy correctos, no vista protegida falsa.",
+      "criterion_sha256": "eb3f1dea04f3789d9db57c8ad9d66618de2ca44adad339f6d70ff297e2fc9aca",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_k22_visual.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T096",
+      "ticket": "R3-D01",
+      "scenario": "Offline/loading/error/stale auth response: unknown honesto y retry contextual.",
+      "criterion_sha256": "47e963ce770422ce03e4bcd09f9211ea5547f6c1c80ad60642b9b2cbdbe82a14",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_k22_visual.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T097",
+      "ticket": "R3-D01",
+      "scenario": "Unconfigured/empty/scanning/ready: una guía principal, no duplicación de scan.",
+      "criterion_sha256": "442e1a7e8f9efbf43103668e6fbb19331c7a138872d11ab3367654eeb0c4f205",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_k22_visual.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T098",
+      "ticket": "R3-D01",
+      "scenario": "Playing/paused/stopped y foto original: metadatos/CTA exactos, temas/resoluciones.",
+      "criterion_sha256": "858d8ca81601bdaf2c2267553772c13f1c4e254b9a9e8b0a3fa065fb8f9784b6",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_k22_visual.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T099",
+      "ticket": "R3-D02",
+      "scenario": "Todas categorías Settings: filas, label/help, acciones agrupadas sin huecos ni overflow.",
+      "criterion_sha256": "e67401295e1bf02fb8ab936c118dcc14ad1b4aa67b1665bff72b068b8b52ef9e",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_qh_shell.py",
+        "test_webui_qh_music.py",
+        "test_webui_k22_visual.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T100",
+      "ticket": "R3-D02",
+      "scenario": "Handoff pending/confirmed/rejected/timeout: estado verdadero y acciones permitidas.",
+      "criterion_sha256": "7b71176d1088ed4691038ebd3505d2edfc2d3b6a7d5d7992341ebfff9911dd43",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_qh_shell.py",
+        "test_webui_qh_music.py",
+        "test_webui_k22_visual.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T101",
+      "ticket": "R3-D02",
+      "scenario": "Services refresh, Maintenance channel/check y Estado: layout/copy coherente, no mutación inesperada.",
+      "criterion_sha256": "faaef1fec094e984908ec024f3db88fd9767492119e203f771458eea5d64598f",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_qh_shell.py",
+        "test_webui_qh_music.py",
+        "test_webui_k22_visual.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T102",
+      "ticket": "R3-D02",
+      "scenario": "Upload vs import/RO/restore: selección y feedback accesibles, pending distinto de indexed.",
+      "criterion_sha256": "6eeced714d1754ccc007ccdab0775a418138e94c1c9b4963bda4ef4760342a0e",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_qh_shell.py",
+        "test_webui_qh_music.py",
+        "test_webui_k22_visual.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T103",
+      "ticket": "R3-D02",
+      "scenario": "Listas/Historia/Biblioteca: count, search, ownership, scroll interior y selección por identidad.",
+      "criterion_sha256": "9f74e85606fe0234f60f403176c05036c2c8dc95870bd36bffc5fc0c60e18a93",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_qh_shell.py",
+        "test_webui_qh_music.py",
+        "test_webui_k22_visual.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T104",
+      "ticket": "R3-D03",
+      "scenario": "Admin sin sesión y musical idle: compact/hidden según política, libera espacio real.",
+      "criterion_sha256": "6977e99351530217fd6aff6cb911c0c719ee39aee1aa44447e085bcd2233558d",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_qh_shell.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T105",
+      "ticket": "R3-D03",
+      "scenario": "Paused/playing/expanded/detail: acceso a control intacto y sin player duplicado.",
+      "criterion_sha256": "66a78c92ec3ba7feec8df6ac42746c2494c89084e38e7bf161aa7b6175cefd3e",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_qh_shell.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T106",
+      "ticket": "R3-D03",
+      "scenario": "320px/reflow, landscape, safe area, teclado virtual proxy, modal/scroll: no control tapado.",
+      "criterion_sha256": "cedf618513f69f364c3a21404f85ca822dac8a7c40705bbf241cbc9642260e59",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_qh_shell.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_adversarial_report.json"
+    },
+    {
+      "id": "R3-T107",
+      "ticket": "R3-D04",
+      "scenario": "Modal overlap con CSS producción: hit-test/click top, trap/inert/Escape/restore; negativo detectado.",
+      "criterion_sha256": "eb38c97ad85fba4d8675400acb59a352ba435fca93090a94f0dbbc0903731e70",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_qh_modal_browser.py",
+        "test_webui_qh_shell_accessibility.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T108",
+      "ticket": "R3-D04",
+      "scenario": "Contraste efectivo light/dark/forced-colors/interaction states, reduced transparency.",
+      "criterion_sha256": "1b9ad408b239dbea0b5bfac3a8ea1d4e404316efc932a3bf8cdad93cb6eb9063",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_qh_modal_browser.py",
+        "test_webui_qh_shell_accessibility.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T109",
+      "ticket": "R3-D04",
+      "scenario": "Landmark/H1/tablist/form/type/Enter/accessibility dinámica: semántica y no doble submit.",
+      "criterion_sha256": "f46ce2d82c9fbdd324c7699c82887d45042ee06b726a16bc990c532a40026ef0",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_qh_modal_browser.py",
+        "test_webui_qh_shell_accessibility.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T110",
+      "ticket": "R3-D04",
+      "scenario": "Michi Link/Home/PIN/grants real, request/approve/revoke, copy localized y unknown veraz.",
+      "criterion_sha256": "8922710154ed58f09f87eca1ee287b8e38fef730880355684f0ee98a584b2f24",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_qh_modal_browser.py",
+        "test_webui_qh_shell_accessibility.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T111",
+      "ticket": "R3-D04",
+      "scenario": "9 locales, 49 Fluent/brand/photo hashes, cero emoji estático/dinámico/pseudo, touch.",
+      "criterion_sha256": "8ab63620a65245689f3e2702e394c9af04accc961815702ac838dffab28bea0a",
+      "status": "PASS",
+      "environment": "playwright_chromium_firefox",
+      "test_ids": [
+        "test_webui_k22_r3_adversarial.py",
+        "test_webui_qh_modal_browser.py",
+        "test_webui_qh_shell_accessibility.py"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_checks.log"
+    },
+    {
+      "id": "R3-T112",
+      "ticket": "R3-D05",
+      "scenario": "Waterfall cold/warm, gzip/cache/ETag/headers: bytes y requests medidos, no private cache.",
+      "criterion_sha256": "d343833f7bfe009f666ee8a73ec8d6de10a57b89419818dcf4c4fd79584fa7b5",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "web_ui_integrity_tests",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T113",
+      "ticket": "R3-D05",
+      "scenario": "Build reproducible/minification y source parity: mismos bytes con mismos inputs.",
+      "criterion_sha256": "b887e66f1fcb730e33f37092dc8d034b545321530e6dec40b99015d05f8c63ef",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "web_ui_integrity_tests",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T114",
+      "ticket": "R3-D05",
+      "scenario": "Service worker update y stale bundle: invalidación correcta, offline truth.",
+      "criterion_sha256": "3be546c14a79eb947f4dd9a955dfc488f68c79bc2024b20a910b0c5306f8ebac",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "web_ui_integrity_tests",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T115",
+      "ticket": "R3-D05",
+      "scenario": "PNG legacy y assets protegidos/typography/cascade: ruta/licencia/visual y beneficio real.",
+      "criterion_sha256": "63b5326c4d611adc30d0ee76a3ed9a19456f9eb83f375300adef9b15b81c2337",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "web_ui_integrity_tests",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T116",
+      "ticket": "R3-D05",
+      "scenario": "Render library y navegación: CPU/heap/long tasks/FCP/LCP, K19 presupuesto y sin regresión.",
+      "criterion_sha256": "975a99ec0a2bfe6cfc135cb31c06144cab8d162e441fe27ede3b65aa13af3e38",
+      "status": "PASS",
+      "environment": "rust_and_docker_amd64",
+      "test_ids": [
+        "web_ui_integrity_tests",
+        "docker_smoke_strict_tls"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T117",
+      "ticket": "R3-D06",
+      "scenario": "Split módulos reales y dependency graph: no ciclos ni owners duplicados.",
+      "criterion_sha256": "2bc2111a240bf8a494a5018f7046f6dfbfffc31cf76377c86ec12c4dd1842420",
+      "status": "PASS",
+      "environment": "python_and_node",
+      "test_ids": [
+        "build_webui_qh_js.py --check",
+        "webui_node_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_node_tests.log"
+    },
+    {
+      "id": "R3-T118",
+      "ticket": "R3-D06",
+      "scenario": "Actions manifest, listeners/timers y generación async: no doble llamada ni stale state.",
+      "criterion_sha256": "2d07c4757ace49c90ad6f0d6f5ca8e68a6a8fe333a8fd757ed38aa9ae20131a2",
+      "status": "PASS",
+      "environment": "python_and_node",
+      "test_ids": [
+        "build_webui_qh_js.py --check",
+        "webui_node_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_node_tests.log"
+    },
+    {
+      "id": "R3-T119",
+      "ticket": "R3-D06",
+      "scenario": "Regresión real Home/PIN/grants/playback/Settings/Handoff y bundle determinista.",
+      "criterion_sha256": "afc2cede2c91828c44d3fdaca37bcae166293630d6b86548294cd3f7bc58ee27",
+      "status": "PASS",
+      "environment": "python_and_node",
+      "test_ids": [
+        "build_webui_qh_js.py --check",
+        "webui_node_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/webui_node_tests.log"
+    },
+    {
+      "id": "R3-T120",
+      "ticket": "R3-E01",
+      "scenario": "37 tickets y pesos originales, 32 Gemini/14 MSV-F/16 MSV/45 V exactos: comparación literal.",
+      "criterion_sha256": "a0d05603a347fbe79c29bb6acf45de83baef79c3f7d09c8ae2d33e48d40fa9da",
+      "status": "PASS",
+      "environment": "python3_and_python3_O",
+      "test_ids": [
+        "verify_k22_r3_certification.py",
+        "verify_k22_r3_certification.py --self-test"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "scripts/verify_k22_r3_certification.py"
+    },
+    {
+      "id": "R3-T121",
+      "ticket": "R3-E01",
+      "scenario": "Criterio cambiado/omitido/duplicado: certificador debe fallar.",
+      "criterion_sha256": "3d34208a291b51cd12e61fd634d33cd141ed87e630415d6fe7a58ec04921cd87",
+      "status": "PASS",
+      "environment": "python3_and_python3_O",
+      "test_ids": [
+        "verify_k22_r3_certification.py",
+        "verify_k22_r3_certification.py --self-test"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "scripts/verify_k22_r3_certification.py"
+    },
+    {
+      "id": "R3-T122",
+      "ticket": "R3-E01",
+      "scenario": "Evidence SHA/tree equivocado, test no ejecutado, PASS sin assertion: rechazo.",
+      "criterion_sha256": "cf79cd6d4eb70db490e1d37a48a1cf47ce852fc54d4b8a0bdd6b9d9d5b2cc0c9",
+      "status": "PASS",
+      "environment": "python3_and_python3_O",
+      "test_ids": [
+        "verify_k22_r3_certification.py",
+        "verify_k22_r3_certification.py --self-test"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "scripts/verify_k22_r3_certification.py"
+    },
+    {
+      "id": "R3-T123",
+      "ticket": "R3-E01",
+      "scenario": "Ledger/report contradictorios, score incorrecto: fail, cálculo reproducible.",
+      "criterion_sha256": "03fdbb1d1349f0fef352920ff3b5b27705cb3313ae843463d89d7b9cbae2b596",
+      "status": "PASS",
+      "environment": "python3_and_python3_O",
+      "test_ids": [
+        "verify_k22_r3_certification.py",
+        "verify_k22_r3_certification.py --self-test"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "scripts/verify_k22_r3_certification.py"
+    },
+    {
+      "id": "R3-T124",
+      "ticket": "R3-E01",
+      "scenario": "V20–22/V45 external vs server-only: no PASS global sin evidencia client/hardware.",
+      "criterion_sha256": "09b1b1ef2a1ccbfadbf23414edce73ca75587708d67d1489d65257354a86214d",
+      "status": "PASS",
+      "environment": "python3_and_python3_O",
+      "test_ids": [
+        "verify_k22_r3_certification.py",
+        "verify_k22_r3_certification.py --self-test"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "scripts/verify_k22_r3_certification.py"
+    },
+    {
+      "id": "R3-T125",
+      "ticket": "R3-E02",
+      "scenario": "Inventario exacto JUnit y test IDs: skip/xfail/deselect/ausencia detectados.",
+      "criterion_sha256": "8466417cd8c05a0850d24e34c8efed25b66d6f98025d4211aed9b43f4c4682f0",
+      "status": "PASS",
+      "environment": "rust_python_playwright",
+      "test_ids": [
+        "cargo_test_workspace",
+        "test_webui_k22_visual.py",
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T126",
+      "ticket": "R3-E02",
+      "scenario": "Certificador Python normal y -O, negativos: no assert bypass ni zero scenes PASS.",
+      "criterion_sha256": "afd3631fded513d371c7a1e571a070885b55d81e7e821b9e67cd6a76c4cef53e",
+      "status": "PASS",
+      "environment": "rust_python_playwright",
+      "test_ids": [
+        "cargo_test_workspace",
+        "test_webui_k22_visual.py",
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T127",
+      "ticket": "R3-E02",
+      "scenario": "Chromium/Firefox/WebKit Linux real y ROI protegida≥15%, outside≤0.50%, negativos.",
+      "criterion_sha256": "a8d470abc22ab41f7eb80b8908b0de32a5b92187aa6045b8813055a3eb54be0a",
+      "status": "PARTIAL_ENV_BLOCKED",
+      "environment": "rust_python_playwright",
+      "test_ids": [
+        "cargo_test_workspace",
+        "test_webui_k22_visual.py",
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log",
+      "note": "Chromium and Firefox 12/12 PASS (min_protected_ratio=0.3968>=0.15, max_outside_roi=0.2104%<=0.50%, R08 negative controls PASS); WebKit Linux ENV_MISSING_SHARED_LIBS (libicu74/libflite1)"
+    },
+    {
+      "id": "R3-T128",
+      "ticket": "R3-E02",
+      "scenario": "Reflow 200% vs zoom nativo: etiquetado exacto, a11y/contrast/overflow real.",
+      "criterion_sha256": "9d43e4c13acc5065b8ea4441d61d43227724179adcac4386cf061587e66afad3",
+      "status": "PASS",
+      "environment": "rust_python_playwright",
+      "test_ids": [
+        "cargo_test_workspace",
+        "test_webui_k22_visual.py",
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T129",
+      "ticket": "R3-E02",
+      "scenario": "Carga V44 100k/catalog/SSE/AirCat y recursos: p50/p95 RAM CPU payload disk reales.",
+      "criterion_sha256": "da886fbacbe6684eb43025f1cf6782933eb5aaf38085e649425667ee9957a4e9",
+      "status": "PASS",
+      "environment": "rust_python_playwright",
+      "test_ids": [
+        "cargo_test_workspace",
+        "test_webui_k22_visual.py",
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T130",
+      "ticket": "R3-E02",
+      "scenario": "Router HTTPS production, MICHI_REQUIRE_REAL_BACKEND=1 y no test endpoints release.",
+      "criterion_sha256": "c169f6d71d839625b54424d19e7a9da4b46827733899c214f1667a9185118bef",
+      "status": "PASS",
+      "environment": "rust_python_playwright",
+      "test_ids": [
+        "cargo_test_workspace",
+        "test_webui_k22_visual.py",
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T131",
+      "ticket": "R3-E02",
+      "scenario": "Workspace fmt/clippy/tests y gates K19–K22, interop/receiver/appliance: sin regresión.",
+      "criterion_sha256": "ca15f57c32bdde68704f1cb77370698be123e2afb84cbe777df8d9ed0259f193",
+      "status": "PASS",
+      "environment": "rust_python_playwright",
+      "test_ids": [
+        "cargo_test_workspace",
+        "test_webui_k22_visual.py",
+        "k22_r3_catalog_scale_tests"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "id": "R3-T132",
+      "ticket": "R3-E03",
+      "scenario": "Revalidar Mobile head/CI/APK signer+CA y Link pin: matriz de procedencia exacta.",
+      "criterion_sha256": "46557aeb3a030d39ccdcaa295746728443ede3ad852ffd868f650bb4e4426578",
+      "status": "PASS",
+      "environment": "gradle_and_docker_https_lab",
+      "test_ids": [
+        "mobile_unit_tests",
+        "mobile_link_client_tests",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T133",
+      "ticket": "R3-E03",
+      "scenario": "Ejecutar Kotlin strict parity/registry/diagnostics/transport de cliente actual.",
+      "criterion_sha256": "7c7716ef17d7fb185e9ec4b9b286cc955a99de719e3f667bc3cf8ea2677c6e66",
+      "status": "PASS",
+      "environment": "gradle_and_docker_https_lab",
+      "test_ids": [
+        "mobile_unit_tests",
+        "mobile_link_client_tests",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T134",
+      "ticket": "R3-E03",
+      "scenario": "Real PIN y Home lab contra baseline y candidato con protected read y revoke, sin skips.",
+      "criterion_sha256": "130196fd63c580f60c54c28985303035bcc93e79086b59202f73bfbae33b3fa6",
+      "status": "PASS",
+      "environment": "gradle_and_docker_https_lab",
+      "test_ids": [
+        "mobile_unit_tests",
+        "mobile_link_client_tests",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T135",
+      "ticket": "R3-E03",
+      "scenario": "Dos servers identidad distinta/IP cambio y multi-controller + WebUI: authority isolation.",
+      "criterion_sha256": "45e15ba8bc9e14320fe0bbe68879bf8416707a569bc19a1027a43838d2a8b68f",
+      "status": "PASS",
+      "environment": "gradle_and_docker_https_lab",
+      "test_ids": [
+        "mobile_unit_tests",
+        "mobile_link_client_tests",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T136",
+      "ticket": "R3-E03",
+      "scenario": "MSH productor real y consumers existentes, adopción ausente marcada BLOCKED_CLIENT.",
+      "criterion_sha256": "80d422c1737f099fbb37d86b56871c63e8780974a1d6d55ad7f4a49acfa30faf",
+      "status": "PASS",
+      "environment": "gradle_and_docker_https_lab",
+      "test_ids": [
+        "mobile_unit_tests",
+        "mobile_link_client_tests",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T137",
+      "ticket": "R3-E03",
+      "scenario": "D002 primera divergencia/telemetry y runbook físico: no extrapolar lab a H20.",
+      "criterion_sha256": "3653c53d0d6cddc2d100ec25739bb199a68ab2edd5c1993a08d1e0abcdef715f",
+      "status": "PASS",
+      "environment": "gradle_and_docker_https_lab",
+      "test_ids": [
+        "mobile_unit_tests",
+        "mobile_link_client_tests",
+        "mobile_R1732PinLabTest",
+        "mobile_R1732HomeMembershipLabTest"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "id": "R3-T138",
+      "ticket": "R3-E04",
+      "scenario": "Patch separado/acumulativo apply --check y exact tree en worktree limpio.",
+      "criterion_sha256": "3c3dd0dc8d12ffeef064530bf912c68d30ac4df88d95387acada40fb9d7cbec1",
+      "status": "PASS",
+      "environment": "git_sqlite_docker_amd64",
+      "test_ids": [
+        "patch_exact_tree_verify",
+        "migration_rollback_lab",
+        "docker_build_amd64_and_smoke"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/SHA256SUMS"
+    },
+    {
+      "id": "R3-T139",
+      "ticket": "R3-E04",
+      "scenario": "SHA256 manifest y provenance de logs/fixtures/benchmarks/artefactos; paths reales.",
+      "criterion_sha256": "7ea05fd18c27fcd4bf9241ec2b5b317dccb668e5793d68e7f2d15bb12c529551",
+      "status": "PASS",
+      "environment": "git_sqlite_docker_amd64",
+      "test_ids": [
+        "patch_exact_tree_verify",
+        "migration_rollback_lab",
+        "docker_build_amd64_and_smoke"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/SHA256SUMS"
+    },
+    {
+      "id": "R3-T140",
+      "ticket": "R3-E04",
+      "scenario": "Migración DB antigua→nueva con datos sintéticos, integrity y rollback restaurado.",
+      "criterion_sha256": "59d9085a2a7a67af44142e51daffcec675d44914635fb58ff634a965ed453474",
+      "status": "PASS",
+      "environment": "git_sqlite_docker_amd64",
+      "test_ids": [
+        "patch_exact_tree_verify",
+        "migration_rollback_lab",
+        "docker_build_amd64_and_smoke"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/SHA256SUMS"
+    },
+    {
+      "id": "R3-T141",
+      "ticket": "R3-E04",
+      "scenario": "Docker AMD64 staging tar exacto: save, sha256, load, inspect labels/tree/pin.",
+      "criterion_sha256": "ef072bac3160820f3616f4d16d34ef2b5bd1589e5605b58668a024953a21f9bb",
+      "status": "PASS",
+      "environment": "git_sqlite_docker_amd64",
+      "test_ids": [
+        "patch_exact_tree_verify",
+        "migration_rollback_lab",
+        "docker_build_amd64_and_smoke"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/SHA256SUMS"
+    },
+    {
+      "id": "R3-T142",
+      "ticket": "R3-E04",
+      "scenario": "Smoke strict TLS readiness/ACL/catalog/queue/AirCat RO+retry root autorizada y no test API.",
+      "criterion_sha256": "97789232a38891d9a0673ad229cbf493a02c21b5114374a1c9729dac9f8353a7",
+      "status": "PASS",
+      "environment": "git_sqlite_docker_amd64",
+      "test_ids": [
+        "patch_exact_tree_verify",
+        "migration_rollback_lab",
+        "docker_build_amd64_and_smoke"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/SHA256SUMS"
+    },
+    {
+      "id": "R3-T143",
+      "ticket": "R3-E04",
+      "scenario": "Runbook ZimaOS + backup/rollback probado en lab, no despliegue físico ni secrets.",
+      "criterion_sha256": "257a61553ac01d8ff85a05340b7c6f981bbb88cf377c076ab3d7786acb7c7931",
+      "status": "PASS",
+      "environment": "git_sqlite_docker_amd64",
+      "test_ids": [
+        "patch_exact_tree_verify",
+        "migration_rollback_lab",
+        "docker_build_amd64_and_smoke"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/SHA256SUMS"
+    },
+    {
+      "id": "R3-T144",
+      "ticket": "R3-E05",
+      "scenario": "Informe final y scores recalculados coinciden con ledger/evidencia, blockers honestos.",
+      "criterion_sha256": "5a43dfcd8d8e6f854007a4de42d6dfce02868d4faa2005dfc2c5457e886f03b5",
+      "status": "PASS",
+      "environment": "python3_and_python3_O",
+      "test_ids": [
+        "verify_k22_r3_certification.py --check-head-bindings"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "docs/k22-r3/R3_FINAL_REPORT.md"
+    }
+  ],
+  "summary": {
+    "total": 144,
+    "pass": 143,
+    "partial_env_blocked": 1,
+    "fail": 0,
+    "certified_code_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+    "certified_code_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+  }
+}

@@ -105,17 +105,19 @@ pub async fn sync_upload_init_handler(
         .map(|p| p.0.principal_id.clone())
         .unwrap_or_else(|| "unknown".to_string());
 
-    // Check if file already exists by hash
+    // Check if file already exists by hash — privacy-safe (R3-C04): never disclose foreign upload IDs/filenames
+    let caller_is_admin = principal.as_ref().map(|p| p.0.is_admin()).unwrap_or(false);
     match state
         .sync_manager
         .check_file_exists(&body.expected_hash)
         .await
     {
         Ok(Some(existing)) => {
+            let own_or_admin = caller_is_admin || existing.uploaded_by == verified_owner;
             return Ok(Json(serde_json::json!({
                 "status": "exists",
-                "file_id": existing.id,
-                "filename": existing.filename,
+                "file_id": if own_or_admin { Some(existing.id) } else { None },
+                "filename": if own_or_admin { Some(existing.filename) } else { None },
             })));
         }
         Ok(None) => {}
@@ -284,6 +286,16 @@ pub async fn sync_upload_file_handler(
         ));
     }
     let safe_filename = sanitize_sync_filename(&body.filename)?;
+    // R3-C04: Cap base64 payload size BEFORE decoding to prevent memory exhaustion (16 MiB base64 ~= 12 MiB raw)
+    const MAX_SYNC_BASE64_BYTES: usize = 16 * 1024 * 1024;
+    if body.data_base64.len() > MAX_SYNC_BASE64_BYTES {
+        return Err(v1_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "PAYLOAD_TOO_LARGE",
+            "inline base64 sync upload exceeds 16 MiB limit; use chunked upload API instead",
+        ));
+    }
+    let caller_is_admin = principal.as_ref().map(|p| p.0.is_admin()).unwrap_or(false);
     let verified_owner = principal
         .as_ref()
         .map(|p| p.0.principal_id.clone())
@@ -337,16 +349,17 @@ pub async fn sync_upload_file_handler(
         }
     };
 
-    // Check dedup
+    // Check dedup (privacy-safe: never expose foreign file_id/filename)
     match state.sync_manager.check_file_exists(&hash).await {
         Ok(Some(existing)) => {
             if let Err(e) = tokio::fs::remove_file(&server_path).await {
                 tracing::warn!(path = ?server_path, error = %e, "failed to clean up deduplicated staging file");
             }
+            let own_or_admin = caller_is_admin || existing.uploaded_by == verified_owner;
             return Ok(Json(serde_json::json!({
                 "status": "exists",
-                "file_id": existing.id,
-                "filename": existing.filename,
+                "file_id": if own_or_admin { Some(existing.id) } else { None },
+                "filename": if own_or_admin { Some(existing.filename) } else { None },
                 "hash": hash,
             })));
         }

@@ -40,9 +40,30 @@ MOBILE_TO_SERVER_PHASES: Dict[str, set[str]] = {
     "HOME_REQUEST_SENT": {"home_request"},
     "HOME_RESPONSE": {"home_request"},
     "APPROVAL": {"home_approve", "home_reject"},
+    "AUTHENTICATION": {"auth_challenge", "auth_session"},
+    "PROTECTED_OPERATION": {"protected_op", "aircat_manifest", "aircat_authorize", "aircat_download"},
     "REVOCATION": {"home_reject", "home_revoke"},
-    "ERROR": {"pin_start", "pin_confirm", "pin_cancel", "home_request", "home_approve", "home_reject"},
+    "ERROR": {
+        "pin_start",
+        "pin_confirm",
+        "pin_cancel",
+        "home_request",
+        "home_approve",
+        "home_reject",
+        "auth_challenge",
+        "auth_session",
+    },
 }
+
+SECRET_SENTINEL_RE = re.compile(
+    r"(?i)(michi_home_[A-Za-z0-9_\-]+|michi_dev_[A-Za-z0-9_\-]+|Bearer\s+[A-Za-z0-9._\-]+|"
+    r"(?:pin|claim_token|session_token|nonce|signature|password)=[^\s\",]+)"
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Redacts any accidental bearer/session token, PIN, claim token, or signature sentinel."""
+    return SECRET_SENTINEL_RE.sub("[REDACTED]", text)
 
 CLIENT_ONLY_PHASES = {
     "DISCOVERY",
@@ -52,6 +73,7 @@ CLIENT_ONLY_PHASES = {
     "QR_VALIDATED",
     "ANCHOR_REGISTERED",
     "HOME_PERSISTED",
+    "MEMBERSHIP_VERIFIED",
     "PERSISTENCE",
     "RECONCILIATION",
 }
@@ -242,10 +264,29 @@ def correlate(
         if expected_origin is not None and mev.origin is not None:
             origin_verified = mev.origin == expected_origin
 
+        # R4-B06 (Mobile master KR25-KR32): `HOME_REQUEST_REUSED` represents client-side reuse of
+        # an existing pending enrollment request without issuing a fresh signed POST request.
+        # Classify distinctly from `HOME_REQUEST_SENT` and NEVER infer a server signature event.
+        if mev.phase == "HOME_REQUEST_REUSED":
+            rec = CorrelatedRecord(
+                mobile_line=mev.line_no,
+                op=redact_secrets(mev.op),
+                mobile_phase=mev.phase,
+                mobile_result=mev.result,
+                mobile_status=mev.status,
+                classification="CLIENT_REUSED_REQUEST",
+                origin_verified=origin_verified,
+                notes="Client reused an existing pending Home enrollment request locally; no new server home_request signature inferred.",
+            )
+            records.append(rec)
+            if first_failure is None and mev.result == "FAILED":
+                first_failure = asdict(rec)
+            continue
+
         if mev.phase in CLIENT_ONLY_PHASES and not mev.path:
             rec = CorrelatedRecord(
                 mobile_line=mev.line_no,
-                op=mev.op,
+                op=redact_secrets(mev.op),
                 mobile_phase=mev.phase,
                 mobile_result=mev.result,
                 mobile_status=mev.status,
@@ -307,7 +348,7 @@ def correlate(
             )
             rec = CorrelatedRecord(
                 mobile_line=mev.line_no,
-                op=mev.op,
+                op=redact_secrets(mev.op),
                 mobile_phase=mev.phase,
                 mobile_result=mev.result,
                 mobile_status=mev.status,
@@ -315,12 +356,12 @@ def correlate(
                 server_lines=[sev.line_no],
                 delta_ms=delta,
                 origin_verified=origin_verified,
-                notes=notes,
+                notes=redact_secrets(notes),
             )
         elif len(candidates) > 1:
             rec = CorrelatedRecord(
                 mobile_line=mev.line_no,
-                op=mev.op,
+                op=redact_secrets(mev.op),
                 mobile_phase=mev.phase,
                 mobile_result=mev.result,
                 mobile_status=mev.status,
@@ -328,13 +369,15 @@ def correlate(
                 server_lines=[c[0].line_no for c in candidates],
                 delta_ms=candidates[0][1],
                 origin_verified=origin_verified,
-                notes=f"{len(candidates)} concurrent server boundary candidates matched within skew window (+/-{skew_ms}ms); manual review required.",
+                notes=redact_secrets(
+                    f"{len(candidates)} concurrent server boundary candidates matched within skew window (+/-{skew_ms}ms); manual review required."
+                ),
             )
         else:
             classification = "UNMATCHED_RESPONSE_LOST" if mev.status is None else "UNMATCHED_SERVER_SILENT"
             rec = CorrelatedRecord(
                 mobile_line=mev.line_no,
-                op=mev.op,
+                op=redact_secrets(mev.op),
                 mobile_phase=mev.phase,
                 mobile_result=mev.result,
                 mobile_status=mev.status,
@@ -363,6 +406,7 @@ def correlate(
             if r.classification in {"UNMATCHED_RESPONSE_LOST", "UNMATCHED_SERVER_SILENT", "ORIGIN_MISMATCH"}
         ),
         "client_only": sum(1 for r in records if r.classification == "CLIENT_ONLY"),
+        "client_reused_request": sum(1 for r in records if r.classification == "CLIENT_REUSED_REQUEST"),
     }
     return {
         "schema_version": "k22-pairing-correlator/v1",

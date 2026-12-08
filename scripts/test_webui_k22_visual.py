@@ -52,8 +52,8 @@ SCENES_K22 = [
     ("K22_V07_michilink_dark_desktop", "michilink", False, (1440, 900), "dark", [".qh-link-area-connect", ".qh-link-area-devices"]),
     ("K22_V08_michilink_light_desktop", "michilink", False, (1440, 900), "light", [".qh-link-area-connect", ".qh-link-area-devices"]),
     ("K22_V09_michilink_dark_mobile", "michilink", False, (390, 844), "dark", [".qh-link-area-connect", ".mini-player"]),
-    ("K22_V10_settings_library_desktop", "settings", False, (1440, 900), "dark", ["#stab-library"]),
-    ("K22_V11_status_dark_desktop", "status", False, (1440, 900), "dark", []),
+    ("K22_V10_settings_library_desktop", "settings", False, (1440, 900), "dark", ["#stab-library", ".mini-player"]),
+    ("K22_V11_status_dark_desktop", "status", False, (1440, 900), "dark", [".mini-player"]),
     ("K22_V12_history_dark_desktop", "history", True, (1440, 900), "dark", []),
 ]
 

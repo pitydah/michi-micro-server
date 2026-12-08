@@ -277,8 +277,8 @@ pub async fn content_type_middleware(
         || method == axum::http::Method::PATCH
     {
         let path = req.uri().path();
-        let is_binary_aircat_push_upload =
-            path.starts_with("/api/v1/aircat/push/") && path.ends_with("/upload");
+        let is_binary_aircat_push_upload = path.starts_with("/api/v1/aircat/push/")
+            && (path.ends_with("/upload") || path.contains("/chunks/"));
         let ct = req
             .headers()
             .get("Content-Type")

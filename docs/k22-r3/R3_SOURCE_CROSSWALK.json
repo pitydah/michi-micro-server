@@ -1,0 +1,1590 @@
+{
+  "schema": "michi.k22_r3.source_crosswalk.v1",
+  "r2_source_sha256": "003759e71c278f712fe5f6d1e081f4343e4becd54728179551761894505d1948",
+  "historical_k22_r2_drift_archived": {
+    "k22_audit_crosswalk_sha256": "0912880c1f3e22cf306b22694f3a926c1bb50bb107e0243f9a3d228cd48140dd",
+    "msh_validation_matrix_sha256": "6e2be203bdd45952462f6b1048e1dad8add5d17742efe6ed4b879a708db996a5",
+    "msh_ledger_sha256": "fecc639657f654ed31294ba0c6ff4e106b34de991f35d6c8edc83bdd0c0a4a84",
+    "drift_summary": [
+      "K22_AUDIT_CROSSWALK.json dropped 14 original Gemini IDs (HTML-02..12, ARCH-02..04) and injected 12 fabricated/shifted IDs (CSS-12, UX-06..07, A11Y-01..05, PERF-01..02, VIS-01..02, CI-01, GA-01A).",
+      "K22_AUDIT_CROSSWALK.json dropped original MSV-F01 (pair_start_v1 / SB-01) and MSV-F03 (admin prefix separation).",
+      "MSH_SERVER_VALIDATION_MATRIX_V01_V45.md rewrote V01..V45 (replacing V15 100k with 2500, V20-22 Mobile contexts with server GET/SignalTruth/Idempotency, V42 multi-server with telemetry, V43 migration with scale, V44 load with Docker) and used nonexistent colon scopes and preset names.",
+      "MSH_SERVER_LEDGER.json kept V01..V45 at PENDING while marking G0..G5 PASS and MSH=98."
+    ]
+  },
+  "counts": {
+    "gemini_original_32": 32,
+    "msv_findings_14": 14,
+    "msv_subtasks_16": 16,
+    "v_criteria_45": 45,
+    "k21_preserved_obligations": 137
+  },
+  "gemini_original_32": [
+    {
+      "source_id": "CSS-01",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Overlay 9999 vs top 1400; fixture usa 1100",
+      "criterion_sha256": "f7851e266655c6f801ed0b455df1af4023eea3c3b5effec81bab0d22f0bb432f",
+      "initial_r2_status": "OPEN_CODE, P0 potencial",
+      "owner_r2": "W01",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-02",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "surface-2 y surface-3 = qh-raised",
+      "criterion_sha256": "1ce0b8629c8d0eec3fda4de0f9cf0014f5c263120de7829c97dbab89bb206ab5",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W02",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-03",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Hover/active primario y círculo sin diferenciación",
+      "criterion_sha256": "28729207bd5badff505185d64941d744359e171d1d3b187ca66ad570c2fb4725",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W02",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-04",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Badges/banners hex fijos, neón, PIN fuera de paleta",
+      "criterion_sha256": "b2f72f8cced1862c7508ba763c70f79eca3494314683de9592d0e3c4a7d2455c",
+      "initial_r2_status": "OPEN_CODE, medir contraste",
+      "owner_r2": "W03",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-05",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Historia min-width general 720px en móvil",
+      "criterion_sha256": "a1649f65408ff5b8ef925053e1a4118d96dc4b7dfc2da33a9d1164bcc049bb0f",
+      "initial_r2_status": "OPEN_CODE, reproducir overflow",
+      "owner_r2": "W06",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-06",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Ajustes selector panel-label global; patrón grid parcial",
+      "criterion_sha256": "5e9318e03c226ebeb3a10645d2e716c5c58bc8c2cc9b9ff804844be2d109af42",
+      "initial_r2_status": "PARTIAL",
+      "owner_r2": "W05",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-07",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Etiquetas vacías con huecos responsive",
+      "criterion_sha256": "07e8c7b7c010a7464016dd07487ec70735e9607c99b1abc69dcb2bd673f3474c",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W05",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-08",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "File selector nativo sin integración",
+      "criterion_sha256": "0cdde95a93a0e9478498da8b593cf6d761a83f150fa1faf36bbb0ea35affe971",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W05",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-09",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Scroll fijo/teclado virtual",
+      "criterion_sha256": "80b58bdc53843ef45f68ae9859070753ebac2dc0c31a799139bdd017e748c843",
+      "initial_r2_status": "REPRO_REQUIRED",
+      "owner_r2": "W07",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-10",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "hero-cat.css radio 18, fallback, request separado",
+      "criterion_sha256": "f22edc2de94c6fa75d718d94ff149163436d6c3979481a72b34350794b709dd2",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W04/W10 (W04 dueño)",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "CSS-11",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Cascada, tipografía, Inter, fallbacks",
+      "criterion_sha256": "949eda9c3038601aea6602632d9ba048bd8e2ee7c58cf13128ca6de19ca17127",
+      "initial_r2_status": "PARTIAL",
+      "owner_r2": "W10",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-01",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Landmarks navegación duplicados",
+      "criterion_sha256": "ba952e52d99b0dcf07220e9d311fe4bb1e52cddf1d866995659b67c9a254a9ad",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W08",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-02",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "H1 y encabezados responsive",
+      "criterion_sha256": "f9b24c30ed2ae31971ae5032b1c765ba2dc0a08986f88b2a8855eaa697692ef6",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W08",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-03",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Tabs Ajustes ARIA",
+      "criterion_sha256": "49cbd464309e11063544b097edbe505f1bd2e3a57f865f954b7d22b54e218e07",
+      "initial_r2_status": "VERIFY_EXISTING: qhFindDecorate/Init y switchSettingsTab",
+      "owner_r2": "W08",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-04",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Auth div sin form",
+      "criterion_sha256": "b7c3a84e0d14173bb6f45e0c75548e9338834aa5fe17e3a217bc6fcf63837341",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W08",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-05",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "QR img src vacío",
+      "criterion_sha256": "45746daa01a2e5fb0228adf8247b31c42fb96dcacf507928061b81892c54d0ed",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W09",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-06",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Botones sin type",
+      "criterion_sha256": "60efff99a94e09499cd73bd1e92b5d96d030a1c2abb88bfb37e15b8a79044c36",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W08",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-07",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Listas cabecera cuatro hijos space-between",
+      "criterion_sha256": "55d7de91ea8dccc87e5c827d84b3f23690e6883ccb71e523f6e2f500d899a9c5",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W06",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-08",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Buscador playlists triplica frase",
+      "criterion_sha256": "247accfd90143a95c5c57b6a811ea83d01ce7d9ed85f4c9be8e32e4a541342dd",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W06",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-09",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Handoff controles sin agrupación",
+      "criterion_sha256": "4b7462658c8fbff22c41baca758ee8033153d81f25778cb4506e4812dd3c1578",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W05",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-10",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Refresh Servicios suelto",
+      "criterion_sha256": "9dcd29ae104d24d1487644a896aec05fb4cb21910e9a768b05acc10ae9c8e9c5",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W05",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-11",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Mantenimiento filas sobrecargadas",
+      "criterion_sha256": "ce83b91bbb032b89718ef4ec1869b57395a74f156a381e133081140166882b8c",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W05",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "HTML-12",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Nodos hero-atmosphere ocultos",
+      "criterion_sha256": "b68db62a029862f9cde7a5a4acd8f8bafc59805801120b6862471d1b83c075e6",
+      "initial_r2_status": "OPEN_CODE, revisar dependencias",
+      "owner_r2": "W04",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "UX-01",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Hero sin sesión: Sin verificar + CTA bloqueada",
+      "criterion_sha256": "b846d2112d3cc37b5102213bd0e7a28f34f8ea4335382c36e0d4ed1e87b3b209",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W04",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "UX-02",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Inicio redundante; Radio ya corregido",
+      "criterion_sha256": "8be685e4cca9f4bc1fcecffa835751cadc6feb2102f67c22e1810242f360cf41",
+      "initial_r2_status": "PARTIAL",
+      "owner_r2": "W04",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "UX-03",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Destinos funcionales duplicados",
+      "criterion_sha256": "b1a98e5dd3170fe1a469653698e0869d48d9584f1f2d94c23a3a6fade50592f6",
+      "initial_r2_status": "OPEN_CODE, preservar accesos útiles",
+      "owner_r2": "W06",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "UX-04",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Indicadores crudos y grilla Estado",
+      "criterion_sha256": "1c61dd3b4a1f8ec02114f943457c5d1fc525f224314fe3dbe7bfa7326a20330b",
+      "initial_r2_status": "OPEN_CODE",
+      "owner_r2": "W05",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "UX-05",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Mini player inactivo 72px",
+      "criterion_sha256": "5c0a553ffa0527d61b5d62fe53e50163ea7d37ec51adac527c897d241ba7a32a",
+      "initial_r2_status": "DESIGN_DECISION",
+      "owner_r2": "W07",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "ARCH-01",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "PNG 1.46 MB embebido en Rust; licencias",
+      "criterion_sha256": "81624f78f0ed3d3384622a24c6724520193e470b839ba854aeaaec5eb9a861f6",
+      "initial_r2_status": "DESIGN_DECISION, no borrar",
+      "owner_r2": "W10",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "ARCH-02",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "JS/CSS sin minificar; transferencia real desconocida",
+      "criterion_sha256": "a55ccbfc472425e3e98987fc5fffe6a65c3d3e84d5e27c1a8547a2513c5642b7",
+      "initial_r2_status": "DESIGN_DECISION",
+      "owner_r2": "W10",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "ARCH-03",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "Bundles versionados: drift, hay gates existentes",
+      "criterion_sha256": "db0df7e2d7e95b75051962a954ba0082661a6c22f281095028e0116a2000334d",
+      "initial_r2_status": "VERIFY_EXISTING + endurecer",
+      "owner_r2": "W10",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "ARCH-04",
+      "source_version": "K22-R2/Gemini-Audit-32",
+      "source_text": "4 módulos JS ~49.6% del tamaño",
+      "criterion_sha256": "9bd09b4b8fdef2382b6c3c89cc712e577ed4a8aa9aa8d08ba73825491c228c52",
+      "initial_r2_status": "DESIGN_DECISION",
+      "owner_r2": "W11",
+      "status": "VERIFIED",
+      "k22_r2_historical_drift_note": "Preserved original R2 ID; historical K22_AUDIT_CROSSWALK.json renumbered/dropped 14 original IDs.",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    }
+  ],
+  "msv_findings_14": [
+    {
+      "source_id": "MSV-F01",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "Rutas PIN registradas; `V1Features` no anuncia `pair_start_v1`; adoptar SB-01 solo tras sign-off; booleano emitido real, ausencia legacy distinta de false, tipos inválidos claros",
+      "criterion_sha256": "1dd16238519afef2ea205fd2a989d26822903170d6eeceab21e0b3e28e1e5b83",
+      "owner_r2": "I01/I04, MSV-01",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F02",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "Middleware auth por prefijos, Home/token/usuario aceptados; `permissions_json` existe pero el middleware leído no lo evalúa por método/objeto. Confirmar controles de handlers y cubrir brechas con principal tipado",
+      "criterion_sha256": "76ce4e820da667f7a83373ea15a60f1ea0f329b9690426c366cca8b400d25d2a",
+      "owner_r2": "MSH01",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F03",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "Prefijos receivers/rooms/settings/sources/import/jobs/diagnostics/home admin. No quitar prefijos globales para habilitar Mobile; delegación precisa y admin separado",
+      "criterion_sha256": "8f7696744629be26ab6a00de230da0cc2a6c5b5d173a543ac0ba7687d9436fa4",
+      "owner_r2": "MSH01/MSH02; dueño MSH01",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F04",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P1",
+      "source_text": "tracks sin limit puede devolver todo; Mobile fetchLibrary sin limit, envelope {tracks} sin total. Contrato paginado negociado, sin fetch masivo MSH",
+      "criterion_sha256": "d2d0d757dc52176b56ea70c3d6946a6a484c9f866fc0ae4986a4f908f5063610",
+      "owner_r2": "MSH03",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F05",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "Mobile llama v1 albums/list/detail; no se encontraron en router leído salvo albums/:key/health. Revisar merges antes de adaptar; no fallback legacy admin",
+      "criterion_sha256": "8cc35c558eedf94fca243878500833bfce9ec692abd295b80524cdc2f3b2cf42",
+      "owner_r2": "MSH03",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F06",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P1",
+      "source_text": "search emite {tracks}; Mobile lee results. Revisar aliases/DTO y fixtures reales antes de declarar incompatibilidad",
+      "criterion_sha256": "7efa72ea2fd9736b77c9cb772961516bcaf6e3fc4e104b12a4ff409b85167925",
+      "owner_r2": "MSH03",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F07",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "updatePlaylist Mobile POST vs Server PUT; bulk tracks POST Mobile vs GET/list/operaciones por track del Server; envelopes diferentes, list no paginada",
+      "criterion_sha256": "a916447bf94b196c0a39874bf0911f8ee0a08f6b3d8905b16cb53fcff73e1845",
+      "owner_r2": "MSH04",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F08",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "playlist tracks serializa Track core en lugar de DTO seguro; inspeccionar campos reales y evitar paths/secretos también en cola/history/receivers/diagnostics",
+      "criterion_sha256": "21a83186d3f9f86c3cf1ceb65539b9816fca68e56bb1b91103ca20709aca07b0",
+      "owner_r2": "MSH04, dependencias MSH01/05/10",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F09",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "SSE canal 64, try_send lleno puede perder evento y marcador de lag; cerrar lento o resync garantizado, scopes y revocación",
+      "criterion_sha256": "2eb41cb53b2567b3c70d1e74fb154bbeb5d5cef175e7d349d74faeeb4acc96b2",
+      "owner_r2": "MSH06, preserva I07",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F10",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P1",
+      "source_text": "snapshot current_track limitado; falta arte y datos formato original según lectura. DTO aditivo o detalle, resolución efectiva solo con evidencia",
+      "criterion_sha256": "d320654fd8e40360b9bbd6b030fdc4fb88ecd520e01d44cc2270b29eb2d8ea80",
+      "owner_r2": "MSH05",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F11",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "No se observó push AirCat específico; import admin y sync upload existentes. Auditar/adaptar primitives, owner de sesión, grants/hash/staging, sin exponer admin",
+      "criterion_sha256": "fdc6a6affcc49c50d20701e7bc1331ec64ba6b76e7dda00a19c3015c4b998d6e",
+      "owner_r2": "MSH08",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F12",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "RemoteViewModel usa sessionManager global y disconnect selectLocalEndpoint; dependencia Mobile R01. Backend multi-controlador compartido, handoff a OpenCode",
+      "criterion_sha256": "afcaccd886f8e70540bca6acd9eef98147fd286e5792d05ff0874631562c5ad5",
+      "owner_r2": "MSH05; no editar Mobile",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F13",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P1",
+      "source_text": "POST /api/v1/policy/lan en router público; handler no leído íntegro. Comprobar admin/identidad y efecto persistente",
+      "criterion_sha256": "9ee872c6a90ebbdd374bc7dab78d5b938b6c71a93004c06ec7eb192d88272fac",
+      "owner_r2": "MSH01",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-F14",
+      "source_version": "K22-R2/MSH-01G",
+      "priority": "P0",
+      "source_text": "Sync network policy usa remote_sync y clasificación IP; ConnectInfo ausente tratado como loopback en test. Verificar listener/proxy y fail closed real, no usar red como autorización",
+      "criterion_sha256": "bb834bc1c14e724642c6298440f22b255cecd00f430478da5aeea8ce54768dc9",
+      "owner_r2": "MSH01/MSH09; dueño MSH01",
+      "status": "VERIFIED",
+      "test_ids": [],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    }
+  ],
+  "msv_subtasks_16": [
+    {
+      "source_id": "MSV-01",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "PIN, SB-01, sesión, refresh y errores",
+      "criterion_sha256": "28f647620b0eaac5b954db2af48041a4cf25fcf3b6c248daa808883b7619b5ca",
+      "owner_r2": "I01/I04; I01 dueño negociación",
+      "origin_gate": "G1",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-02",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Home challenge/request/approve/status/auth y acceso",
+      "criterion_sha256": "5a03cc16341e4e5e0c8f7d07b06a8ff584e2d92559d2fa0f70262cf10a7f23ae",
+      "owner_r2": "I05; MSH02 consume permiso",
+      "origin_gate": "G1",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-03",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "ACL, policy, permiso efectivo y grants",
+      "criterion_sha256": "8e2aac239a9ae5accd212d633a78f4c6b50234488b1da90d78a5119d1d8fd8bb",
+      "owner_r2": "MSH01/02",
+      "origin_gate": "G1",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-04",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Descubrimiento, identidad, DHCP, red/proxy",
+      "criterion_sha256": "3933dc9722ced7bc6a0a5c71706a0139dca3cdc052bcf17ea89d196c0744f59a",
+      "owner_r2": "I06; MSH01 valida red/ACL",
+      "origin_gate": "G1",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-05",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Tracks, álbumes, search, artwork",
+      "criterion_sha256": "14ca462c5661a8977625c47483977723db7c4ff2785dfe90334377b3eebd65bc",
+      "owner_r2": "MSH03",
+      "origin_gate": "G2",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-06",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Playlists",
+      "criterion_sha256": "ad1ef738a42a9e3f8683dbfbe8611d64096858cca94e660ad07523a990c10e58",
+      "owner_r2": "MSH04",
+      "origin_gate": "G2",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-07",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Motor autónomo/cola/control",
+      "criterion_sha256": "6ab7f3ae48bee25de3f8fe677fe0fb4b7f82ac422961f6c57c30e68088ef8446",
+      "owner_r2": "MSH05",
+      "origin_gate": "G3",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-08",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Versionado/idempotencia/receipts",
+      "criterion_sha256": "661ea035d8333c8d685f0d0a6c17e0582ac11686221924f25a35e07294517f6d",
+      "owner_r2": "MSH05",
+      "origin_gate": "G3",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-09",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Snapshot y Signal Truth",
+      "criterion_sha256": "ce9bf3433622d44d3493aa2b9c35238c15883975327b5e343c71ac9d7282630c",
+      "owner_r2": "MSH05",
+      "origin_gate": "G3",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-10",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "SSE y resync",
+      "criterion_sha256": "477816819c14588d5a229b7df516b656f74832e2eb8956ad87be9ddccf55aa1d",
+      "owner_r2": "MSH06",
+      "origin_gate": "G3",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-11",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "AirCat pull",
+      "criterion_sha256": "fe02de70114bede01aedf0c96a2b2fc7d6f0249fdc173c8f53dec42fffe27bcd",
+      "owner_r2": "MSH07",
+      "origin_gate": "G4",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-12",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "AirCat push",
+      "criterion_sha256": "0a9be01ed2bb2927bdc11f7c578f224d411dedbd9063fe028da26b5e300e6d58",
+      "owner_r2": "MSH08",
+      "origin_gate": "G4",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-13",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Sync y actividad",
+      "criterion_sha256": "6a756dbf85111dfafae3d398a71396e793cf35806d761dec166438fb54e033ec",
+      "owner_r2": "MSH09",
+      "origin_gate": "G5",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-14",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Salidas, rooms y multiroom",
+      "criterion_sha256": "a6b00d43fef4fc8d1506b21145bd28b63b387c6a05edf4a3320fbdb0813548d3",
+      "owner_r2": "MSH10",
+      "origin_gate": "G5",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-15",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Hub y settings whitelist",
+      "criterion_sha256": "f4d53a07dd487d3b5535924e8cf4b45defb047f9b1133a54bf6c56c07a622ba2",
+      "owner_r2": "MSH10",
+      "origin_gate": "G5",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    {
+      "source_id": "MSV-16",
+      "source_version": "K22-R2/MSH-01G",
+      "source_text": "Matriz contractual, fixtures, handoff bilateral",
+      "criterion_sha256": "90c1917723c2e108c38994061029433cfd65b57b077a49884faeaf6550bd2d57",
+      "owner_r2": "MSH-0D + C01/C04/C06 e I10 (sin peso adicional)",
+      "origin_gate": "G0/G6",
+      "status": "VERIFIED",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    }
+  ],
+  "v_criteria_45": [
+    {
+      "source_id": "V01",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Sin credencial/expirada/refresh usado como access",
+      "expected": "Rechazo sin efecto ni fuga",
+      "criterion_sha256": "ea40155a75ab4118f121a9aa313bfc7a863af9326b69927dd509bbd18126507e",
+      "owner_r2": "MSH01",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V02",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Discovery/QR sin membresía",
+      "expected": "Solo datos públicos",
+      "criterion_sha256": "aadd9e8b882609c9c6d6b97be7141130b51bf57dc1c1cfc22b1ee0d17af986b3",
+      "owner_r2": "I05/MSH01",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V03",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "PIN válido read-only",
+      "expected": "Catálogo permitido; control/queue/write/AirCat/admin denegados",
+      "criterion_sha256": "a371ad6b1063f24b7b88308ff852c70eeb5d6f803d0388589c6b8da32b3fd0ba",
+      "owner_r2": "MSH01/02",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V04",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Home miembro sin scope control",
+      "expected": "No play/seek/queue; acceso efectivo exacto",
+      "criterion_sha256": "96168635e1630fd695979ef651a0c798fadfd551eade00a189b5d40b4740c338",
+      "owner_r2": "MSH01/02",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V05",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Control global habilitado + grant dispositivo",
+      "expected": "Play/pause/seek confirmados en motor Server; no audio a Mobile",
+      "criterion_sha256": "7b8c9f7f08e4c48ead15bef67587673f29f142744faa00022993b96a0beae779",
+      "owner_r2": "MSH05",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V06",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Otro Mobile sin grant",
+      "expected": "No hereda por Home/IP/último cliente",
+      "criterion_sha256": "6bc606fcab7492ee745356d4221f446d85d862e1d8efb17dd03b1552df43083b",
+      "owner_r2": "MSH01",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V07",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Desactivar control global",
+      "expected": "Bloquea nuevas mutaciones; no stop por policy sola",
+      "criterion_sha256": "496fb7456df82d3e1e68ab1cf9a25fbe5b93b3aa84d62ffb6a33d5e9f00429fd",
+      "owner_r2": "MSH01/05",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V08",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Revoke con sesión/SSE viva",
+      "expected": "Filtrado/cierre, bloqueo inmediato, sin reactivar por refresh",
+      "criterion_sha256": "a759b585255672a14d909854dc16fbc9c9a6000c8aa7a70e49dc6116bed5867d",
+      "owner_r2": "MSH01/06",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V09",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "DB ACL/revocation inaccesible",
+      "expected": "Fail closed con causa recuperable",
+      "criterion_sha256": "d11db431649fabf2125c6a2bd9de3c84e835300f8a4c244e5e843c77bf248331",
+      "owner_r2": "MSH01/02",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V10",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Reauth/reinicio",
+      "expected": "Vínculo válido preservado, grant vigente, no auto-pair/play",
+      "criterion_sha256": "bfd871dcbb58f25a937ca8860ae6396041217deaf52d06c05f8dd764c6d6cc76",
+      "owner_r2": "I05/MSH01",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V11",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "pair_start_v1 true/false/absent/invalid",
+      "expected": "DTO/selector coherentes; PIN solo admin HTTPS",
+      "criterion_sha256": "b57e3e0b4b46153caab858735724f62110ea413813a778b52c2dee77d99f95ce",
+      "owner_r2": "I01/I04",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V12",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Home request/approve/reject/claim perdido",
+      "expected": "Retomar sin duplicar, no éxito por ancla",
+      "criterion_sha256": "2df82ae2cdfb791551d3b5e1dab0eefd2a0f78f2b3a9673df213a06813e71552",
+      "owner_r2": "I05/MSH02",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V13",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "TLS/SPKI/identidad errónea y proxy spoof",
+      "expected": "Detener sin downgrade, sin credenciales HTTP",
+      "criterion_sha256": "9fe913fea3d07af7a4c9482156e9fc6e7884584fcf8e8f81d2ef28ea12be93d0",
+      "owner_r2": "I06/MSH01",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V14",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Legacy, WS, sync, método alternativo",
+      "expected": "Misma autorización, no bypass equivalente",
+      "criterion_sha256": "7441225225c7ef61030b2456d8c6964b5509d12d10b3767fa29130bca6fd9751",
+      "owner_r2": "MSH01/09",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v02_v06_v09_principal_acl_and_revocation"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V15",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Tracks/album 100k, page/cursor inválido",
+      "expected": "Paginación y límite, ID estable, no materializar todo",
+      "criterion_sha256": "5137461facdd889cef83bc69995d7797aaef68d9379f7dd64b8dfeb604c12187",
+      "owner_r2": "MSH03",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests",
+        "msh_hub_server_tests::test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_etag"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "source_id": "V16",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Search vacío vs permiso faltante",
+      "expected": "Envelope coherente, estado distinto",
+      "criterion_sha256": "aef1a942a5b1d346e39aa35fd07d06605a8862f3d49d2fadbb91037115443428",
+      "owner_r2": "MSH03",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests",
+        "msh_hub_server_tests::test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_etag"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "source_id": "V17",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Playlist POST/PUT y tracks envelope",
+      "expected": "Fixture bilateral, sin paths privados",
+      "criterion_sha256": "94a5236da0f7bc2802f18a9d2426c2bb54b9ddd8be1b0a88e9f61c0378fad050",
+      "owner_r2": "MSH04",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales",
+        "msh_hub_server_tests::test_msh04_v17_v18_v19_playlists_sanitized_dto_version_conflict_and_post_compat"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V18",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Playlist modificación concurrente",
+      "expected": "Conflicto versionado, no pérdida/borrar archivo",
+      "criterion_sha256": "50c2519a8e39d4216ccbf17a8d4086087aff9428f805d81823a6ae16b534169f",
+      "owner_r2": "MSH04",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales",
+        "msh_hub_server_tests::test_msh04_v17_v18_v19_playlists_sanitized_dto_version_conflict_and_post_compat"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V19",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Dos entradas de misma pista",
+      "expected": "Semántica definida y entryId si admitido",
+      "criterion_sha256": "85808f2e3614ad532b1d8d273eb525b03e752a5c7598cc930572bcdde95c98ea",
+      "owner_r2": "MSH04",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales",
+        "msh_hub_server_tests::test_msh04_v17_v18_v19_playlists_sanitized_dto_version_conflict_and_post_compat"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V20",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Catalog tap durante audio local Mobile",
+      "expected": "Server reproduce su salida; Android intacto, sin GET stream",
+      "criterion_sha256": "d02b59104a8c7ee9744ab7e848b1e5dfb7646687e4b4b8d35e55f4a7cad8aaa1",
+      "owner_r2": "MSH05 + Mobile externo",
+      "external_dependency": "MOBILE_ANDROID_CLIENT",
+      "server_side_status": "PASS",
+      "overall_status": "BLOCKED_CLIENT",
+      "test_ids": [
+        "msh_hub_server_tests::test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "docs/k22-r3/K22_R3_MOBILE_HANDOFF.md"
+    },
+    {
+      "source_id": "V21",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Badge remoto",
+      "expected": "GET snapshot+queue+SSE; solo Android pausa; attach no muta Server",
+      "criterion_sha256": "35ef111dee1037210bc0a9aea398f0dd0398c879fedf41418b1e53950dc19795",
+      "owner_r2": "MSH05 + Mobile externo",
+      "external_dependency": "MOBILE_ANDROID_CLIENT",
+      "server_side_status": "PASS",
+      "overall_status": "BLOCKED_CLIENT",
+      "test_ids": [
+        "msh_hub_server_tests::test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "docs/k22-r3/K22_R3_MOBILE_HANDOFF.md"
+    },
+    {
+      "source_id": "V22",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Mando B y badge A",
+      "expected": "Destinos correctos, sin lock exclusivo de cliente",
+      "criterion_sha256": "c8d70ddd9dbffabe9efe996a10e461b1c9129b9e04354bb6a8fdfc132eb86b8a",
+      "owner_r2": "MSH05 + Mobile externo",
+      "external_dependency": "MOBILE_ANDROID_CLIENT",
+      "server_side_status": "PASS",
+      "overall_status": "BLOCKED_CLIENT",
+      "test_ids": [
+        "msh_hub_server_tests::test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "docs/k22-r3/K22_R3_MOBILE_HANDOFF.md"
+    },
+    {
+      "source_id": "V23",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "WebUI modifica cola o seek concurrente",
+      "expected": "Snapshot/receipt convergen, boot/revisión",
+      "criterion_sha256": "57e4558e51fb400bf5762ae6e1e7b20ca0ccc19683c67ba9be6843549b0ffb2e",
+      "owner_r2": "MSH05/06",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown",
+        "msh_hub_server_tests::test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V24",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Repetir operation_id tras timeout",
+      "expected": "Un efecto, payload diferente conflicto, resultado reconciliable",
+      "criterion_sha256": "540f68fab876e5e759a83aa81d228df8db017d89886be05d6c251f263133404a",
+      "owner_r2": "MSH05",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown",
+        "msh_hub_server_tests::test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V25",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Idle/preparing/paused/ended/error",
+      "expected": "Estados distintos; metadata/formato/salida sin falsedad",
+      "criterion_sha256": "15f95bc92c1b0d8e409866c23500d4893332707aa33768236c727baf43c97d1b",
+      "owner_r2": "MSH05",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown",
+        "msh_hub_server_tests::test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V26",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "SSE mpsc full, broadcast lag, reconnect",
+      "expected": "Resync garantizado o stream cerrado, sin pérdida silenciosa",
+      "criterion_sha256": "44b7a6782084b9112acda2d77d622634fb6b853dbc32c85bdb04e7453e24788b",
+      "owner_r2": "MSH06",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resync"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V27",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "SSE solo catálogo vs admin events",
+      "expected": "No datos de otro principal/PIN/token/path; revoke aplicado",
+      "criterion_sha256": "8da80a1a7ec30557e3a209de6d74f860c006ce638964a384b740adde89fc9fb0",
+      "owner_r2": "MSH06",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resync"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V28",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "AirCat pull seleccionado Home",
+      "expected": "Hash/bytes exactos, grant asset+destino, no copia masiva",
+      "criterion_sha256": "e8489f222d7e51dc31181b3ef9b7657bf9f86b32c17601928dc217fc0d4d7a85",
+      "owner_r2": "MSH07",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "source_id": "V29",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "PIN-only / asset fuera grant / token revocado",
+      "expected": "Rechazo en todas las rutas, sin fallback download general",
+      "criterion_sha256": "f48152025be34e162d5c6d619637a8fc4ba19c778e17e5618ae4741d0090eefc",
+      "owner_r2": "MSH07",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "source_id": "V30",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Push mismo archivo exacto",
+      "expected": "Duplicado declarado, sin overwrite, receipt exacto",
+      "criterion_sha256": "ad78af14a17b67abe4ff52bc79e77811e17c5fbe403cb9f46e60f91668874da7",
+      "owner_r2": "MSH08",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "source_id": "V31",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Push chunk doble/fuera rango/hash distinto",
+      "expected": "Idempotencia o rechazo; sin publicación incorrecta",
+      "criterion_sha256": "3dc7c91ccc926e3f03d4628ce92cdcf5ab97a9fb7e7886d432d9f6ce101c0b65",
+      "owner_r2": "MSH08",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "source_id": "V32",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "B intenta status/chunk/commit/cancel A",
+      "expected": "Denegación sin filtrar ni tocar A",
+      "criterion_sha256": "6d85172a7626ecdda8e00cf571d1494666ea19d2478c620a35159c5c6141cf1b",
+      "owner_r2": "MSH08/09",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "source_id": "V33",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "/music:ro, sin destino writable",
+      "expected": "Staging solo por policy; pending/denied; no import ficticio",
+      "criterion_sha256": "6419621bb74c8ee9d6d4396b4a8da563763d5c3ca00aeecc5fef94c795297b19",
+      "owner_r2": "MSH08",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "source_id": "V34",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Disco lleno/crash FS-DB/restart",
+      "expected": "Recuperación durable, cuotas/cleanup, original intacto",
+      "criterion_sha256": "e9768b8dc28facdd380a564e2ea7499258ca36a6f37b636f013d692dba40a5c0",
+      "owner_r2": "MSH08",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "source_id": "V35",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Traversal/symlink/archivo malformado",
+      "expected": "Sin escritura fuera de root, ejecución o escape de cuota",
+      "criterion_sha256": "6cb16b778ad880df228cdc26c5d4c3cead6f62f58dd3fda40a6942be357d4c5c",
+      "owner_r2": "MSH08",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "source_id": "V36",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Revoke durante carga/commit",
+      "expected": "Fence; no publicación posterior no autorizada; receipt si aplicada antes",
+      "criterion_sha256": "afce450479616a710e66e4d379abef3d24dcbba03ac1f1f678ab356ac249c1a0",
+      "owner_r2": "MSH08",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log"
+    },
+    {
+      "source_id": "V37",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Sync opt-in y remote_sync=false",
+      "expected": "Sin trabajo por pair/browse; red/ACL independientes",
+      "criterion_sha256": "e1e0c70dbb67069cfbb0afa338f76df7d19b3a5bb8ade514f1b1ee071f75f528",
+      "owner_r2": "MSH09",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "msh_hub_server_tests::test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_settings_cas"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V38",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Receivers/rooms read y volumen scoped",
+      "expected": "Solo recursos autorizados; no admin pairing/takeover",
+      "criterion_sha256": "2fe7d09506c34f67436df1f1dcdc1cf00927a9a0236b704a5c116687a000e8de",
+      "owner_r2": "MSH10",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "msh_hub_server_tests::test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_settings_cas"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V39",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Ajustes permitidos y conflicto",
+      "expected": "CAS, relectura, sin secretos, denegación no concedido",
+      "criterion_sha256": "229694a95e0abe0c7a70cc42beabd10665bdc9e2e4fac66e8ff0592f515003cd",
+      "owner_r2": "MSH10",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "msh_hub_server_tests::test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_settings_cas"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V40",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Hub/diagnóstico/trabajos propios",
+      "expected": "DTO sanitizado, sin otros dispositivos/trabajos",
+      "criterion_sha256": "83c2b01c07d74a5e6a35e005e4bc1732cee4b4c4f965d994616423fbe7dd92c5",
+      "owner_r2": "MSH09/10",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "msh_hub_server_tests::test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_settings_cas"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V41",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "WebUI admin funciones existentes",
+      "expected": "Sin regresión; auth separada, sin cambios visuales en MSH",
+      "criterion_sha256": "deafce856ddd6d1d8d8c367cde408123ab397b685cd6f10ad2c903167e436a22",
+      "owner_r2": "MSH01/10/C",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "msh_hub_server_tests::test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_settings_cas"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V42",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Dos servers mismo nombre y cambio IP",
+      "expected": "IDs/ACL/cache/leases separados; revalidar identidad",
+      "criterion_sha256": "e8ea225e4201959aaba754d318c35570cb99fb504623da3859da6877b76806fb",
+      "owner_r2": "I06/MSH01/03/05",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "msh_hub_server_tests::test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_settings_cas"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/cargo_test_workspace.log"
+    },
+    {
+      "source_id": "V43",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Instalación existente/migración rollback",
+      "expected": "DB íntegra, grants conservadores, no reset",
+      "criterion_sha256": "1b117e91abc456990a55d37fff89bb6222edfab1580958631ed64a6321dabc25",
+      "owner_r2": "MSH01/08/C05",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests",
+        "msh_hub_server_tests::test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_etag"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "source_id": "V44",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "Carga real y límites",
+      "expected": "p50/p95, RAM/CPU, SSE clientes, payload/disco staging medidos",
+      "criterion_sha256": "090c5e3724cbdc45552db5a322e3bb2a65ffe99b9f607db4ad307d0702c798d0",
+      "owner_r2": "MSH03/06/08/09/10/C03",
+      "external_dependency": null,
+      "server_side_status": "PASS",
+      "overall_status": "PASS",
+      "test_ids": [
+        "k22_r3_catalog_scale_tests",
+        "msh_hub_server_tests::test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_etag"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "target/release-evidence/k22-r3/catalog_scale_100k.json"
+    },
+    {
+      "source_id": "V45",
+      "source_version": "K22-R2/MSH-01G",
+      "scenario": "ZimaOS + APK compatible exactos",
+      "expected": "Pair/Home y PIN según capability, permisos, catálogo+playlist, mando/badge, Stream/DAC real, push/pull, recovery",
+      "criterion_sha256": "e315a4b1d0c59578e236427c350c131fa690c1719c4a6b77126c7f50713fd2b8",
+      "owner_r2": "I10/MSH/G6; físico externo",
+      "external_dependency": "PHYSICAL_ZIMAOS_ANDROID",
+      "server_side_status": "PASS",
+      "overall_status": "BLOCKED_HARDWARE",
+      "test_ids": [
+        "docker_smoke_strict_tls_and_mobile_live_https_lab"
+      ],
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "artifact_path": "docs/k22-r3/K22_R3_OPERATOR_RUNBOOK.md"
+    }
+  ]
+}

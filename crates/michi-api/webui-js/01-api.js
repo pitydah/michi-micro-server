@@ -498,14 +498,15 @@ const MichiAPI = {
   auditLog() { return this.request('/api/v1/audit/log'); },
   changeJournal() { return this.request('/api/v1/changes'); },
 
-  // MSH02 Granular Access Grants & Requests
+  // MSH02 Granular Access Grants, Requests & Global Policies (R3-B01..B03)
   accessMe() { return this.request('/api/v1/access/me'); },
   listAccessGrants() { return this.request('/api/v1/admin/access/grants'); },
   updateAccessGrant(principalId, payload) {
     return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'PUT', body: payload });
   },
-  revokeAccessGrant(principalId) {
-    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE' });
+  revokeAccessGrant(principalId, expectedRevision) {
+    const headers = Number.isInteger(expectedRevision) ? { 'If-Match': '"' + String(expectedRevision) + '"' } : undefined;
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE', headers });
   },
   listAccessRequests() { return this.request('/api/v1/admin/access/requests'); },
   approveAccessRequest(requestId, payload) {
@@ -513,6 +514,10 @@ const MichiAPI = {
   },
   rejectAccessRequest(requestId) {
     return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/reject', { method: 'POST', body: {} });
+  },
+  getAccessPolicies() { return this.request('/api/v1/admin/access/policies'); },
+  updateAccessPolicies(payload) {
+    return this.request('/api/v1/admin/access/policies', { method: 'PUT', body: payload });
   },
 
   // Import Workflow

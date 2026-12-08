@@ -28,12 +28,9 @@ def mobile_reference_evaluate(info):
         decl = "absent"
     else:
         raw = features["pair_start_v1"]
+        # MS-PH10.4 / R3-B05 strict boolean truth (exact mirror of Mobile ServerInfoDto.kt):
         if isinstance(raw, bool):
             decl = "enabled" if raw else "disabled"
-        elif isinstance(raw, str) and raw.lower() == "true":
-            decl = "enabled"
-        elif isinstance(raw, str) and raw.lower() == "false":
-            decl = "disabled"
         else:
             decl = "invalid"
     if decl == "disabled":

@@ -357,10 +357,10 @@ function qhEvaluatePinCapability(info) {
   var decl = 'absent';
   if (hasKey) {
     var raw = info.features.pair_start_v1;
+    // MS-PH10.4 / R3-B05 strict boolean truth parity with Mobile ServerInfoDto.kt:
+    // ONLY JSON booleans (true/false) are valid; strings ("true"/"false"), numbers, null, objects, arrays are invalid -> contract_mismatch.
     if (raw === true) decl = 'enabled';
     else if (raw === false) decl = 'disabled';
-    else if (typeof raw === 'string' && raw.toLowerCase() === 'true') decl = 'enabled';
-    else if (typeof raw === 'string' && raw.toLowerCase() === 'false') decl = 'disabled';
     else decl = 'invalid';
   }
   if (decl === 'disabled') return 'unsupported';

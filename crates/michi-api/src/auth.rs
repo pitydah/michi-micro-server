@@ -419,7 +419,9 @@ pub(crate) async fn hydrate_principal_acl(
             grant_revision: 0,
             explicit_grant: false,
             revoked: false,
+            expired: false,
             scopes: crate::access::default_scopes_for_kind(auth_kind),
+            resources: crate::access::ResourceAllowlist::default(),
             preset_profile: None,
             expires_at: None,
         });
@@ -448,7 +450,9 @@ pub(crate) async fn hydrate_principal_acl(
                     grant_revision: rec.grant_revision,
                     explicit_grant: true,
                     revoked: true,
+                    expired: false,
                     scopes: std::collections::BTreeSet::new(),
+                    resources: crate::access::ResourceAllowlist::default(),
                     preset_profile: rec.preset_profile,
                     expires_at: rec.expires_at,
                 });
@@ -462,8 +466,10 @@ pub(crate) async fn hydrate_principal_acl(
                     home_id,
                     grant_revision: rec.grant_revision,
                     explicit_grant: true,
-                    revoked: true,
+                    revoked: false,
+                    expired: true,
                     scopes: std::collections::BTreeSet::new(),
+                    resources: crate::access::ResourceAllowlist::default(),
                     preset_profile: rec.preset_profile,
                     expires_at: rec.expires_at,
                 });
@@ -476,6 +482,15 @@ pub(crate) async fn hydrate_principal_acl(
                     json!({}),
                 )
             })?;
+            let resources =
+                crate::access::parse_resources_json(&rec.resources_json).map_err(|_| {
+                    scope_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "ACL_STORE_CORRUPT",
+                        "persisted device resource restrictions are invalid; access denied fail-closed",
+                        json!({}),
+                    )
+                })?;
             Ok(crate::access::AuthenticatedPrincipal {
                 principal_id,
                 raw_subject_id,
@@ -485,7 +500,9 @@ pub(crate) async fn hydrate_principal_acl(
                 grant_revision: rec.grant_revision,
                 explicit_grant: true,
                 revoked: false,
+                expired: false,
                 scopes,
+                resources,
                 preset_profile: rec.preset_profile,
                 expires_at: rec.expires_at,
             })
@@ -499,11 +516,120 @@ pub(crate) async fn hydrate_principal_acl(
             grant_revision: 0,
             explicit_grant: false,
             revoked: false,
+            expired: false,
             scopes: crate::access::default_scopes_for_kind(auth_kind),
+            resources: crate::access::ResourceAllowlist::default(),
             preset_profile: None,
             expires_at: None,
         }),
     }
+}
+
+/// Evaluates whether a required scope is permitted by global Hub policies (R3-B01).
+fn check_global_policy_for_scope(
+    policies: &michi_db::GlobalHubPolicies,
+    scope: crate::access::AccessScope,
+) -> Result<(), &'static str> {
+    use crate::access::AccessScope;
+    match scope {
+        AccessScope::PlaybackControl | AccessScope::QueueWrite | AccessScope::OutputControl
+            if !policies.remote_control_enabled =>
+        {
+            Err("remote_control_enabled is disabled by global Hub policy")
+        }
+        AccessScope::CatalogRead | AccessScope::PlaylistRead | AccessScope::PlaylistWrite
+            if !policies.remote_catalog_enabled =>
+        {
+            Err("remote_catalog_enabled is disabled by global Hub policy")
+        }
+        AccessScope::AircatPull if !policies.aircat_pull_enabled => {
+            Err("aircat_pull_enabled is disabled by global Hub policy")
+        }
+        AccessScope::AircatPush if !policies.aircat_push_enabled => {
+            Err("aircat_push_enabled is disabled by global Hub policy")
+        }
+        AccessScope::SyncRead | AccessScope::SyncWrite if !policies.sync_delegation_enabled => {
+            Err("sync_delegation_enabled is disabled by global Hub policy")
+        }
+        AccessScope::SettingsWriteSafe if !policies.safe_settings_delegation_enabled => {
+            Err("safe_settings_delegation_enabled is disabled by global Hub policy")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Re-validates live DB ACL grants, revocation, expiry, and global policy right at a mutation
+/// boundary (R3-B02 mutation fence).
+pub(crate) async fn revalidate_principal_at_mutation_boundary(
+    state: &AppState,
+    principal: &crate::access::AuthenticatedPrincipal,
+    required_scope: crate::access::AccessScope,
+) -> Result<crate::access::AuthenticatedPrincipal, (StatusCode, Json<serde_json::Value>)> {
+    if principal.is_admin() {
+        return Ok(principal.clone());
+    }
+    let fresh = hydrate_principal_acl(
+        state,
+        principal.principal_id.clone(),
+        principal.raw_subject_id.clone(),
+        principal.auth_kind,
+        principal.home_id.clone(),
+    )
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": {
+                    "code": "ACL_STORE_UNAVAILABLE",
+                    "message": "unable to re-verify device access grants at mutation boundary",
+                    "details": {}
+                }
+            })),
+        )
+    })?;
+    if fresh.revoked || fresh.expired {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": {
+                    "code": if fresh.expired { "GRANT_EXPIRED" } else { "GRANT_REVOKED" },
+                    "message": "device access grant is revoked or expired",
+                    "details": { "grant_revision": fresh.grant_revision }
+                }
+            })),
+        ));
+    }
+    if !fresh.has_scope(required_scope) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": {
+                    "code": "SCOPE_DENIED",
+                    "message": format!("missing required scope '{}'", required_scope.as_str()),
+                    "details": {
+                        "required_scope": required_scope.as_str(),
+                        "grant_revision": fresh.grant_revision,
+                    }
+                }
+            })),
+        ));
+    }
+    if let Ok(policies) = michi_db::get_global_hub_policies(&state.db).await {
+        if let Err(reason) = check_global_policy_for_scope(&policies, required_scope) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": {
+                        "code": "GLOBAL_POLICY_DISABLED",
+                        "message": reason,
+                        "details": { "required_scope": required_scope.as_str() }
+                    }
+                })),
+            ));
+        }
+    }
+    Ok(fresh)
 }
 
 /// Resolves a verified `AuthenticatedPrincipal` from a bearer/cookie token (reused by HTTP middleware & SSE/WS).
@@ -686,14 +812,125 @@ pub async fn v1_auth_middleware(
         Err(resp) => return resp,
     };
 
-    if principal.revoked {
+    if principal.revoked || principal.expired {
         return scope_error(
             StatusCode::FORBIDDEN,
-            "GRANT_REVOKED",
+            if principal.expired {
+                "GRANT_EXPIRED"
+            } else {
+                "GRANT_REVOKED"
+            },
             "device access grant is revoked or expired",
             json!({ "grant_revision": principal.grant_revision }),
         );
     }
+
+    let policies = if !principal.is_admin()
+        && matches!(
+            policy,
+            crate::access::RoutePolicy::RequireScope(_)
+                | crate::access::RoutePolicy::RequireAllScopes(_)
+        ) {
+        match michi_db::get_global_hub_policies(&state.db).await {
+            Ok(p) => Some(p),
+            Err(_) => {
+                return scope_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "ACL_STORE_UNAVAILABLE",
+                    "unable to verify global Hub policies; access temporarily denied",
+                    json!({}),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    let has_auth_header = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .is_some();
+
+    // R4-A01: `/api/v1/aircat/status` is strictly restricted to verified Home sessions or
+    // administrators (preserving S731-T15/T16 rejection of SERVER_CODE / LEGACY_QR / non-admin),
+    // while keeping read-only `hub.read` separate from `aircat.pull` transfer authority.
+    if path == "/api/v1/aircat/status"
+        && principal.auth_kind != crate::access::PrincipalAuthKind::HomeMember
+        && !principal.is_admin()
+    {
+        if !has_auth_header {
+            return auth_error(
+                StatusCode::UNAUTHORIZED,
+                "AirCat status requires Bearer Home session or administrator authentication",
+            );
+        }
+        return crate::routes::v1::aircat::aircat_error(
+            StatusCode::FORBIDDEN,
+            "HOME_SESSION_REQUIRED",
+            "AirCat status requires an authenticated Michi Home session or administrator session",
+        )
+        .into_response();
+    }
+
+    let check_single_scope = |scope: crate::access::AccessScope,
+                              policies: Option<&michi_db::GlobalHubPolicies>|
+     -> Result<(), Response> {
+        let is_strict_home_aircat = matches!(scope, crate::access::AccessScope::AircatPull)
+            && path.starts_with("/api/v1/aircat/")
+            && path != "/api/v1/aircat/status";
+        let is_aircat_push_or_download = (matches!(scope, crate::access::AccessScope::AircatPush)
+            && path.starts_with("/api/v1/aircat/push"))
+            || (matches!(scope, crate::access::AccessScope::AircatPull)
+                && (path.starts_with("/api/v1/download/")
+                    || (path.starts_with("/api/v1/tracks/") && path.ends_with("/download"))));
+
+        if (is_strict_home_aircat
+            && principal.auth_kind != crate::access::PrincipalAuthKind::HomeMember)
+            || (is_aircat_push_or_download
+                && principal.auth_kind != crate::access::PrincipalAuthKind::HomeMember
+                && !principal.is_admin())
+        {
+            if !has_auth_header {
+                return Err(auth_error(
+                    StatusCode::UNAUTHORIZED,
+                    "AirCat transfer endpoints require Bearer Home session authentication",
+                ));
+            }
+            return Err(crate::routes::v1::aircat::aircat_error(
+                StatusCode::FORBIDDEN,
+                "HOME_SESSION_REQUIRED",
+                "AirCat transfer endpoints require an authenticated Michi Home session",
+            )
+            .into_response());
+        }
+        if !principal.has_scope(scope) {
+            return Err(scope_error(
+                StatusCode::FORBIDDEN,
+                "SCOPE_DENIED",
+                &format!("missing required scope '{}'", scope.as_str()),
+                json!({
+                    "required_scope": scope.as_str(),
+                    "grant_revision": principal.grant_revision,
+                }),
+            ));
+        }
+        if !principal.is_admin() {
+            if let Some(pol) = policies {
+                if let Err(reason) = check_global_policy_for_scope(pol, scope) {
+                    return Err(scope_error(
+                        StatusCode::FORBIDDEN,
+                        "GLOBAL_POLICY_DISABLED",
+                        reason,
+                        json!({
+                            "required_scope": scope.as_str(),
+                            "grant_revision": principal.grant_revision,
+                        }),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    };
 
     match policy {
         crate::access::RoutePolicy::AdminOnly => {
@@ -708,38 +945,15 @@ pub async fn v1_auth_middleware(
         }
         crate::access::RoutePolicy::AnyAuthenticated => {}
         crate::access::RoutePolicy::RequireScope(scope) => {
-            if matches!(scope, crate::access::AccessScope::AircatPull)
-                && path.starts_with("/api/v1/aircat/")
-                && path != "/api/v1/aircat/status"
-                && principal.auth_kind != crate::access::PrincipalAuthKind::HomeMember
-            {
-                if request
-                    .headers()
-                    .get(axum::http::header::AUTHORIZATION)
-                    .is_none()
-                {
-                    return auth_error(
-                        StatusCode::UNAUTHORIZED,
-                        "AirCat transfer endpoints require Bearer Home session authentication",
-                    );
-                }
-                return crate::routes::v1::aircat::aircat_error(
-                    StatusCode::FORBIDDEN,
-                    "HOME_SESSION_REQUIRED",
-                    "AirCat transfer endpoints require an authenticated Michi Home session",
-                )
-                .into_response();
+            if let Err(resp) = check_single_scope(scope, policies.as_ref()) {
+                return resp;
             }
-            if !principal.has_scope(scope) {
-                return scope_error(
-                    StatusCode::FORBIDDEN,
-                    "SCOPE_DENIED",
-                    &format!("missing required scope '{}'", scope.as_str()),
-                    json!({
-                        "required_scope": scope.as_str(),
-                        "grant_revision": principal.grant_revision,
-                    }),
-                );
+        }
+        crate::access::RoutePolicy::RequireAllScopes(scopes) => {
+            for &scope in scopes {
+                if let Err(resp) = check_single_scope(scope, policies.as_ref()) {
+                    return resp;
+                }
             }
         }
         crate::access::RoutePolicy::Deny => {
@@ -758,7 +972,7 @@ pub async fn v1_auth_middleware(
 
 pub async fn auth_middleware(
     State(state): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     if !state.auth_enabled {
@@ -779,18 +993,133 @@ pub async fn auth_middleware(
         }
     };
 
-    if state.auth_sessions.validate(&token).await {
-        next.run(request).await
-    } else {
-        (
+    let Some(user_id) = state.auth_sessions.extract_user_id(&token).await else {
+        return (
             StatusCode::UNAUTHORIZED,
             Json(json!({
                 "status": "error",
                 "message": "invalid or expired token"
             })),
         )
-            .into_response()
+            .into_response();
+    };
+
+    let user_row = match michi_db::get_user_by_id(&state.db, &user_id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "status": "error",
+                    "message": "invalid or expired token"
+                })),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return scope_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ACL_STORE_UNAVAILABLE",
+                "unable to verify user privileges; access temporarily denied",
+                json!({}),
+            );
+        }
+    };
+
+    let is_admin = user_row.3;
+    let kind = if is_admin {
+        crate::access::PrincipalAuthKind::AdminUser
+    } else {
+        crate::access::PrincipalAuthKind::NonAdminUser
+    };
+    let principal = match hydrate_principal_acl(
+        &state,
+        format!("user:{user_id}"),
+        user_id.to_string(),
+        kind,
+        None,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+
+    if principal.revoked || principal.expired {
+        return scope_error(
+            StatusCode::FORBIDDEN,
+            if principal.expired {
+                "GRANT_EXPIRED"
+            } else {
+                "GRANT_REVOKED"
+            },
+            "user access grant is revoked or expired",
+            json!({}),
+        );
     }
+
+    // R3-NEW-02 / V14: Legacy /api/* routes MUST enforce the same admin & scope boundaries as v1.
+    if !principal.is_admin() {
+        let path = request.uri().path();
+        let method = request.method().clone();
+        let is_destructive_admin = (path == "/api/library/tracks"
+            && method == axum::http::Method::DELETE)
+            || (path == "/api/library/scan" && method == axum::http::Method::POST)
+            || (path.starts_with("/api/tracks/")
+                && matches!(method, axum::http::Method::DELETE | axum::http::Method::PUT))
+            || (path == "/api/playlists/import" && method == axum::http::Method::POST)
+            || (path.ends_with("/share")
+                && matches!(
+                    method,
+                    axum::http::Method::POST | axum::http::Method::DELETE
+                ));
+        if is_destructive_admin {
+            return scope_error(
+                StatusCode::FORBIDDEN,
+                "ADMIN_REQUIRED",
+                "administrator privileges required on legacy mutation endpoint",
+                json!({}),
+            );
+        }
+        if (path.starts_with("/api/stream/") || path.starts_with("/api/hls/"))
+            && !principal.has_scope(crate::access::AccessScope::StreamRead)
+        {
+            return scope_error(
+                StatusCode::FORBIDDEN,
+                "SCOPE_DENIED",
+                "missing required scope 'stream.read'",
+                json!({ "required_scope": "stream.read" }),
+            );
+        }
+        if path == "/api/playback/state"
+            && method == axum::http::Method::POST
+            && !principal.has_scope(crate::access::AccessScope::PlaybackControl)
+        {
+            return scope_error(
+                StatusCode::FORBIDDEN,
+                "SCOPE_DENIED",
+                "missing required scope 'playback.control'",
+                json!({ "required_scope": "playback.control" }),
+            );
+        }
+        if path.starts_with("/api/playlists")
+            && matches!(
+                method,
+                axum::http::Method::POST | axum::http::Method::PUT | axum::http::Method::DELETE
+            )
+            && !principal.has_scope(crate::access::AccessScope::PlaylistWrite)
+        {
+            return scope_error(
+                StatusCode::FORBIDDEN,
+                "SCOPE_DENIED",
+                "missing required scope 'playlist.write'",
+                json!({ "required_scope": "playlist.write" }),
+            );
+        }
+    }
+
+    request.extensions_mut().insert(principal);
+    next.run(request).await
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

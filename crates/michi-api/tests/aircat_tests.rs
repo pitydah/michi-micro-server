@@ -211,6 +211,23 @@ async fn establish_home_session(
         &[],
     )
     .expect("server mutual auth confirmation over session_token must verify");
+    // R3-B01: Explicitly grant transfers (aircat.pull) for this direct-issued test Home member
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("home:{client_michi_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "home_member".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","aircat.pull","aircat.push"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("transfers".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
     (sess.session_token, client_michi_id)
 }
 
@@ -1149,7 +1166,23 @@ async fn test_aircat_home_membership_mutual_auth_and_audience_binding() {
     )
     .expect("server mutual auth session signature must verify over session_token");
 
-    // 3. Access AirCat manifest with the HOME_MEMBERSHIP bearer token over verified TLS
+    // 3. Grant explicit transfers (aircat.pull) and access AirCat manifest with the HOME_MEMBERSHIP bearer token over verified TLS
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("home:{client_michi_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "home_member".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","aircat.pull"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("transfers".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
     let member_auth = format!("Bearer {}", sess_json.session_token);
     let manifest_resp = app
         .clone()
@@ -1558,6 +1591,22 @@ async fn test_aircat_midstream_revocation_aborts_large_stream_and_tracks_cache()
     )
     .unwrap();
     let member_auth = format!("Bearer {}", sess.session_token);
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("home:{client_michi_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "home_member".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","aircat.pull"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("transfers".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
 
     // 2. Call /manifest twice -> second call must hit SHA cache
     for _ in 0..2 {
@@ -1615,6 +1664,22 @@ async fn test_aircat_midstream_revocation_aborts_large_stream_and_tracks_cache()
         manifest_sha256: manifest_sha,
         client_nonce_base64_url: URL_SAFE_NO_PAD.encode([0x33u8; 24]),
     };
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("home:{client_michi_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "home_member".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","aircat.pull"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("transfers".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
     let auth_resp = app
         .clone()
         .oneshot(with_tls(
@@ -2112,6 +2177,22 @@ async fn test_aircat_home_revoke_invalidates_token_store_and_detects_midstream_m
         manifest_sha256: manifest_sha,
         client_nonce_base64_url: URL_SAFE_NO_PAD.encode([0x44u8; 24]),
     };
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("home:{client_michi_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "home_member".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","aircat.pull"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("transfers".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
     let auth_resp = app
         .clone()
         .oneshot(with_tls(

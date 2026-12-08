@@ -2766,6 +2766,12 @@ pub async fn home_revoke_handler(
         .unwrap_or("Manual revocation by home administrator");
     let home_id = state.home_root_authority.home_id();
 
+    // R4-A04: Linearize Home member revocation against concurrent AirCat Push publication.
+    let _fence = state
+        .publication_fence
+        .lock_principal_mutation(&format!("home:{device_michi_id}"))
+        .await;
+
     let mut cancel_guard =
         HomeRevocationCancelGuard::new(state.clone(), home_id, device_michi_id.clone());
 

@@ -1316,6 +1316,28 @@ async fn r1732_fase_h_aircat_original_download_range_symlink_and_file_toctou() {
     assert_eq!(st_s, StatusCode::OK);
     let home_tok = s_val["session_token"].as_str().unwrap().to_string();
 
+    // R4-A01 / R4-T002: Fresh Home member starts read-only (no implicit aircat.pull); explicit admin grant required.
+    let (st_pre, _) = send_req(
+        &app,
+        "GET",
+        "/api/v1/aircat/manifest",
+        Some(&home_tok),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(st_pre, StatusCode::FORBIDDEN);
+    let (st_grant, _) = send_req(
+        &app,
+        "PUT",
+        &format!("/api/v1/admin/access/grants/home:{mid}"),
+        Some(&admin_token),
+        Some(json!({ "preset_profile": "transfers" })),
+        true,
+    )
+    .await;
+    assert_eq!(st_grant, StatusCode::OK);
+
     // 1. Manifest + Authorize
     let (st_man, catalog_manifest) = send_req(
         &app,

@@ -790,6 +790,30 @@ async fn test_r1_home_membership_bootstrap_approval_renewal_and_revocation() {
         latest_session_token = sess.session_token;
     }
 
+    // R4-A01 / R4-T002: Explicitly grant aircat.pull via admin API (fresh Home members start conservative)
+    let grant_resp = app
+        .clone()
+        .oneshot(with_tls(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/admin/access/grants/home:{client_michi_id}"
+                ))
+                .method("PUT")
+                .header(header::AUTHORIZATION, &admin_auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "scopes": ["hub.read", "catalog.read", "aircat.pull"],
+                        "note": "R4-A01 explicit grant for R1 Home AirCat test"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(grant_resp.status(), StatusCode::OK);
+
     // Active Home session accesses AirCat manifest over TLS cleanly
     let ok_manifest = app
         .clone()
@@ -846,10 +870,14 @@ async fn test_r1_home_membership_bootstrap_approval_renewal_and_revocation() {
         ))
         .await
         .unwrap();
-    assert!(matches!(
-        after_revoke_manifest.status(),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ));
+    assert!(
+        matches!(
+            after_revoke_manifest.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ),
+        "unexpected after_revoke_manifest status: {:?}",
+        after_revoke_manifest.status()
+    );
 
     let mut after_revoke_req = with_tls(
         Request::builder()
@@ -1105,6 +1133,22 @@ async fn test_r1_legacy_server_code_preserved_but_rejected_by_aircat_strict_and_
     )
     .unwrap();
     let home_auth = format!("Bearer {}", sess.session_token);
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("home:{client_michi_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "home_member".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","aircat.pull"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("transfers".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
 
     // Omitting X-Michi-Device-Id -> 200 OK
     let ok_omit = app

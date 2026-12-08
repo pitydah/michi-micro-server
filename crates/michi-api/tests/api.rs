@@ -4254,6 +4254,45 @@ async fn test_v1_auth_real_pair_and_use_token() {
     let device_token = confirm["token"].as_str().unwrap().to_string();
     assert!(confirm["server_id"].as_str().unwrap().len() > 10);
 
+    // R3-B01: Newly paired PIN device starts conservative read-only (playback.control denied until granted)
+    let resp_denied = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/playback/control")
+                .method("POST")
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {device_token}"))
+                .body(Body::from(r#"{"command":"pause"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_denied.status(), StatusCode::FORBIDDEN);
+
+    // Explicitly grant remote_control to the paired device
+    let paired_device_id = state
+        .token_store
+        .validate(&device_token, michi_link::auth::TokenType::Device)
+        .await
+        .unwrap();
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("device:{paired_device_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "pin_device".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","playlist.read","playback.read","playback.control","queue.write","output.read","output.control"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("remote_control".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
     // 2. Use token for playback/control
     let resp = app
         .clone()

@@ -16,6 +16,35 @@ async function loadDashboard() {
   } catch (_) {if(epoch===qhLibraryEpoch&&read===qhDashboardRead&&AuthSession.state==='authenticated'){State.dashboard=null;qhDashboardState='error';qhDashboardPending=false;renderDashboard();updateTracksCount();}}
 }
 
+// Pure contextual Hero state machine (R3-D01): deterministic state selection across
+// offline, checking, anonymous, loading, error, scanning, playing, paused, stopped, empty_library, ready_idle.
+function qhSelectHeroState(ctx) {
+  const conn = ctx?.connState || 'online';
+  const auth = ctx?.authState || 'anonymous';
+  const dashState = ctx?.dashState || 'idle';
+  const d = ctx?.dashboard || null;
+  if (conn === 'offline' && !d) return { state: 'offline', stateKey: 'qh.legacy.offline', titleKey: 'qh.legacy.offline', detailKey: 'qh.ui.choose_song', ctaKey: 'common.retry', ctaMode: 'retry' };
+  if (auth !== 'authenticated') {
+    if (conn === 'checking') return { state: 'checking', stateKey: 'qh.legacy.checking', titleKey: 'common.loading', detailKey: 'auth.signin_required_desc', ctaKey: 'qh.ui.sign_in', ctaMode: 'signin' };
+    return { state: 'anonymous', stateKey: 'qh.ui.auth_title', titleKey: 'auth.signin_required_title', detailKey: 'auth.signin_required_desc', ctaKey: 'qh.ui.sign_in', ctaMode: 'signin' };
+  }
+  if (!d) {
+    if (dashState === 'error') return { state: 'error', stateKey: 'common.error', titleKey: 'error.could_not_load_dashboard', detailKey: 'qh.ui.choose_song', ctaKey: 'common.retry', ctaMode: 'retry' };
+    return { state: 'loading', stateKey: 'common.loading', titleKey: 'common.loading', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+  }
+  const lib = d.library || {};
+  const play = d.playback || {};
+  if (play.has_current) {
+    const pState = play.state === 'playing' ? 'playing' : (play.state === 'paused' ? 'paused' : 'stopped');
+    const stateKey = qhEnumKey(play.state, { playing: 'qh.chain.reported_playing', paused: 'qh.job.paused', stopped: 'qh.chain.reported_idle', idle: 'qh.chain.reported_idle' });
+    return { state: pState, stateKey, titleText: play.title || t('qh.ui.unknown_title'), detailText: play.artist || play.album || '', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+  }
+  if (dashState === 'ready' && lib.tracks === 0) {
+    return { state: 'empty_library', stateKey: 'qh.player.empty', titleKey: 'empty.library', detailKey: 'hero.scan_sub', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+  }
+  return { state: 'ready_idle', stateKey: 'qh.player.empty', titleKey: 'qh.player.empty', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+}
+
 function renderDashboard() {
   const d = State.dashboard;
   const cd = $('#dashboard-cards');
@@ -24,40 +53,48 @@ function renderDashboard() {
   const guide=$('#qh-dashboard-setup');if(guide)guide.hidden=!(AuthSession.state==='authenticated'&&qhDashboardState==='ready'&&d?.library?.tracks===0);
   qhRenderScan();
 
+  const heroRoot = document.querySelector('.hero-dashboard');
+  const heroModel = qhSelectHeroState({
+    connState: typeof ConnectionStatus !== 'undefined' ? ConnectionStatus.state : 'online',
+    authState: AuthSession.state,
+    dashState: qhDashboardState,
+    dashboard: d,
+  });
+  if (heroRoot) heroRoot.dataset.qhHeroState = heroModel.state;
+
   const heroCta = $('#hero-primary-cta');
   if (!d) {
     const allowed=AuthSession.state==='authenticated';
     const stateEl=$('#dashboard-now-state'), titleEl=$('#dashboard-now-title'), detail=$('#dashboard-now-detail'), meta=$('#dashboard-meta');
     if (!allowed) {
-      // W04 contextual Hero state machine: show explicit Sign-in guidance instead of generic Unverified.
-      if (stateEl) stateEl.textContent = t('qh.ui.auth_title');
-      if (titleEl) titleEl.textContent = t('auth.signin_required_title');
-      if (detail) detail.textContent = t('auth.signin_required_desc');
+      if (stateEl) stateEl.textContent = t(heroModel.stateKey);
+      if (titleEl) titleEl.textContent = t(heroModel.titleKey);
+      if (detail) detail.textContent = t(heroModel.detailKey);
       if (meta) meta.textContent = '';
-      if (heroCta) { heroCta.textContent = t('qh.ui.sign_in'); heroCta.dataset.qhHeroMode = 'signin'; }
+      if (heroCta) { heroCta.textContent = t(heroModel.ctaKey); heroCta.dataset.qhHeroMode = heroModel.ctaMode || 'signin'; }
       cd.replaceChildren();
     } else {
-      for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
-      if(detail)detail.textContent=t('qh.ui.choose_song');if(meta)meta.textContent='';
+      if (stateEl) stateEl.textContent = t(heroModel.stateKey);
+      if (titleEl) titleEl.textContent = t(heroModel.titleKey);
+      if (detail) detail.textContent = t(heroModel.detailKey);
+      if (meta) meta.textContent = '';
       if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
       renderEmpty(cd,fluentIcon(qhDashboardState==='error'?'warning':'overview'),t(qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
       if(qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
     }
     return;
   }
-  if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
+  if (heroCta) { heroCta.textContent = t(heroModel.ctaKey); delete heroCta.dataset.qhHeroMode; }
 
   const lib = d.library || {};
   const health = d.health || {};
-  const play = d.playback || {};
 
   const nowTitle = $('#dashboard-now-title');
   const nowDetail = $('#dashboard-now-detail');
   const nowState = $('#dashboard-now-state');
-  const confirmedEmptyLib = AuthSession.state === 'authenticated' && qhDashboardState === 'ready' && lib.tracks === 0;
-  if (nowTitle) nowTitle.textContent = play.has_current ? (play.title || t('qh.ui.unknown_title')) : t(confirmedEmptyLib ? 'empty.library' : 'qh.player.empty');
-  if (nowDetail) nowDetail.textContent = play.has_current ? (play.artist || play.album || '') : t(confirmedEmptyLib ? 'hero.scan_sub' : 'qh.ui.choose_song');
-  if (nowState) nowState.textContent = play.has_current ? t(qhEnumKey(play.state,{playing:'qh.chain.reported_playing',paused:'qh.job.paused',stopped:'qh.chain.reported_idle',idle:'qh.chain.reported_idle'})) : t('qh.player.empty');
+  if (nowTitle) nowTitle.textContent = heroModel.titleText !== undefined ? heroModel.titleText : t(heroModel.titleKey);
+  if (nowDetail) nowDetail.textContent = heroModel.detailText !== undefined ? heroModel.detailText : t(heroModel.detailKey);
+  if (nowState) nowState.textContent = t(heroModel.stateKey);
 
   function fmtHours(ms) {
     if (!ms && ms !== 0) return '—';

@@ -73,10 +73,8 @@
   .settings-content .panel, .stab-content { width: 100%; max-width: 100%; }
 }
 @media (max-width: 760px) {
-  .hero-dashboard .hero-atmosphere,
   .hero-dashboard .hero-cat-media { height: clamp(142px, 44vw, 210px); }
   .hero-dashboard .hero-cat-media img { object-fit: cover; object-position: 26% 36%; }
-  .hero-dashboard .hero-equalizer { opacity: .4; }
   .hero-dashboard .listening-copy {
     margin: 0 10px 10px;
     padding: 17px 17px 18px;
@@ -106,7 +104,6 @@
   .card:nth-child(2n) { border-right: 0; }
   .hero-dashboard .listening-actions { flex-direction: row; }
   .hero-dashboard .listening-actions .btn { flex: 1 1 0; font-size: var(--qh-type-xs,.75rem); padding: 8px 7px; }
-  .hero-dashboard .hero-atmosphere,
   .hero-dashboard .hero-cat-media { height: clamp(126px, 41vw, 180px); }
 }
 /* Tablet Now Playing remains present, but it must not force horizontal scroll. */

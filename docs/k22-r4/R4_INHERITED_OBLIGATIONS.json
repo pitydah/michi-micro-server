@@ -1,0 +1,61 @@
+{
+  "schema": "michi.k22_r4.inherited_obligations.v1",
+  "note": "Preserves R2 (W/I/MSH/C, 100 each) and R3 (100) independent denominators; reopens items affected by CI run 47990415289 failure and R4 audit findings.",
+  "reopened_at_r4_start": {
+    "r3_criteria": [
+      "R3-T112",
+      "R3-T113",
+      "R3-T115",
+      "R3-T116",
+      "R3-T127",
+      "R3-T129",
+      "R3-T131"
+    ],
+    "r3_tickets": [
+      "R3-A04",
+      "R3-A05",
+      "R3-B01",
+      "R3-B04",
+      "R3-C01",
+      "R3-D05",
+      "R3-D06",
+      "R3-E01",
+      "R3-E02",
+      "R3-E04"
+    ],
+    "r2_tickets": [
+      "C03",
+      "C04",
+      "C05",
+      "I08"
+    ],
+    "reason": "PR #35 CI run 47990415289 failed in ci-rust (s731_fase_e 403 vs 200); AirCat INTENT destination durability (R3-DEF-02), revocation linearization (R3-DEF-03), true keyset pagination (R3-DEF-04/05), handoff wire parity (R3-DEF-06/07), WebKit Linux (R3-RES-03), perf/modularization (R3-RES-01/02) require R4 closure."
+  },
+  "r2_tracks_snapshot": {
+    "W": {
+      "denominator": 100,
+      "r3_claimed_verified": 100,
+      "r4_recomputed_verified": 100
+    },
+    "I": {
+      "denominator": 100,
+      "r3_claimed_verified": 94,
+      "r4_recomputed_verified": 94
+    },
+    "MSH": {
+      "denominator": 100,
+      "r3_claimed_verified": 100,
+      "r4_recomputed_verified": 100
+    },
+    "C": {
+      "denominator": 100,
+      "r3_claimed_verified": 78,
+      "r4_recomputed_verified": 78
+    }
+  },
+  "r3_snapshot": {
+    "denominator": 100,
+    "r3_claimed_verified": 97,
+    "r4_recomputed_verified": 97
+  }
+}
