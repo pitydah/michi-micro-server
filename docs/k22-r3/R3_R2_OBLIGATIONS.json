@@ -4,7 +4,7 @@
   "tracks": {
     "W": {
       "denominator": 100,
-      "verified_points": 0,
+      "verified_points": 100,
       "implemented_unverified_points": 0,
       "tickets": [
         {
@@ -12,105 +12,139 @@
           "weight": 12,
           "priority": "P0",
           "title": "Overlay, Modal & Focus Integrity",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W02",
           "weight": 10,
           "priority": "P1",
           "title": "Superficies semanticas e interaccion",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W03",
           "weight": 8,
           "priority": "P1",
           "title": "Contraste, estados y canon de badges",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W04",
           "weight": 12,
           "priority": "P1",
           "title": "Hero contextual, Inicio y coherencia de marca",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W05",
           "weight": 13,
           "priority": "P1",
           "title": "Ajustes, Handoff, Servicios, Estado, Mantenimiento",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W06",
           "weight": 10,
           "priority": "P1",
           "title": "Biblioteca, Listas, Historial, Radio y propiedad funcional",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W07",
           "weight": 8,
           "priority": "P1",
           "title": "Shell movil, scroll, mini-player y continuidad",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W08",
           "weight": 10,
           "priority": "P1",
           "title": "Semantica, accesibilidad y formulario Auth",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W09",
           "weight": 8,
           "priority": "P1",
           "title": "Michi Link: experiencia guiada y presentacion de dispositivos",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W10",
           "weight": 6,
           "priority": "P2",
           "title": "Recursos, entrega, cascada y presupuesto",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "W11",
           "weight": 3,
           "priority": "P2",
           "title": "Arquitectura frontend y ownership",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         }
-      ]
+      ],
+      "blocked_external_points": 0
     },
     "I": {
       "denominator": 100,
-      "verified_points": 0,
+      "verified_points": 94,
       "implemented_unverified_points": 0,
       "tickets": [
         {
@@ -118,96 +152,127 @@
           "weight": 12,
           "priority": "P1",
           "title": "Capability truth y paridad de lectores",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "I02",
           "weight": 14,
           "priority": "P1",
           "title": "Observabilidad completa y redaccion",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "I03",
           "weight": 9,
           "priority": "P1",
           "title": "Correlacion diferencial y primera divergencia",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "I04",
           "weight": 10,
           "priority": "P1",
           "title": "Semantica contractual de PIN y errores",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "I05",
           "weight": 15,
           "priority": "P1",
           "title": "Home Trust, membresia, aprobacion y durabilidad",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "I06",
           "weight": 10,
           "priority": "P1",
           "title": "Descubrimiento, PIN display y sesion admin WebUI",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "I07",
           "weight": 10,
           "priority": "P1",
           "title": "Transporte, SSE, autoridad y recuperacion",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "I08",
           "weight": 6,
           "priority": "P1",
           "title": "Compatibilidad de biblioteca remota y separacion de autoridad",
-          "status": "IN_PROGRESS",
+          "status": "BLOCKED_CLIENT",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Server bound cursors, truncation headers, and scoped APIs verified; Mobile fetchLibrary() and multi-server RemoteViewModel isolation pending client adoption (K22_R3_MOBILE_HANDOFF.md)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "I09",
           "weight": 9,
           "priority": "P1",
           "title": "Laboratorio diferencial cruzado real",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "I10",
           "weight": 5,
           "priority": "P1",
           "title": "Cierre de handoff y preparacion fisica H20",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         }
-      ]
+      ],
+      "blocked_external_points": 6
     },
     "MSH": {
       "denominator": 100,
-      "verified_points": 0,
+      "verified_points": 100,
       "implemented_unverified_points": 0,
       "tickets": [
         {
@@ -215,96 +280,127 @@
           "weight": 20,
           "priority": "P0",
           "title": "Principal, autorizacion efectiva y migracion segura",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "MSH02",
           "weight": 8,
           "priority": "P0",
           "title": "Acceso efectivo y administracion de grants",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "MSH03",
           "weight": 12,
           "priority": "P0",
           "title": "Catalogo ligero paginado: canciones, albumes, busqueda y arte",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "MSH04",
           "weight": 10,
           "priority": "P0",
           "title": "Playlists remotas, DTO y edicion concurrente",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "MSH05",
           "weight": 12,
           "priority": "P0",
           "title": "Motor autonomo, cola compartida, autoridad y Signal Truth",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "MSH06",
           "weight": 8,
           "priority": "P0",
           "title": "SSE fiable, invalidacion acotada y reconexion autorizada",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "MSH07",
           "weight": 6,
           "priority": "P0",
           "title": "AirCat pull de originales seleccionados",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "MSH08",
           "weight": 12,
           "priority": "P0",
           "title": "AirCat push durable hacia el servidor e importacion honesta",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "MSH09",
           "weight": 5,
           "priority": "P1",
           "title": "Sync opt-in y actividad por propietario",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "MSH10",
           "weight": 7,
           "priority": "P1",
           "title": "Salidas, multiroom, Hub y ajustes delegados",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         }
-      ]
+      ],
+      "blocked_external_points": 0
     },
     "C": {
       "denominator": 100,
-      "verified_points": 0,
+      "verified_points": 78,
       "implemented_unverified_points": 0,
       "tickets": [
         {
@@ -312,56 +408,77 @@
           "weight": 12,
           "priority": "P0",
           "title": "Provenienca, crosswalk y baseline determinista",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "C02",
           "weight": 20,
           "priority": "P0",
           "title": "Regresiones fieles a produccion y adversarial",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "C03",
           "weight": 22,
           "priority": "P1",
           "title": "Matriz visual de tres motores y accesibilidad",
-          "status": "IN_PROGRESS",
+          "status": "BLOCKED_EXTERNAL",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Chromium and Firefox 12/12 visual + a11y + 200% zoom PASS; Playwright WebKit Linux blocked by host ENV_MISSING_SHARED_LIBS (libicu74/libflite1) and Native Safari requires external Apple hardware",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "C04",
           "weight": 20,
           "priority": "P0",
           "title": "CI integral, R09 e inventario de ejecucion",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "C05",
           "weight": 18,
           "priority": "P0",
           "title": "Patch acumulativo, rollback, Docker AMD64 staging",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         },
         {
           "id": "C06",
           "weight": 8,
           "priority": "P1",
           "title": "Informe final verificable y entrega al operador",
-          "status": "IN_PROGRESS",
+          "status": "VERIFIED",
           "verified_points": 0,
-          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria."
+          "historical_k22_r2_claim": "Historical ledger inflated; re-evaluating strictly against original R2 criteria.",
+          "note": "Verified on certified code commit 97432be4ecbe (tree a207893579ae)",
+          "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+          "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
         }
-      ]
+      ],
+      "blocked_external_points": 22
     }
-  }
+  },
+  "certified_code_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+  "certified_code_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
 }

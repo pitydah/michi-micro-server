@@ -1,16 +1,29 @@
-# Michi Micro Server — K22-R3 Execution State & Durable Checkpoint
+# K22-R3 Execution State
 
-- **Current Gate**: `R3-G0` (P00-R3 + R3-E01 initial) -> transitioning to `R3-G1`
+- **Status**: `CERTIFIED_CANDIDATE_READY_FOR_PR_CI`
+- **Verdict**: `PARTIAL_WITH_EXTERNAL_BLOCKERS` (`READY_FOR_PRODUCTION = false`)
+- **Baseline Commit**: `b55573fdd3d596bc917a9433cdda5f85d291c6af` (tree `31fca5c125dd082d7685a4ec32ca2a13e59e277e`)
+- **Certified Code Commit**: `97432be4ecbe7d7655fef34daa16aee719a14035` (tree `a207893579ae2942ea1aebb6ccf407d6f1962018`)
 - **Integration Branch**: `k22-r3/main-integration-gate`
-- **Baseline `main` HEAD**: `b55573fdd3d596bc917a9433cdda5f85d291c6af`
-- **Baseline `main` Tree**: `31fca5c125dd082d7685a4ec32ca2a13e59e277e`
-- **Last Completed Operation**: P00-R3 cross-repo inspection (Micro Server, Mobile MS-PH10.4, Link freeze, Stream pin), baseline Rust+Python execution, immutable R2/R3 registries generated under `docs/k22-r3/`, fail-closed R3 certifier created.
-- **External Constraints Active**:
-  - `H20_PHYSICAL = NO-GO`
-  - `MS_PH10 = ROOT_CAUSE_PENDING`
-  - `READY_FOR_PRODUCTION = false`
-  - `SB01_LINK_SIGNOFF = SIGNOFF_PENDING`
-  - `MOBILE_MSH_ADOPTION = BLOCKED_CLIENT`
-  - `NATIVE_SAFARI = NOT_AVAILABLE_EXTERNAL_PLATFORM`
-  - `HUMAN_AESTHETIC_APPROVAL = EXTERNAL_PENDING`
-- **Next Action**: Commit R3-G0 (`docs/k22-r3/` + `scripts/verify_k22_r3_certification.py`), then begin `R3-G1` (Migration 059 + R3-B01/B02/B03 authorization hardening + R3-A01/A02/A03/A04/A05 data integrity and concurrency).
+
+## Gate Progression
+
+| Gate | Scope | Status | Commit |
+|---|---|---|---|
+| R3-G0 | Preflight, immutable source crosswalk, ledgers, risk register, fail-closed certifier | `COMPLETED` | `69d392c` |
+| R3-G1 | Package A (`R3-A01..A05`) + Package B ACL (`R3-B01..B03`, `R3-NEW-01..04`) | `COMPLETED` | `71934ed`, `ee429cc` |
+| R3-G2 | Package C (`R3-C01..C04`) + 100k catalog scale benchmark | `COMPLETED` | `63c630a` |
+| R3-G3 | Package B Interop & Contracts (`R3-B04..B05`) + unpublished Link proposal | `COMPLETED` | `133164e` |
+| R3-GW | Package D WebUI Residual (`R3-D01..D06`) + visual/a11y/adversarial audits | `COMPLETED` | `069c4c0` |
+| R3-G4 | Live Mobile HTTPS Lab (`R3-NEW-05` caught & fixed), DB migration/rollback, patches, AMD64 Docker staging + strict-TLS smoke | `COMPLETED` | `97432be` |
+| R3-G5 | Final certification registries, manifest, Spanish final report, protected PR -> `main` terminal green CI | `IN_PROGRESS_PR_MERGE` | Current |
+
+## External Blockers (Preserved Honestly)
+
+- `H20_PHYSICAL = NO-GO`
+- `MS_PH10 = ROOT_CAUSE_PENDING`
+- `READY_FOR_PRODUCTION = false`
+- `SB01 = SIGNOFF_PENDING`
+- `MOBILE_MSH = BLOCKED_CLIENT`
+- `WEBKIT_LINUX = ENV_MISSING_SHARED_LIBS` (`libicu74`/`libflite1` absent on Linux host)
+- `NATIVE_SAFARI = NOT_RUN_EXTERNAL_PLATFORM`

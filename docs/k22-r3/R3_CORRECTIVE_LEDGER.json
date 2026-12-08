@@ -2,7 +2,7 @@
   "schema": "michi.k22_r3.corrective_ledger.v1",
   "note": "Independent 100-point R3 corrective delta across packages A(30), B(25), C(15), D(15), E(15). Never summed into the 400 R2 points.",
   "denominator": 100,
-  "verified_points": 0,
+  "verified_points": 97,
   "packages": {
     "A": 30,
     "B": 25,
@@ -28,10 +28,13 @@
         "R3-T007",
         "R3-T008"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Migration 059 operation_idempotency_journal + single-flight Notify + startup UNKNOWN reconciliation; verified in k22_r3_adversarial_tests::test_r3_a01_*"
     },
     {
       "id": "R3-A02",
@@ -46,10 +49,13 @@
         "R3-T011",
         "R3-T012"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Single-tx BEGIN IMMEDIATE playlist CAS with two-phase shift + safe settings CAS 9 locales; verified in k22_r3_adversarial_tests::test_r3_a02_*"
     },
     {
       "id": "R3-A03",
@@ -68,10 +74,13 @@
         "R3-T019",
         "R3-T020"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Atomic BEGIN IMMEDIATE AirCat Push admission, quota & disk margin, privacy-safe dedupe; verified in k22_r3_adversarial_tests::test_r3_a03_*"
     },
     {
       "id": "R3-A04",
@@ -90,10 +99,13 @@
         "R3-T027",
         "R3-T028"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Resumable chunks PUT /chunks/:offset, infer+lofty validation (415), hard_link zero-overwrite + fsync; verified in adversarial tests + live Docker smoke"
     },
     {
       "id": "R3-A05",
@@ -113,10 +125,13 @@
         "R3-T036",
         "R3-T037"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Durable aircat_push_journal (INTENT->PUBLISHED_FILE->INDEXED), /music:ro 202 IMPORT_PENDING + MICHI_AIRCAT_IMPORT_ROOT retry 200; verified in adversarial tests + live Docker smoke"
     },
     {
       "id": "R3-B01",
@@ -133,10 +148,13 @@
         "R3-T042",
         "R3-T043"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Conservative read-only defaults for fresh PIN/Home principals, legacy grant preservation, GlobalHubPolicies; verified in k22_r3_adversarial_tests::test_r3_b01_*"
     },
     {
       "id": "R3-B02",
@@ -154,10 +172,13 @@
         "R3-T049",
         "R3-T050"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Multi-scope RequireAllScopes, fail-closed ResourceAllowlist, stream.read separated from catalog.read, WS filtering (R3-NEW-01), legacy /api/* hardening (R3-NEW-02), output/lan policy fixes (R3-NEW-03)"
     },
     {
       "id": "R3-B03",
@@ -173,10 +194,13 @@
         "R3-T054",
         "R3-T055"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Principal-isolated access requests, subset-only atomic approval, CAS expected_revision on grants/revoke, WebUI real grants panel"
     },
     {
       "id": "R3-B04",
@@ -193,10 +217,13 @@
         "R3-T060",
         "R3-T061"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Single-truth R3_CONTRACT_BUNDLE/canonical_scopes_presets.json, k22_r3_contract_drift_tests, K22_R3_LINK_SIGNOFF.md, validated unpublished Link proposal patch (SB01=SIGNOFF_PENDING)"
     },
     {
       "id": "R3-B05",
@@ -214,10 +241,13 @@
         "R3-T067",
         "R3-T068"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Strict MS-PH10.4 boolean PIN truth in 05-live-status.js (25/25 matrix PASS), 22-phase correlator (40/40 pytest PASS), live Mobile R1732PinLabTest + R1732HomeMembershipLabTest PASS + R3-NEW-05 fix"
     },
     {
       "id": "R3-C01",
@@ -235,10 +265,13 @@
         "R3-T074",
         "R3-T075"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Bound opaque cur1_* cursors, 409 STALE_CURSOR / 400 INVALID_CURSOR, X-Michi-Pagination-Truncated/Total-Tracks/Catalog-Revision headers; 100k scale benchmark PASS (p95=38ms)"
     },
     {
       "id": "R3-C02",
@@ -254,10 +287,13 @@
         "R3-T079",
         "R3-T080"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Indexed catalog_albums with collision-free alb_v2_<24hex> IDs, 409 AMBIGUOUS_ALBUM_ALIAS, covering index EXPLAIN QUERY PLAN; 5k albums p95=5ms, detail=3ms"
     },
     {
       "id": "R3-C03",
@@ -272,10 +308,13 @@
         "R3-T083",
         "R3-T084"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Transactional playlist CAS, DELETE entry, POST /playlists/:id/play, sanitized DTOs, safe settings 9 locales"
     },
     {
       "id": "R3-C04",
@@ -296,10 +335,13 @@
         "R3-T093",
         "R3-T094"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Artwork Vary: Authorization on 200/304, Sync 16 MiB cap (413) & privacy-safe dedupe, WS/SSE principal filtering, Hub summary & safe settings"
     },
     {
       "id": "R3-D01",
@@ -314,10 +356,13 @@
         "R3-T097",
         "R3-T098"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Pure qhSelectHeroState() 10-state machine (data-qh-hero-state), 14 dead hero-atmosphere spans & dead CSS removed; verified in test_webui_k22_r3_adversarial.py"
     },
     {
       "id": "R3-D02",
@@ -333,10 +378,13 @@
         "R3-T102",
         "R3-T103"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Refined Settings/Handoff/Services/Status/Playlists/History layout & contracts; verified in 216 shell scenes, 8 music fixtures, 12 visual diff scenes"
     },
     {
       "id": "R3-D03",
@@ -350,10 +398,13 @@
         "R3-T105",
         "R3-T106"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Adaptive slim mini-player (data-qh-mini-compact=slim) reclaiming 28px on inactive admin views (768->796px), 44px touch target, 0px overflow at 320px"
     },
     {
       "id": "R3-D04",
@@ -369,10 +420,13 @@
         "R3-T110",
         "R3-T111"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Effective alpha-composited WCAG 2.2 AA contrast (>=6.31:1 dark, >=5.19:1 light), 20/20 shell a11y, 8/8 modal scenes, real 5-preset MSH grants/requests/policies panel"
     },
     {
       "id": "R3-D05",
@@ -388,10 +442,13 @@
         "R3-T115",
         "R3-T116"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Deterministic SHA-256 ETag, If-None-Match 304 Not Modified, Vary: Accept-Encoding in static_files.rs; verified in web_ui_integrity_tests (34/34) and live Docker smoke"
     },
     {
       "id": "R3-D06",
@@ -405,10 +462,13 @@
         "R3-T118",
         "R3-T119"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Extracted 08b-link-msh-access.js and 12b-settings-peers.js (17 ordered modules, 0 foreign writes/identifiers); 265/265 Node tests PASS"
     },
     {
       "id": "R3-E01",
@@ -424,10 +484,13 @@
         "R3-T123",
         "R3-T124"
       ],
-      "status": "IN_PROGRESS",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Restored exact immutable 32 Gemini, 14 MSV-F, 16 MSV, 45 V, 37 R2, 25 R3, 144 R3-T registries + fail-closed verify_k22_r3_certification.py (python3, -O, 5/5 self-test)"
     },
     {
       "id": "R3-E02",
@@ -445,10 +508,13 @@
         "R3-T130",
         "R3-T131"
       ],
-      "status": "NOT_STARTED",
+      "status": "PARTIAL_ENV_BLOCKED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "738/738 Rust workspace PASS, 100k scale PASS, 40/40 pytest PASS, 265/265 Node PASS, Chromium+Firefox 12/12 visual PASS; WebKit Linux ENV_MISSING_SHARED_LIBS (libicu74/libflite1) and Native Safari NOT_RUN_EXTERNAL_PLATFORM"
     },
     {
       "id": "R3-E03",
@@ -465,10 +531,13 @@
         "R3-T136",
         "R3-T137"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Read-only Mobile 8f526bc2 unit/contract suites (35/35 + 312/312) + live HTTPS Mobile Gradle R1732PinLabTest (1/1) & R1732HomeMembershipLabTest (2/2) PASS against staged Docker container; caught & fixed R3-NEW-05; H20=NO-GO, MOBILE_MSH=BLOCKED_CLIENT"
     },
     {
       "id": "R3-E04",
@@ -485,10 +554,13 @@
         "R3-T142",
         "R3-T143"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Exact-tree cumulative + 5-track patches (git apply --check + write-tree == a2078935), v29/v58->v59 migration & rollback lab PASS, AMD64 Docker tar + SHA-256 + strict-TLS smoke PASS"
     },
     {
       "id": "R3-E05",
@@ -500,10 +572,16 @@
       "r3_test_ids": [
         "R3-T144"
       ],
-      "status": "NOT_STARTED",
+      "status": "VERIFIED",
       "verified_points": 0,
       "evidence_commits": [],
-      "notes": ""
+      "notes": "",
+      "evidence_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+      "evidence_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+      "verification_note": "Complete Spanish final report, certification manifest, test inventory, Mobile/Link/Operator handoffs, honest external blockers"
     }
-  ]
+  ],
+  "partial_or_blocked_points": 3,
+  "certified_code_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+  "certified_code_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
 }

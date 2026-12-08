@@ -40,14 +40,16 @@
    - Confirm `PRAGMA integrity_check;` outputs `ok` before proceeding.
 
 3. **Volume Mounts and AirCat Push Root Configuration (ZimaOS)**
-   - Keep the primary library mount read-only (`/music:/music:ro`) to protect original audio files.
-   - If AirCat Push publishing is desired on ZimaOS without making `/music` writable, mount a dedicated writable import volume and configure `MICHI_AIRCAT_IMPORT_ROOT`:
+   - Keep the primary library mount read-only (`/music:/music:ro`) to protect original audio files, and mount `/cache:/cache:rw` persistently so staged `IMPORT_PENDING` AirCat Push payloads survive container restarts.
+   - If AirCat Push publishing is desired on ZimaOS without making `/music` writable, mount a dedicated writable import volume and configure `MICHI_AIRCAT_IMPORT_ROOT` (exposed as root `import_0` via `GET /api/v1/admin/aircat/roots`):
      ```bash
+     -v /DATA/AppData/michi/config:/config:rw \
+     -v /DATA/AppData/michi/cache:/cache:rw \
      -v /DATA/Media/Music:/music:ro \
      -v /DATA/Media/MichiInbox:/music-inbox:rw \
      -e MICHI_AIRCAT_IMPORT_ROOT=/music-inbox
      ```
-   - If `MICHI_AIRCAT_IMPORT_ROOT` is NOT configured and `/music` is `:ro`, AirCat Push safely stages validated files and returns `202 IMPORT_PENDING` (`reason: MUSIC_ROOT_READ_ONLY`) instead of silently failing or corrupting files.
+   - To retry a previously staged `IMPORT_PENDING` session against the authorized writable import root, explicitly pass `{"destination_root_id": "import_0"}` to `POST /api/v1/aircat/push/:session_id/retry`. Without an explicit writable target root, retry stays fail-closed (`202 IMPORT_PENDING`) and never silently reroutes files.
 
 ## 3. Lab-Verified Strict-TLS Smoke Procedure
 
