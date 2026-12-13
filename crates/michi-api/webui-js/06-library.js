@@ -40,6 +40,18 @@ function qhSelectHeroState(ctx) {
     const stateKey = qhEnumKey(play.state, { playing: 'qh.chain.reported_playing', paused: 'qh.job.paused', stopped: 'qh.chain.reported_idle', idle: 'qh.chain.reported_idle' });
     return { state: pState, stateKey, titleText: play.title || t('qh.ui.unknown_title'), detailText: play.artist || play.album || '', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
   }
+  if (ctx?.browserTrack) {
+    const bt = ctx.browserTrack;
+    const playing = ctx.browserPlaying === true;
+    return {
+      state: playing ? 'playing' : 'paused',
+      stateKey: playing ? 'now_playing' : 'qh.job.paused',
+      titleText: bt.title || t('qh.ui.unknown_title'),
+      detailText: [bt.artist, bt.album].filter(Boolean).join(' · ') || t('qh.output.browser'),
+      ctaKey: 'qh.legacy.browse_library',
+      ctaMode: ''
+    };
+  }
   if (dashState === 'ready' && lib.tracks === 0) {
     return { state: 'empty_library', stateKey: 'qh.player.empty', titleKey: 'empty.library', detailKey: 'hero.scan_sub', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
   }
@@ -55,11 +67,14 @@ function renderDashboard() {
   qhRenderScan();
 
   const heroRoot = document.querySelector('.hero-dashboard');
+  const isBrowserOut = typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget === 'browser';
   const heroModel = qhSelectHeroState({
     connState: typeof ConnectionStatus !== 'undefined' ? ConnectionStatus.state : 'online',
     authState: AuthSession.state,
     dashState: qhDashboardState,
     dashboard: d,
+    browserTrack: isBrowserOut && State.currentTrack ? State.currentTrack : null,
+    browserPlaying: isBrowserOut && State.audio?.paused === false,
   });
   if (heroRoot) heroRoot.dataset.qhHeroState = heroModel.state;
 
@@ -132,6 +147,8 @@ let qhViewRead=0;
 let qhCatalogState='idle',qhLibraryView={kind:'catalog',state:'idle'};
 const QH_LIBRARY_PAGE=100;
 let qhCatalogOffset=0,qhCatalogPage=null,qhCatalogHasNext=false,qhCatalogPending=false,qhCatalogPageError=false,qhViewOffset=0;
+let qhCatalogCursors=[null],qhCatalogNextCursor=null,qhCatalogStaleCursor=false;
+let qhLibraryMode='songs',qhAlbumsList=[],qhAlbumsState='idle',qhAlbumsRead=0;
 // Playlist mutations may request a projection update, but never replace view state directly.
 function qhRenameLibraryPlaylist(id,name){
   if(qhLibraryView.kind!=='playlist'||qhLibraryView.id!==id)return false;
@@ -144,7 +161,82 @@ function qhRemoveLibraryPlaylist(id){
 function qhLibraryRows(){return qhLibraryView.kind==='catalog'?State.tracks:State.tracks.slice(qhViewOffset,qhViewOffset+QH_LIBRARY_PAGE);}
 let qhCatalogRefreshOwner=null,qhCatalogRefreshStale=false,qhCatalogRevision=0;
 function qhCancelCatalogRefresh(){const owner=qhCatalogRefreshOwner;qhCatalogRefreshOwner=null;if(owner)owner.resolve(false);qhCatalogRefreshStale=false;++qhCatalogRevision;}
-function qhResetCatalogPagination(){qhCancelCatalogRefresh();qhCatalogOffset=0;qhCatalogPage=null;qhCatalogHasNext=false;qhCatalogPending=false;qhCatalogPageError=false;qhViewOffset=0;}
+function qhResetCatalogPagination(){qhCancelCatalogRefresh();qhCatalogOffset=0;qhCatalogPage=null;qhCatalogHasNext=false;qhCatalogPending=false;qhCatalogPageError=false;qhViewOffset=0;qhCatalogCursors=[null];qhCatalogNextCursor=null;qhCatalogStaleCursor=false;const banner=$('#qh-library-stale-banner');if(banner)banner.hidden=true;}
+function qhReloadStaleCatalog(){qhCatalogStaleCursor=false;const banner=$('#qh-library-stale-banner');if(banner)banner.hidden=true;return loadTracks(0,false);}
+function qhRenderStaleBanner(){const banner=$('#qh-library-stale-banner');if(banner)banner.hidden=!qhCatalogStaleCursor;}
+function qhSwitchLibraryMode(mode){
+  const next=mode==='albums'?'albums':'songs';
+  qhLibraryMode=next;
+  const songsTab=$('#qh-lib-tab-songs'),albumsTab=$('#qh-lib-tab-albums');
+  if(songsTab){songsTab.classList.toggle('active',next==='songs');songsTab.setAttribute('aria-selected',String(next==='songs'));songsTab.tabIndex=next==='songs'?0:-1;}
+  if(albumsTab){albumsTab.classList.toggle('active',next==='albums');albumsTab.setAttribute('aria-selected',String(next==='albums'));albumsTab.tabIndex=next==='albums'?0:-1;}
+  const grid=$('#qh-albums-grid'),table=$('#library-table');
+  if(next==='albums'){
+    if(grid)grid.hidden=false;if(table)table.hidden=true;
+    for(const suffix of ['','-top']){const bar=$('#qh-library-pagination'+suffix);if(bar)bar.hidden=true;}
+    const ctx=$('#qh-library-context');if(ctx)ctx.textContent=t('qh.music.tab_albums');
+    const back=$('#qh-library-back');if(back)back.hidden=true;
+    void qhLoadAlbums();
+  }else{
+    if(grid)grid.hidden=true;if(table)table.hidden=false;
+    qhRenderLibrary(false);
+  }
+}
+async function qhLoadAlbums(){
+  if(!canPerformProtectedAction())return;
+  const grid=$('#qh-albums-grid');if(!grid)return;
+  const epoch=qhLibraryEpoch,read=++qhAlbumsRead;
+  const current=()=>epoch===qhLibraryEpoch&&read===qhAlbumsRead&&AuthSession.state==='authenticated';
+  qhAlbumsState='loading';
+  renderEmpty(grid,fluentIcon('clock'),t('common.loading'),'','common.loading');
+  try{
+    const resp=await MichiAPI.albums({limit:100,cancelKey:'library-albums'});
+    if(!current())return;
+    const albums=Array.isArray(resp?.albums)?resp.albums:[];
+    qhAlbumsList=albums;qhAlbumsState='ready';
+    qhRenderAlbumsGrid();
+  }catch(_){
+    if(!current())return;
+    qhAlbumsState='error';
+    renderEmpty(grid,fluentIcon('warning'),t('common.error'),'','common.error');
+  }
+}
+function qhRenderAlbumsGrid(){
+  const grid=$('#qh-albums-grid');if(!grid)return;
+  grid.replaceChildren();
+  if(!qhAlbumsList.length){renderEmpty(grid,fluentIcon('album'),t('empty.library'),'');return;}
+  for(const alb of qhAlbumsList){
+    const card=document.createElement('button');card.type='button';card.className='qh-album-card';
+    card.dataset.albumId=String(alb.id||'');
+    const art=document.createElement('div');art.className='qh-album-art';
+    if(typeof alb.artwork_id==='string'&&alb.artwork_id){
+      const img=document.createElement('img');img.className='michi-artwork';img.alt='';img.loading='lazy';
+      img.setAttribute('src','/api/v1/artwork/'+encodeURIComponent(alb.artwork_id));
+      art.append(img);
+    }else{
+      art.innerHTML=fluentIcon('album');
+    }
+    const info=document.createElement('div');info.className='qh-album-copy';
+    const title=document.createElement('strong');title.textContent=alb.title||alb.name||'—';
+    const sub=document.createElement('span');sub.textContent=[alb.artist,Number.isFinite(alb.track_count)?t('qh.music.tracks_count',{n:alb.track_count}):''].filter(Boolean).join(' · ')||'—';
+    info.append(title,sub);card.append(art,info);
+    card.addEventListener('click',()=>{if(AuthSession.state==='authenticated'&&card.isConnected)void qhOpenAlbumDetail(alb);});
+    grid.append(card);
+  }
+}
+async function qhOpenAlbumDetail(alb){
+  if(!canPerformProtectedAction()||!alb?.id)return;
+  qhLibraryMode='songs';
+  const grid=$('#qh-albums-grid'),table=$('#library-table');
+  if(grid)grid.hidden=true;if(table)table.hidden=false;
+  const songsTab=$('#qh-lib-tab-songs'),albumsTab=$('#qh-lib-tab-albums');
+  if(songsTab){songsTab.classList.remove('active');songsTab.setAttribute('aria-selected','false');}
+  if(albumsTab){albumsTab.classList.add('active');albumsTab.setAttribute('aria-selected','true');}
+  return qhOpenLibraryView('album',{id:alb.id,name:alb.title||alb.name||''},async()=>{
+    const detail=await MichiAPI.album(alb.id);
+    return {tracks:Array.isArray(detail?.tracks)?detail.tracks:[]};
+  });
+}
 function qhCatalogRows(){return qhCatalogPage??State.allTracks;}
 function qhRenderLibraryPagination(){
   const catalog=qhLibraryView.kind==='catalog',offset=catalog?qhCatalogOffset:qhViewOffset,hasNext=catalog?qhCatalogHasNext:offset+QH_LIBRARY_PAGE<State.tracks.length;
@@ -185,15 +277,19 @@ function qhRenderLibrary(refreshDashboard=true){
   updateTracksCount();
   // Dashboard owns the first catalog page; view-only navigation must not replace its DOM.
   if(refreshDashboard)renderTracks(State.allTracks,'tracks-table', {kind:'catalog',state:qhCatalogState});
-  renderTracks(qhLibraryRows(),'library-table',qhLibraryView,State.tracks);qhBindPagination();qhRenderLibraryPagination();
-  const context=$('#qh-library-context');if(context)context.textContent=qhLibraryView.kind==='search'?t('qh.music.showing',{n:qhLibraryRows().length,total:State.tracks.length}):qhLibraryView.kind==='playlist'?qhLibraryView.name||'':t('qh.music.catalog');
+  if(qhLibraryMode==='albums'){qhRenderStaleBanner();return;}
+  renderTracks(qhLibraryRows(),'library-table',qhLibraryView,State.tracks);qhBindPagination();qhRenderLibraryPagination();qhRenderStaleBanner();
+  const context=$('#qh-library-context');if(context)context.textContent=qhLibraryView.kind==='search'?t('qh.music.showing',{n:qhLibraryRows().length,total:State.tracks.length}):(qhLibraryView.kind==='playlist'||qhLibraryView.kind==='album')?qhLibraryView.name||'':t('qh.music.catalog');
   if(context&&qhLibraryView.state!=='ready')context.textContent=qhLibraryView.state==='loading'?t('common.loading'):qhLibraryView.state==='error'?t('common.error'):'';
   const back=$('#qh-library-back');if(back)back.hidden=qhLibraryView.kind==='catalog';
 }
-async function qhReadCatalogPage(offset){
-  const raw=await MichiAPI.tracks({limit:QH_LIBRARY_PAGE+1,offset});
+async function qhReadCatalogPage(offset,cursorToken){
+  const params=cursorToken?{limit:QH_LIBRARY_PAGE,cursor:cursorToken}:{limit:QH_LIBRARY_PAGE+1,offset};
+  const raw=await MichiAPI.tracks(params);
   if(!qhTracksValid(raw)||raw.tracks.length>QH_LIBRARY_PAGE+1||new Set(raw.tracks.map(x=>x.id)).size!==raw.tracks.length)throw Error('Unconfirmed catalog');
-  return {rows:raw.tracks.slice(0,QH_LIBRARY_PAGE),hasNext:raw.tracks.length>QH_LIBRARY_PAGE};
+  const nextCursor=typeof raw.next_cursor_token==='string'&&raw.next_cursor_token?raw.next_cursor_token:null;
+  const hasNext=nextCursor!==null||raw.tracks.length>QH_LIBRARY_PAGE||raw.has_more===true;
+  return {rows:raw.tracks.slice(0,QH_LIBRARY_PAGE),hasNext,nextCursor};
 }
 function qhSameCatalogRows(a,b){return JSON.stringify(a)===JSON.stringify(b);}
 // Initial load/page turns retain their own authority. Live/scan invalidations
@@ -252,21 +348,32 @@ async function loadTracks(offset=0,turnPage=false) {
   const epoch=qhLibraryEpoch,read=++qhLibraryRead,viewRead=qhViewRead;
   const current=()=>epoch===qhLibraryEpoch&&read===qhLibraryRead&&AuthSession.state==='authenticated';
   qhCatalogPending=true;qhCatalogPageError=false;let dashboardChanged=!turnPage,committed=false;
-  if(!turnPage){qhCatalogRefreshStale=false;qhCatalogState='loading';if(qhLibraryView.kind==='catalog'){qhLibraryView={kind:'catalog',state:'loading'};State.tracks=[];} State.allTracks=[];qhCatalogPage=null;qhCatalogOffset=0;qhCatalogHasNext=false;qhRenderLibrary();}else qhRenderLibraryPagination();
+  if(!turnPage){qhCatalogRefreshStale=false;qhCatalogStaleCursor=false;qhCatalogCursors=[null];qhCatalogNextCursor=null;qhCatalogState='loading';if(qhLibraryView.kind==='catalog'){qhLibraryView={kind:'catalog',state:'loading'};State.tracks=[];} State.allTracks=[];qhCatalogPage=null;qhCatalogOffset=0;qhCatalogHasNext=false;qhRenderLibrary();}else qhRenderLibraryPagination();
   try{
-    const result=await qhReadCatalogPage(offset);if(!current())return;
+    const pageIdx=Math.floor(offset/QH_LIBRARY_PAGE);
+    const cursorToken=turnPage?(qhCatalogCursors[pageIdx]||(offset>qhCatalogOffset?qhCatalogNextCursor:null)):null;
+    const result=await qhReadCatalogPage(offset,cursorToken);if(!current())return;
     if(turnPage&&(qhLibraryView.kind!=='catalog'||qhViewRead!==viewRead))return;
     if(turnPage&&offset>0&&!result.rows.length)throw Error('Catalog changed');
     const page=result.rows;
-    if(offset===0){State.allTracks=page;dashboardChanged=true;}
+    if(offset===0){State.allTracks=page;dashboardChanged=true;qhCatalogCursors=[null];}
+    else if(cursorToken){qhCatalogCursors[pageIdx]=cursorToken;}
+    qhCatalogNextCursor=result.nextCursor||null;
+    if(qhCatalogNextCursor)qhCatalogCursors[pageIdx+1]=qhCatalogNextCursor;
+    qhCatalogStaleCursor=false;
     committed=true;
     qhCatalogPage=page;qhCatalogOffset=offset;qhCatalogHasNext=result.hasNext;qhCatalogState='ready';
     if(qhLibraryView.kind==='catalog'){State.tracks=page;qhLibraryView={kind:'catalog',state:'ready'};}
-  }catch(_){if(current()){if(turnPage){if(qhLibraryView.kind==='catalog'&&qhViewRead===viewRead)qhCatalogPageError=true;}else{qhCatalogState='error';if(qhLibraryView.kind==='catalog')qhLibraryView={kind:'catalog',state:'error'};}}}
-  finally{if(current()){qhCatalogPending=false;if(turnPage&&!committed)qhRenderLibraryPagination();else qhRenderLibrary(dashboardChanged);qhDrainCatalogRefresh();}}
+  }catch(err){if(current()){if(err?.status===409||err?.code==='STALE_CURSOR'){qhCatalogStaleCursor=true;}if(turnPage){if(qhLibraryView.kind==='catalog'&&qhViewRead===viewRead)qhCatalogPageError=true;}else{qhCatalogState='error';if(qhLibraryView.kind==='catalog')qhLibraryView={kind:'catalog',state:'error'};}}}
+  finally{if(current()){qhCatalogPending=false;if(turnPage&&!committed){qhRenderLibraryPagination();qhRenderStaleBanner();}else qhRenderLibrary(dashboardChanged);qhDrainCatalogRefresh();}}
 }
 function qhReturnCatalog(clearInput=true){
   ++qhViewRead;const input=$('#search-input');if(input&&clearInput)input.value='';
+  qhLibraryMode='songs';
+  const grid=$('#qh-albums-grid'),table=$('#library-table');if(grid)grid.hidden=true;if(table)table.hidden=false;
+  const songsTab=$('#qh-lib-tab-songs'),albumsTab=$('#qh-lib-tab-albums');
+  if(songsTab){songsTab.classList.add('active');songsTab.setAttribute('aria-selected','true');songsTab.tabIndex=0;}
+  if(albumsTab){albumsTab.classList.remove('active');albumsTab.setAttribute('aria-selected','false');albumsTab.tabIndex=-1;}
   qhLibraryView={kind:'catalog',state:qhCatalogState};State.tracks=qhCatalogRows();qhViewOffset=0;qhRenderLibrary(false);
   if(qhCatalogState==='error'||qhCatalogState==='idle')return loadTracks();
 }
@@ -413,7 +520,9 @@ async function handleScan() {
 
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhResetLibrarySession(){
-  ++qhLibraryEpoch; ++qhLibraryRead; ++qhDashboardRead; ++qhViewRead; qhResetPlaylistSession();
+  ++qhLibraryEpoch; ++qhLibraryRead; ++qhDashboardRead; ++qhViewRead; ++qhAlbumsRead; qhResetPlaylistSession();
+  qhLibraryMode='songs'; qhAlbumsList=[]; qhAlbumsState='idle';
+  const grid=$('#qh-albums-grid'),table=$('#library-table');if(grid){grid.hidden=true;grid.replaceChildren();}if(table)table.hidden=false;
   qhLibraryView={kind:"catalog",state:"idle"}; qhCatalogState="idle";qhResetCatalogPagination(); qhTrackMutations.clear(); closeTrackDetailModal();
 }
 

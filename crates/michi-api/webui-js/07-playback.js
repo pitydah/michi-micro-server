@@ -163,6 +163,9 @@ const BrowserPlayback = {
     this.scrobbleInFlight = false;
     this.currentEventId = generateUUID();
   },
+  setSeekPosition(ms) {
+    this.lastPositionMs = ms;
+  },
 
   onTimeUpdate(currentMs) {
     if (AuthSession.state!=='authenticated'||ServerPlayback.outputTarget!=='browser'||!this.currentTrack) return;
@@ -216,6 +219,7 @@ const BrowserPlayback = {
     void qhRequestBrowserPlay(audio,()=>showToast(t('common.error'),true,'common.error'));
     updatePlaybackControlsUI();updatePlayButtons();
     this.renderQueue();
+    if (State.dashboard && typeof renderDashboard === 'function') renderDashboard();
   },
 
   toggleShuffle() {
@@ -301,6 +305,7 @@ async function qhPlayTrack(t,tracks) {
   // Canonical server playback
   const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
   const current=()=>qhLinkCurrent(epoch)&&authority===qhQueueAuthority&&ServerPlayback.outputTarget==='server';
+  qhSetPlaybackActionStatus('requested');
   try {
     await MichiAPI.playbackControl({
       command: 'play',
@@ -310,8 +315,10 @@ async function qhPlayTrack(t,tracks) {
     if(!current())return;
     await loadCanonicalPlaybackState();
     if(current())await loadCanonicalQueue();
+    if(current())qhSetPlaybackActionStatus('applied');
   } catch (err) {
     if(!current())return;
+    qhSetPlaybackActionStatus('rejected');
     showToast(t('common.error'),true,'common.error');
     if (err.message && err.message.includes('NO_OUTPUT_SELECTED')) {
       showOutputSelectorModal();
@@ -341,6 +348,7 @@ async function playPause() {
       qhBrowserPlayAttempts.delete(audio);audio.pause();
     }
     updatePlayButtons();
+    if (State.dashboard && typeof renderDashboard === 'function') renderDashboard();
     return;
   }
 
@@ -352,11 +360,14 @@ async function playPause() {
   if(ServerPlayback.playing===null){showToast(t('qh.service.unknown'),true,'qh.service.unknown');return;}
   const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
   const current=()=>qhLinkCurrent(epoch)&&authority===qhQueueAuthority&&ServerPlayback.outputTarget==='server';
+  qhSetPlaybackActionStatus('requested');
   try {
     await MichiAPI.playbackControl({ command: 'toggle' });
     if(current())await loadCanonicalPlaybackState();
+    if(current())qhSetPlaybackActionStatus('applied');
   } catch (err) {
     if(!current())return;
+    qhSetPlaybackActionStatus('rejected');
     showToast(t('common.error'),true,'common.error');
     if (err.message && err.message.includes('NO_OUTPUT_SELECTED')) {
       showOutputSelectorModal();
@@ -509,14 +520,87 @@ async function loadCanonicalQueue(){
   catch(_){if(current()){qhQueueSnapshot=null;State.queue=[];const label=$('#queue-authority-label');if(label)qhLocaleBind(label,'textContent',()=>t('qh.queue.server')+' (—)');qhQueueMessage('qh.queue.unavailable',true);}return false;}
 }
 function qhQueueTrackName(item,mode){const id=mode==='browser'?item.id:item.track_id;const track=mode==='browser'?item:(State.tracks?.find(x=>x.id===id)||State.allTracks?.find(x=>x.id===id));return typeof track?.title==='string'&&track.title.trim()?track.title:id||'—';}
+async function qhMoveQueueItem(idx,delta){
+  if(!canPerformProtectedAction()||qhQueueBusy||![-1,1].includes(delta))return false;
+  const targetIdx=idx+delta;
+  if(ServerPlayback.outputTarget==='browser'){
+    if(idx<0||targetIdx<0||idx>=BrowserPlayback.queue.length||targetIdx>=BrowserPlayback.queue.length)return false;
+    const arr=BrowserPlayback.queue;
+    const [moved]=arr.splice(idx,1);arr.splice(targetIdx,0,moved);
+    if(BrowserPlayback.currentIndex===idx)BrowserPlayback.currentIndex=targetIdx;
+    else if(BrowserPlayback.currentIndex===targetIdx)BrowserPlayback.currentIndex=idx;
+    if(!BrowserPlayback.shuffle)BrowserPlayback.originalQueue=[...arr];
+    BrowserPlayback.renderQueue();
+    return true;
+  }
+  const snap=qhQueueSnapshot;
+  if(!snap||idx<0||targetIdx<0||idx>=snap.items.length||targetIdx>=snap.items.length)return false;
+  const order=snap.items.map(x=>x.id);
+  const [moved]=order.splice(idx,1);order.splice(targetIdx,0,moved);
+  const operation={};qhQueueBusy=operation;
+  const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
+  const current=()=>epoch===qhLibraryEpoch&&authority===qhQueueAuthority&&qhQueueBusy===operation&&AuthSession.state==='authenticated'&&ServerPlayback.outputTarget==='server';
+  qhSetPlaybackActionStatus('requested');
+  try{
+    await MichiAPI.reorderQueue(order,snap.id);
+    if(!current())return false;
+    await loadCanonicalQueue();
+    if(current())qhSetPlaybackActionStatus('applied');
+    return true;
+  }catch(err){
+    if(current()){
+      qhSetPlaybackActionStatus('rejected');
+      await loadCanonicalQueue();
+      showToast(t(err?.status===409?'qh.queue.changed':'common.error'),true,err?.status===409?'qh.queue.changed':'common.error');
+    }
+    return false;
+  }finally{if(qhQueueBusy===operation)qhQueueBusy=null;}
+}
+function qhClearQueue(){
+  if(!canPerformProtectedAction()||qhQueueBusy)return;
+  const mode=ServerPlayback.outputTarget;
+  const hasItems=mode==='browser'?BrowserPlayback.queue.length>0:(qhQueueSnapshot?.items?.length>0);
+  if(!hasItems)return;
+  showModal(t('qh.queue.clear'),t('qh.queue.clear_confirm'),async()=>{
+    if(!canPerformProtectedAction())return;
+    if(ServerPlayback.outputTarget==='browser'){
+      qhStopBrowserAudio(true);State.currentTrack=null;qhResetShellPlayer();BrowserPlayback.renderQueue();updatePlaybackControlsUI();updatePlayButtons();
+      if(State.dashboard&&typeof renderDashboard==='function')renderDashboard();
+      return;
+    }
+    const snap=qhQueueSnapshot;if(!snap?.id)return;
+    qhSetPlaybackActionStatus('requested');
+    try{
+      await MichiAPI.deleteQueue(snap.id);
+      await loadCanonicalQueue();
+      await loadCanonicalPlaybackState();
+      qhSetPlaybackActionStatus('applied');
+    }catch(_){
+      qhSetPlaybackActionStatus('rejected');
+      showToast(t('common.error'),true,'common.error');
+    }
+  });
+}
 function renderQueue(items,currentIndex){
   const c=$('#queue-content');if(!c)return;if(typeof qhTransportRefresh==='function')qhTransportRefresh();const render=++qhQueueRender,epoch=qhLibraryEpoch,mode=ServerPlayback.outputTarget,snapshot=qhQueueSnapshot;
+  const clearBtn=$('#qh-queue-clear-btn');if(clearBtn)clearBtn.hidden=!Array.isArray(items)||!items.length||AuthSession.state!=='authenticated';
   const focused=c.contains(document.activeElement)?document.activeElement?.dataset?.qhQueueKey:null;
   c.replaceChildren();if(!Array.isArray(items)||!items.length){qhQueueMessage('queue_empty');return;}
-  items.forEach((item,idx)=>{const id=mode==='browser'?item.id:item.track_id, key=(mode==='browser'?idx+':'+id:item.id);const row=document.createElement('div');row.className='queue-item qh-queue-row'+(idx===currentIndex?' active':'');const name=document.createElement('span');name.className='qh-queue-name';name.textContent=qhQueueTrackName(item,mode);row.append(name);
-    if(idx===currentIndex){row.setAttribute('aria-current','true');const state=document.createElement('small');state.textContent=t('qh.queue.current');state.className='qh-queue-current';row.append(state);}
-    const b=document.createElement('button');b.type='button';b.className='btn btn-ghost qh-queue-jump';b.textContent=t('qh.queue.jump');b.setAttribute('aria-label',t('qh.queue.jump')+': '+name.textContent);b.dataset.qhQueueKey=key;
-    b.addEventListener('click',()=>{if(!b.isConnected||render!==qhQueueRender||epoch!==qhLibraryEpoch||mode!==ServerPlayback.outputTarget||!qhValidTrackId(id))return;void jumpToQueueItem(idx,mode==='browser'?id:snapshot);});row.append(b);c.append(row);if(focused===key)b.focus();});
+  items.forEach((item,idx)=>{const id=mode==='browser'?item.id:item.track_id, key=(mode==='browser'?idx+':'+id:item.id);const row=document.createElement('div');row.className='queue-item qh-queue-row'+(idx===currentIndex?' active':'');
+    const info=document.createElement('div');info.className='qh-queue-info';
+    const name=document.createElement('span');name.className='qh-queue-name';name.textContent=qhQueueTrackName(item,mode);info.append(name);
+    if(idx===currentIndex){row.setAttribute('aria-current','true');const state=document.createElement('small');state.textContent=t('qh.queue.current');state.className='qh-queue-current';info.append(state);}
+    row.append(info);
+    const hasIcon=typeof fluentIcon==='function';
+    const ctrls=document.createElement('div');ctrls.className='qh-queue-actions';
+    const up=document.createElement('button');up.type='button';up.className='btn btn-ghost qh-queue-move';up.disabled=idx===0;if(hasIcon){up.innerHTML=fluentIcon('arrow-down');up.firstElementChild?.classList.add('qh-icon-flip-y');}else up.textContent='^';up.setAttribute('aria-label',t('qh.queue.move_up')+': '+name.textContent);up.title=t('qh.queue.move_up');
+    up.addEventListener('click',()=>{if(up.isConnected&&render===qhQueueRender&&epoch===qhLibraryEpoch&&mode===ServerPlayback.outputTarget)void qhMoveQueueItem(idx,-1);});
+    const dn=document.createElement('button');dn.type='button';dn.className='btn btn-ghost qh-queue-move';dn.disabled=idx===items.length-1;if(hasIcon)dn.innerHTML=fluentIcon('arrow-down');else dn.textContent='v';dn.setAttribute('aria-label',t('qh.queue.move_down')+': '+name.textContent);dn.title=t('qh.queue.move_down');
+    dn.addEventListener('click',()=>{if(dn.isConnected&&render===qhQueueRender&&epoch===qhLibraryEpoch&&mode===ServerPlayback.outputTarget)void qhMoveQueueItem(idx,1);});
+    const b=document.createElement('button');b.type='button';b.className='btn btn-ghost qh-queue-jump';if(hasIcon)b.innerHTML=fluentIcon('play');else b.textContent=t('qh.queue.jump');b.setAttribute('aria-label',t('qh.queue.jump')+': '+name.textContent);b.title=t('qh.queue.jump');b.dataset.qhQueueKey=key;
+    b.addEventListener('click',()=>{if(!b.isConnected||render!==qhQueueRender||epoch!==qhLibraryEpoch||mode!==ServerPlayback.outputTarget||!qhValidTrackId(id))return;void jumpToQueueItem(idx,mode==='browser'?id:snapshot);});
+    b.addEventListener('keydown',e=>{if(e.altKey&&e.key==='ArrowUp'){e.preventDefault();void qhMoveQueueItem(idx,-1);}else if(e.altKey&&e.key==='ArrowDown'){e.preventDefault();void qhMoveQueueItem(idx,1);}});
+    ctrls.append(up,dn,b);row.append(ctrls);c.append(row);if(focused===key)b.focus();});
 }
 function qhRelabelQueue(){if(AuthSession.state!=='authenticated')return;if(ServerPlayback.outputTarget==='browser')BrowserPlayback.renderQueue();else if(qhQueueSnapshot){const label=$('#queue-authority-label');if(label)label.textContent=t('qh.queue.server')+' ('+qhQueueSnapshot.items.length+')';renderQueue(qhQueueSnapshot.items,qhQueueSnapshot.index);}}
 async function jumpToQueueItem(pos,expected,expectedIndex){
@@ -715,6 +799,7 @@ function updateNowPlaying(track) {
   }
   const dur = $('#np-duration');
   if (dur) dur.textContent = fmtDur(track.duration_ms);
+  qhRenderSignalTruth(track);
 }
 
 function updateMiniPlayer(track) {
@@ -734,77 +819,12 @@ function updateMiniPlayer(track) {
   qhRenderShell();
 }
 
-// K18 transport: relative navigation is a UI projection of the confirmed queue.
-// Browser seek/volume are local media controls, never a remote write or handoff.
-const qhTransportIntents=new WeakMap();
-const qhTransportEditing=new WeakSet();
-function qhTransportTarget(delta){
-  if(AuthSession.state!=='authenticated'||![-1,1].includes(delta)||qhQueueBusy||qhHandoffBusy||qhOutputBusy)return null;
-  if(ServerPlayback.outputTarget==='browser'){
-    const index=BrowserPlayback.currentIndex,items=BrowserPlayback.queue,track=BrowserPlayback.currentTrack;
-    if(!Number.isSafeInteger(index)||index<0||!track||items[index]?.id!==track.id||State.currentTrack?.id!==track.id)return null;
-    const pos=index+delta,item=items[pos];return qhValidTrackId(item?.id)?{pos,expected:item.id}:null;
-  }
-  const q=qhQueueSnapshot;
-  if(!q||q.version===undefined||ServerPlayback.playing===null||!Number.isSafeInteger(q.index)||q.items[q.index]?.track_id!==ServerPlayback.track_id)return null;
-  const pos=q.index+delta;return q.items[pos]?{pos,expected:q,index:q.index}:null;
-}
-function qhTransportAudio(){
-  const a=State.audio,track=State.currentTrack;
-  if(AuthSession.state!=='authenticated'||ServerPlayback.outputTarget!=='browser'||qhHandoffBusy||qhOutputBusy||!a||!track||!a.getAttribute?.('src'))return null;
-  return {audio:a,track,generation:AuthSession.generation,epoch:qhLibraryEpoch,src:a.getAttribute('src')};
-}
-function qhTransportSame(a,b){return !!a&&!!b&&a.audio===b.audio&&a.track===b.track&&a.generation===b.generation&&a.epoch===b.epoch&&a.src===b.src;}
-function qhTransportSeekable(a){
-  try{if(!a||!Number.isFinite(a.duration)||a.duration<=0||a.seekable?.length!==1)return null;
-    const min=a.seekable.start(0),max=Math.min(a.duration,a.seekable.end(0));return Number.isFinite(min)&&Number.isFinite(max)&&min>=0&&max>min?{min,max}:null;
-  }catch(_){return null;}
-}
-function qhTransportRefresh(){
-  // No API reads and no media creation; update only from observed state.
-  $$('[data-qh-step]').forEach(b=>{b.disabled=!qhTransportTarget(Number(b.dataset.qhStep));});
-  const context=qhTransportAudio(),a=context?.audio,seek=$('#qh-player-seek'),volume=$('#qh-player-volume'),panel=$('#qh-browser-volume'),display=$('#qh-player-progress'),range=qhTransportSeekable(a);
-  if(!seek||!volume||!panel||!display)return;
-  // Retain an invalid intent until the gesture ends. Deleting it here would let
-  // a later input event from the same drag acquire a different track/source.
-  for(const el of [seek,volume])if(qhTransportIntents.has(el)&&!qhTransportSame(qhTransportIntents.get(el),context)){qhTransportIntents.set(el,null);qhTransportEditing.delete(el);}
-  seek.hidden=seek.disabled=!range;display.hidden=!!range;
-  if(range){seek.min=String(range.min);seek.max=String(range.max);if(!qhTransportEditing.has(seek))seek.value=String(Math.max(range.min,Math.min(range.max,a.currentTime)));seek.setAttribute('aria-valuetext',fmtDur(Number(seek.value)*1000));}
-  else{seek.value='0';seek.removeAttribute('aria-valuetext');}
-  const valid=!!a&&Number.isFinite(a.volume)&&a.volume>=0&&a.volume<=1;panel.hidden=volume.disabled=!valid;
-  if(valid&&!qhTransportEditing.has(volume))volume.value=String(Math.round(a.volume*100));
-  const label=$('#qh-player-volume-value');if(label)label.textContent=valid?volume.value+'%':'—';
-}
-async function qhTransportStep(delta){
-  const target=qhTransportTarget(delta);if(!target||!canPerformProtectedAction())return;
-  try{const result=jumpToQueueItem(target.pos,target.expected,target.index);qhTransportRefresh();await result;}
-  finally{qhTransportRefresh();}
-}
-function qhCommitTransportValue(el){
-  if(!el||!['qh-player-seek','qh-player-volume'].includes(el.id)||el!==document.getElementById(el.id))return;
-  const intent=qhTransportIntents.get(el),context=qhTransportAudio(),value=Number(el.value);qhTransportIntents.delete(el);qhTransportEditing.delete(el);if(!el.disabled&&context&&canPerformProtectedAction()&&qhTransportSame(intent,context)&&Number.isFinite(value)){
-      try{if(el.id.endsWith('seek')){const range=qhTransportSeekable(context.audio);if(range&&value>=range.min&&value<=range.max){BrowserPlayback.lastPositionMs=Math.floor(value*1000);context.audio.currentTime=value;}}else if(value>=0&&value<=100)context.audio.volume=value/100;}catch(_){showToast(t('common.error'),true,'common.error');}
-    }qhTransportRefresh();
-}
-function qhTransportInit(){
-  for(const b of $$('[data-qh-step]')){if(b.dataset.qhTransportBound)continue;b.dataset.qhTransportBound='true';b.addEventListener('click',()=>qhTransportStep(Number(b.dataset.qhStep)));}
-  for(const id of ['#qh-player-seek','#qh-player-volume']){const el=$(id);if(!el||el.dataset.qhTransportBound)continue;el.dataset.qhTransportBound='true';
-    const begin=()=>{qhTransportEditing.delete(el);qhTransportIntents.set(el,el.disabled?null:qhTransportAudio());};
-    el.addEventListener('pointerdown',begin);
-    // A press/release without an input must not suspend normal progress updates.
-    el.addEventListener('pointerup',()=>{if(!qhTransportEditing.has(el)&&qhTransportSame(qhTransportIntents.get(el),qhTransportAudio()))qhTransportIntents.delete(el);});
-    el.addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(event.key))begin();});
-    el.addEventListener('input',()=>{const context=qhTransportAudio();if(el.disabled||!context)return;if(!qhTransportIntents.has(el))qhTransportIntents.set(el,context);if(!qhTransportSame(qhTransportIntents.get(el),context)){qhTransportIntents.set(el,null);qhTransportEditing.delete(el);qhTransportRefresh();return;}qhTransportEditing.add(el);if(id.endsWith('seek'))el.setAttribute('aria-valuetext',fmtDur(Number(el.value)*1000));else $('#qh-player-volume-value').textContent=el.value+'%';});
-    el.addEventListener('change',()=>qhCommitTransportValue(el));
-    for(const event of ['blur','pointercancel'])el.addEventListener(event,()=>{if(qhTransportIntents.has(el))qhTransportIntents.set(el,null);qhTransportEditing.delete(el);qhTransportRefresh();});
-  }
-  qhTransportRefresh();
-}
-
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhClearPlaybackProjection(){State.currentTrack=null;State.queue=[];}
 function qhResetPlaybackSession(){
   qhStopBrowserAudio(true);
+  qhSetPlaybackActionStatus(null);
+  qhRenderSignalTruth(null);
   Object.assign(ServerPlayback,{state:'unknown',playing:false,track_id:null,current_track:null,position_ms:0,duration_ms:0,shuffle:false,repeat:'off',outputTarget:'browser',remoteTargetName:null});
   ++qhPlaybackStateRead;
 }

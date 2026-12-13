@@ -84,6 +84,12 @@ const QH_STATIC_ACTIONS=Object.freeze({
   'show-section-history': function(event) { showSection('history'); },
   'show-section-chains': function(event) { showSection('chains'); },
   'toggle-navigation': function(event) { toggleNavigation(); },
+  'toggle-sidebar-collapse': function(event) { toggleSidebarCollapse(); },
+  'qh-library-mode-songs': function(event) { qhSwitchLibraryMode('songs'); },
+  'qh-library-mode-albums': function(event) { qhSwitchLibraryMode('albums'); },
+  'qh-reload-stale-catalog': function(event) { qhReloadStaleCatalog(); },
+  'qh-clear-queue': function(event) { qhClearQueue(); },
+  'inspect-aircat-push-session': function(event) { if (typeof inspectAirCatPushSession === 'function') inspectAirCatPushSession(); },
   'toggle-theme': function(event) { toggleTheme(); },
   'handle-scan': function(event) { handleScan(); },
   'discover-devices-false': function(event) { discoverDevices(false); },
@@ -202,7 +208,7 @@ function qhBindStaticActions(){
     authForm.addEventListener('submit',function(event){event.preventDefault();if(typeof submitAuth==='function')submitAuth();});
     qhStaticBound.set(authForm,new Set(['submit']));
   }
-  const settingsRail=document.querySelector('.settings-rail[role="tablist"]');
+  const settingsRail=document.querySelector('.settings-rail-nav[role="tablist"]');
   if(settingsRail&&!qhStaticBound.has(settingsRail)){
     settingsRail.addEventListener('keydown',function(event){
       const tabs=Array.from(settingsRail.querySelectorAll('[role="tab"]'));

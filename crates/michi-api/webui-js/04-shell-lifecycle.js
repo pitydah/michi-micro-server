@@ -118,6 +118,17 @@ function toggleNavigation(force) {
   if(!open && wasOpen && button?.getClientRects().length) button.focus();
 }
 
+function toggleSidebarCollapse(force) {
+  const next = typeof force === 'boolean' ? force : !document.body.classList.contains('sidebar-collapsed');
+  document.body.classList.toggle('sidebar-collapsed', next);
+  document.documentElement.dataset.sidebarCollapsed = next ? 'true' : 'false';
+  const btn = $('#sidebar-collapse-btn');
+  if (btn) btn.setAttribute('aria-expanded', String(!next));
+  try { localStorage.setItem('michi_sidebar_collapsed', next ? 'true' : 'false'); } catch (_) {}
+  const sel = $('#settings-sidebar-collapsed');
+  if (sel && !sel.disabled) sel.value = next ? 'true' : 'false';
+}
+
 // ── Navigation & Section Policy ─────────────────────────────────
 const SECTION_POLICY = {
   dashboard: 'public',
@@ -383,6 +394,12 @@ function init() {
   const flight = (async () => {
     try {
       setTheme(localStorage.getItem('michi_theme') || 'dark', false);
+      if (localStorage.getItem('michi_sidebar_collapsed') === 'true') {
+        document.body.classList.add('sidebar-collapsed');
+        document.documentElement.dataset.sidebarCollapsed = 'true';
+        const cbtn = $('#sidebar-collapse-btn');
+        if (cbtn) cbtn.setAttribute('aria-expanded', 'false');
+      }
       await loadI18n();
       updateServerUrlDisplay();
       showSection('dashboard');
