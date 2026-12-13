@@ -2336,6 +2336,7 @@ function qhInvalidateLiveAuth(){++_authEpoch;}
 let qhLibraryEpoch=0, qhLibraryRead=0, qhDashboardRead=0, qhDashboardState="idle",qhDashboardPending=false;
 function qhFmtInt(v) {
   if (!Number.isFinite(v)) return '—';
+  if (Math.abs(v) < 10000) return String(Math.trunc(v));
   try {
     const lang = typeof _currentLang === 'string' && _currentLang ? _currentLang : undefined;
     return new Intl.NumberFormat(lang).format(v);
