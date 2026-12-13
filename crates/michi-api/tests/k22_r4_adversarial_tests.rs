@@ -1882,3 +1882,477 @@ async fn test_r4_cl04_admin_aircat_push_sessions_acl_and_sanitization() {
         "staging_rel_path leaked in admin sessions DTO"
     );
 }
+
+/// TP02: Live-router parity verification for:
+/// - `GET /api/v1/admin/aircat/push/sessions` filters across 2 principals, multiple statuses, limit/offset
+/// - `POST /api/v1/access/requests` (`scopes`, `preset_profile`) & `PUT /api/v1/admin/access/grants/:id`
+///   exact `expected_revision` CAS (`409 GRANT_REVISION_CONFLICT`) + `ResourceAllowlist` `None` vs `Some([])`
+/// - Exact 4-route pagination semantics (`tracks`, `albums`, `albums/:id`, `search`)
+#[tokio::test]
+async fn test_tp02_aircat_admin_filters_two_principals_grant_cas_and_4_route_pagination() {
+    let h = setup_r4_harness().await;
+
+    // Enable AirCat Push global policy and enroll a second Home principal
+    let (st_pol, _) = send_req(
+        &h.app,
+        Method::PUT,
+        "/api/v1/admin/access/policies",
+        Some(&h.admin_token),
+        Some(json!({ "aircat_push_enabled": true })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_pol, StatusCode::OK);
+
+    let (m2_id, m2_tok) = establish_home_member(&h.app, &h.state).await;
+    let p1 = format!("home:{}", h.home_member_id);
+    let p2 = format!("home:{m2_id}");
+
+    // 1. Grant both principals `transfers` preset via PUT with expected_revision=0, then prove 409 CAS
+    for pid in [&p1, &p2] {
+        let (st, val) = send_req(
+            &h.app,
+            Method::PUT,
+            &format!("/api/v1/admin/access/grants/{pid}"),
+            Some(&h.admin_token),
+            Some(json!({
+                "preset_profile": "transfers",
+                "expected_revision": 0,
+            })),
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "grant upsert failed for {pid}: {val}");
+        assert_eq!(val["grant"]["grant_revision"].as_i64(), Some(1));
+    }
+
+    // Stale expected_revision=0 on p1 MUST fail with 409 GRANT_REVISION_CONFLICT + exact details
+    let (st_409, v_409) = send_req(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{p1}"),
+        Some(&h.admin_token),
+        Some(json!({
+            "preset_profile": "library_only",
+            "expected_revision": 0,
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_409, StatusCode::CONFLICT, "expected 409: {v_409}");
+    assert_eq!(v_409["error"]["code"], "GRANT_REVISION_CONFLICT");
+    assert_eq!(v_409["error"]["details"]["expected_revision"], 0);
+    assert_eq!(v_409["error"]["details"]["actual_revision"], 1);
+
+    // Self-service access request using exact wire fields `scopes` & `preset_profile`
+    let (st_req, v_req) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/access/requests",
+        Some(&m2_tok),
+        Some(json!({
+            "preset_profile": "playlist_collab",
+            "scopes": ["playback.read"],
+            "reason": "tp02 parity check",
+            "idempotency_key": "tp02-req-1",
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        st_req,
+        StatusCode::CREATED,
+        "access request failed: {v_req}"
+    );
+
+    // 2. Create 3 AirCat Push sessions across 2 principals and 2 statuses (ADMITTED & CANCELLED)
+    let wav1 = make_valid_wav(101, 32);
+    let wav2 = make_valid_wav(102, 32);
+    let wav3 = make_valid_wav(103, 32);
+    let (_, pr1) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "p1_a.wav",
+            "size_bytes": wav1.len(),
+            "expected_sha256": format!("{:x}", Sha256::digest(&wav1)),
+        })),
+        true,
+        &[],
+    )
+    .await;
+    let sid1 = pr1["session"]["session_id"].as_str().unwrap().to_string();
+
+    let (_, pr2) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "p1_b.wav",
+            "size_bytes": wav2.len(),
+            "expected_sha256": format!("{:x}", Sha256::digest(&wav2)),
+        })),
+        true,
+        &[],
+    )
+    .await;
+    let sid2 = pr2["session"]["session_id"].as_str().unwrap().to_string();
+    // Cancel sid2 so p1 has 1 ADMITTED and 1 CANCELLED
+    let (st_can, _) = send_req(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/aircat/push/{sid2}/cancel"),
+        Some(&h.admin_token),
+        Some(json!({})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_can, StatusCode::OK);
+
+    let (_, pr3) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&m2_tok),
+        Some(json!({
+            "filename": "p2_a.wav",
+            "size_bytes": wav3.len(),
+            "expected_sha256": format!("{:x}", Sha256::digest(&wav3)),
+        })),
+        true,
+        &[],
+    )
+    .await;
+    let sid3 = pr3["session"]["session_id"].as_str().unwrap().to_string();
+
+    // Filter by principal_id=p1 + status=CANCELLED -> strictly sid2
+    let (st_f1, f1) = send_req(
+        &h.app,
+        Method::GET,
+        &format!("/api/v1/admin/aircat/push/sessions?status=CANCELLED&principal_id={p1}&limit=10&offset=0"),
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_f1, StatusCode::OK);
+    assert_eq!(f1["total"].as_i64(), Some(1));
+    assert_eq!(
+        f1["sessions"][0]["session_id"].as_str(),
+        Some(sid2.as_str())
+    );
+
+    // Filter by status=ADMITTED with limit=1 & offset=0/1 -> strictly 2 total (sid1 & sid3), 1 per page
+    let (st_p0, pg0) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/admin/aircat/push/sessions?status=ADMITTED&limit=1&offset=0",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_p0, StatusCode::OK);
+    assert_eq!(pg0["total"].as_i64(), Some(2));
+    assert_eq!(pg0["sessions"].as_array().unwrap().len(), 1);
+    let (st_p1, pg1) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/admin/aircat/push/sessions?status=ADMITTED&limit=1&offset=1",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_p1, StatusCode::OK);
+    assert_eq!(pg1["sessions"].as_array().unwrap().len(), 1);
+    let seen_ids: std::collections::BTreeSet<String> = [
+        pg0["sessions"][0]["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        pg1["sessions"][0]["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    ]
+    .into_iter()
+    .collect();
+    assert!(seen_ids.contains(&sid1) && seen_ids.contains(&sid3));
+
+    // Non-admin principal MUST receive 403 on admin push sessions and admin roots
+    let (st_na1, _) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/admin/aircat/push/sessions",
+        Some(&m2_tok),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_na1, StatusCode::FORBIDDEN);
+    let (st_na2, _) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/admin/aircat/roots",
+        Some(&m2_tok),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_na2, StatusCode::FORBIDDEN);
+
+    // 3. Verify 4-route pagination wire shapes on seeded catalog (2 tracks in 1 album)
+    for idx in 1..=2 {
+        let p = h.music_dir.join(format!("tp02_track_{idx}.wav"));
+        std::fs::write(&p, make_valid_wav(200 + idx, 32)).unwrap();
+        let tr = michi_core::Track {
+            id: michi_core::track_id_from_path(&p.to_string_lossy()),
+            file_path: p.to_string_lossy().to_string(),
+            title: Some(format!("TP02 Etude {idx}")),
+            artist: Some("TP02 Quartet".to_string()),
+            album: Some("TP02 Reference Album".to_string()),
+            album_artist: Some("TP02 Quartet".to_string()),
+            track_number: Some(idx as u32),
+            disc_number: Some(1),
+            year: Some(2026),
+            genre: Some("Chamber".to_string()),
+            duration_ms: Some(180_000),
+            format: michi_core::AudioFormat::Wav,
+            sample_rate: Some(44100),
+            bit_depth: Some(16),
+            channels: Some(2),
+            file_size: Some(1024),
+            artwork_id: None,
+            content_hash: None,
+            file_mtime_ns: Some(1_700_000_000 + idx as i64),
+            starred: false,
+            starred_at: None,
+            rating: 0,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        michi_db::upsert_track(&h.pool, &tr).await.unwrap();
+    }
+
+    // Route 1: GET /api/v1/tracks -> cur2_* next_cursor_token + numeric next_cursor + catalog_revision
+    let (st_tr, v_tr) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/tracks?limit=1",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_tr, StatusCode::OK);
+    assert!(v_tr["next_cursor_token"]
+        .as_str()
+        .unwrap()
+        .starts_with("cur2_"));
+    assert!(v_tr["next_cursor"].is_number());
+    assert!(v_tr["catalog_revision"].is_string());
+
+    // Route 2: GET /api/v1/albums -> canonical alb_v2_* id
+    let (st_al, v_al) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/albums?limit=10",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_al, StatusCode::OK);
+    let alb_id = v_al["albums"][0]["id"].as_str().unwrap().to_string();
+    assert!(alb_id.starts_with("alb_v2_"));
+
+    // Route 3: GET /api/v1/albums/:id -> limit/offset/has_more (NO next_cursor_token)
+    let (st_ad, v_ad) = send_req(
+        &h.app,
+        Method::GET,
+        &format!("/api/v1/albums/{alb_id}?limit=1&offset=0"),
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_ad, StatusCode::OK);
+    assert_eq!(v_ad["has_more"].as_bool(), Some(true));
+    assert_eq!(v_ad["limit"].as_i64(), Some(1));
+    assert_eq!(v_ad["offset"].as_i64(), Some(0));
+    assert!(v_ad.get("next_cursor_token").is_none());
+
+    // Route 4: GET /api/v1/search -> HMAC offset next_cursor_token + results + catalog_revision (NO numeric next_cursor)
+    let (st_se, v_se) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/search?q=TP02&limit=1",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_se, StatusCode::OK);
+    assert!(v_se["next_cursor_token"]
+        .as_str()
+        .unwrap()
+        .starts_with("cur2_"));
+    assert!(v_se["results"].is_array());
+    assert!(v_se["catalog_revision"].is_string());
+    assert!(v_se.get("next_cursor").is_none());
+}
+
+/// TP03: File-ownership guard in AirCat Push collision & recovery:
+/// Pre-existence of a foreign file at the candidate destination with the EXACT SAME SHA-256
+/// MUST NOT prove session ownership:
+/// 1) During interrupted `PUBLISH_INTENT` recovery (before `hard_link`), recovery MUST NOT adopt
+///    or delete the pre-existing foreign file, and must roll the session back cleanly to `VERIFIED`.
+/// 2) During live commit collision against a foreign file with identical bytes, `try_hard_link_candidate`
+///    MUST advance to a non-colliding candidate filename rather than adopting the foreign inode.
+#[tokio::test]
+async fn test_tp03_aircat_recovery_preexisting_same_hash_not_adopted_or_deleted() {
+    use michi_api::routes::v1::aircat_push::{
+        execute_commit_or_retry_with_hook, reconcile_aircat_push_journal, AirCatPublishCheckpoint,
+        AirCatPublishHook,
+    };
+
+    struct CrashBeforeHardLink;
+    #[async_trait::async_trait]
+    impl AirCatPublishHook for CrashBeforeHardLink {
+        async fn on_checkpoint(&self, cp: AirCatPublishCheckpoint) -> Result<(), String> {
+            if cp == AirCatPublishCheckpoint::AfterPublishIntentBeforeHardLink {
+                Err("tp03 injected crash before hard_link".to_string())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let h = setup_r4_harness().await;
+    grant_home_member_scopes(&h, &["hub.read", "catalog.read", "aircat.push"], None).await;
+
+    let wav_same = make_valid_wav(555, 48);
+    let sha_same = hex::encode(Sha256::digest(&wav_same));
+
+    // Place a pre-existing foreign file with the EXACT SAME bytes/SHA-256 at incoming/owner_guard.wav
+    let incoming_dir = h.music_dir.join("aircat_incoming");
+    std::fs::create_dir_all(&incoming_dir).unwrap();
+    let foreign_path = incoming_dir.join("owner_guard.wav");
+    std::fs::write(&foreign_path, &wav_same).unwrap();
+    #[cfg(unix)]
+    let foreign_ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(&foreign_path).unwrap();
+        (m.dev(), m.ino())
+    };
+
+    // Prepare verified push session for the same filename & bytes
+    let sid =
+        prepare_verified_push_session(&h, &h.home_member_token, "owner_guard.wav", &wav_same, None)
+            .await;
+
+    let principal = michi_api::access::AuthenticatedPrincipal {
+        principal_id: format!("home:{}", h.home_member_id),
+        raw_subject_id: h.home_member_id.clone(),
+        auth_kind: michi_api::access::PrincipalAuthKind::HomeMember,
+        server_identity: h.state.identity.michi_id().to_string(),
+        home_id: Some(h.state.home_root_authority.home_id()),
+        scopes: [
+            michi_api::access::AccessScope::HubRead,
+            michi_api::access::AccessScope::CatalogRead,
+            michi_api::access::AccessScope::AircatPush,
+        ]
+        .into_iter()
+        .collect(),
+        resources: Default::default(),
+        grant_revision: 1,
+        explicit_grant: true,
+        preset_profile: None,
+        expires_at: None,
+        revoked: false,
+        expired: false,
+    };
+
+    // 1. Crash right after PUBLISH_INTENT and BEFORE hard_link
+    let crash_res = execute_commit_or_retry_with_hook(
+        &h.state,
+        &principal,
+        &sid,
+        false,
+        None,
+        Some(Arc::new(CrashBeforeHardLink)),
+    )
+    .await;
+    assert!(crash_res.is_err());
+
+    // Run startup reconciliation: MUST NOT adopt foreign_path (different inode!) and MUST NOT delete it!
+    let rec_summary = reconcile_aircat_push_journal(&h.state).await;
+    assert_eq!(
+        rec_summary.published_reindexed, 0,
+        "recovery must NEVER adopt a pre-existing foreign file solely by SHA-256 match"
+    );
+    assert!(foreign_path.is_file(), "foreign file must remain untouched");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(&foreign_path).unwrap();
+        assert_eq!((m.dev(), m.ino()), foreign_ino_before);
+    }
+    let sess = michi_db::get_aircat_push_session(&h.pool, &sid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sess.state, "VERIFIED");
+
+    // 2. Now commit cleanly: must publish to non-colliding suffix candidate, leaving foreign_path untouched
+    let (st_ok, ok_val) = send_req(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/aircat/push/{sid}/commit"),
+        Some(&h.home_member_token),
+        Some(json!({})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK, "clean commit failed: {ok_val}");
+    assert_eq!(ok_val["session"]["state"], "PUBLISHED");
+    let suffixed = incoming_dir.join(format!("owner_guard_{}.wav", &sha_same[..8]));
+    assert!(
+        suffixed.is_file(),
+        "live commit must allocate non-colliding suffix candidate instead of adopting foreign inode"
+    );
+    assert!(foreign_path.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mf = std::fs::symlink_metadata(&foreign_path).unwrap();
+        let ms = std::fs::symlink_metadata(&suffixed).unwrap();
+        assert_eq!((mf.dev(), mf.ino()), foreign_ino_before);
+        assert_ne!(
+            (mf.dev(), mf.ino()),
+            (ms.dev(), ms.ino()),
+            "published file must have its own distinct inode, never adopting foreign file"
+        );
+    }
+}

@@ -136,3 +136,96 @@ fn test_r3_b04_single_contractual_truth_zero_drift() {
         "deny"
     );
 }
+
+#[test]
+fn test_tp02_handoff_and_webui_preset_scope_parity() {
+    let root = repo_root();
+    let handoff = std::fs::read_to_string(root.join("docs/k22-r4/K22_R4_MOBILE_HANDOFF.md"))
+        .expect("read K22_R4_MOBILE_HANDOFF.md");
+    let webui_js =
+        std::fs::read_to_string(root.join("crates/michi-api/webui-js/08b-link-msh-access.js"))
+            .expect("read 08b-link-msh-access.js");
+
+    // 1. Every canonical PresetProfile::expand_scopes() must match BOTH the WebUI constant
+    //    AND the Mobile handoff bullet list verbatim (no invented or omitted scopes).
+    for preset in PresetProfile::ALL {
+        let name = preset.as_str();
+        let expected: BTreeSet<String> = preset
+            .expand_scopes()
+            .iter()
+            .map(|s| s.as_str().to_string())
+            .collect();
+
+        // Parse WebUI line: `<name>: ['a', 'b', ...]`
+        let js_prefix = format!("  {name}: [");
+        let js_line = webui_js
+            .lines()
+            .find(|l| l.starts_with(&js_prefix))
+            .unwrap_or_else(|| panic!("missing WebUI preset line for {name}"));
+        let js_inner = js_line
+            .split('[')
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .expect("array literal in WebUI preset");
+        let js_scopes: BTreeSet<String> = js_inner
+            .split(',')
+            .map(|tok| tok.trim().trim_matches('\'').trim_matches('"').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        assert_eq!(
+            js_scopes, expected,
+            "WebUI QH_MSH_PRESET_SCOPES[{name}] drifted from Rust PresetProfile::expand_scopes()"
+        );
+
+        // Parse Handoff line: `  - `<name>`: `s1`, `s2`, ...`
+        let doc_prefix = format!("  - `{name}`: ");
+        let doc_line = handoff
+            .lines()
+            .find(|l| l.starts_with(&doc_prefix))
+            .unwrap_or_else(|| panic!("missing handoff preset line for {name}"));
+        let doc_scopes: BTreeSet<String> = doc_line[doc_prefix.len()..]
+            .split(',')
+            .map(|tok| tok.trim().trim_matches('`').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        assert_eq!(
+            doc_scopes, expected,
+            "K22_R4_MOBILE_HANDOFF.md preset '{name}' drifted from Rust PresetProfile::expand_scopes()"
+        );
+    }
+
+    // 2. Reject previously drifted field/query/scope names in Mobile handoff
+    for forbidden in [
+        "owner_principal_id",
+        "expected_grant_revision",
+        "requested_scopes",
+        "requested_preset",
+        "`queue.read`",
+        "`library.read`",
+        "`playlists.write`",
+    ] {
+        assert!(
+            !handoff.contains(forbidden),
+            "K22_R4_MOBILE_HANDOFF.md must not contain drifted identifier {forbidden}"
+        );
+    }
+
+    // 3. Require exact wire parameter and 4-route pagination documentation
+    for required in [
+        "`status`, `principal_id`, `limit`",
+        "\"expected_revision\"",
+        "`CreateAccessRequestBody`",
+        "GET /api/v1/tracks",
+        "GET /api/v1/albums`",
+        "GET /api/v1/albums/:id",
+        "GET /api/v1/search",
+        "AMBIGUOUS_ALBUM_ALIAS",
+        "STALE_CURSOR",
+        "Non-Admin Root Discovery Limit",
+    ] {
+        assert!(
+            handoff.contains(required),
+            "K22_R4_MOBILE_HANDOFF.md missing required wire truth {required}"
+        );
+    }
+}
