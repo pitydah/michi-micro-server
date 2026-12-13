@@ -48,6 +48,8 @@ pub async fn hub_summary_handler(
         .unwrap_or(0);
 
     let snap = state.playback_engine.snapshot().await.ok();
+    let aircat_ready =
+        !state.home_root_authority.home_id().is_empty() && state.is_aircat_tls_ready().await;
     let disabled = state.disabled_modules.read().await;
     let services = serde_json::json!({
         "playback": !disabled.contains("playback"),
@@ -55,14 +57,21 @@ pub async fn hub_summary_handler(
         "stream": !disabled.contains("stream"),
         "scan": !disabled.contains("scan"),
         "backup": !disabled.contains("backup"),
-        "aircat": !state.home_root_authority.home_id().is_empty(),
+        "aircat": aircat_ready,
     });
     drop(disabled);
+
+    // Sanitized storage root aliases (NEVER expose physical host paths!)
+    let storage_roots = crate::routes::v1::aircat_push::describe_destination_roots(&state);
+    let import_writable_available = storage_roots
+        .iter()
+        .any(|r| r.get("writable").and_then(|v| v.as_bool()) == Some(true));
 
     Ok(Json(serde_json::json!({
         "schema": "michi.hub.summary.v1",
         "service": "michi-micro-server",
         "version": state.config.version(),
+        "platform": state.config.deployment_platform,
         "server_identity": state.identity.michi_id(),
         "uptime_secs": state.started_at.elapsed().as_secs(),
         "caller_principal_id": principal.principal_id,
@@ -70,6 +79,11 @@ pub async fn hub_summary_handler(
             "total_tracks": total_tracks,
             "total_playlists": total_playlists,
             "catalog_revision": catalog_revision,
+        },
+        "storage": {
+            "root_count": storage_roots.len(),
+            "import_writable_available": import_writable_available,
+            "roots": storage_roots,
         },
         "playback": {
             "playing": snap.as_ref().map(|s| s.is_playing()).unwrap_or(false),
@@ -99,22 +113,28 @@ pub async fn activity_my_handler(
                 )
             })?;
 
-    let aircat_pushes: Vec<serde_json::Value> = push_sessions
-        .into_iter()
-        .map(|s| {
-            serde_json::json!({
-                "session_id": s.session_id,
-                "state": s.state,
-                "filename": s.safe_filename,
-                "declared_size_bytes": s.declared_size_bytes,
-                "received_bytes": s.received_bytes,
-                "published_track_id": s.published_track_id,
-                "error_code": s.error_code,
-                "created_at": s.created_at,
-                "updated_at": s.updated_at,
-            })
-        })
-        .collect();
+    let mut aircat_pushes: Vec<serde_json::Value> = Vec::with_capacity(push_sessions.len());
+    for s in push_sessions {
+        let ext = michi_db::get_aircat_push_session_ext(&state.db, &s.session_id)
+            .await
+            .ok()
+            .flatten();
+        aircat_pushes.push(serde_json::json!({
+            "session_id": s.session_id,
+            "state": s.state,
+            "index_state": ext.as_ref().map(|e| e.index_state.as_str()).unwrap_or("NONE"),
+            "destination_root_id": ext.as_ref().map(|e| e.destination_root_id.as_str()).unwrap_or("default"),
+            "receipt_id": ext.as_ref().and_then(|e| e.receipt_id.as_deref()),
+            "can_retry": s.state == "IMPORT_PENDING",
+            "filename": s.safe_filename,
+            "declared_size_bytes": s.declared_size_bytes,
+            "received_bytes": s.received_bytes,
+            "published_track_id": s.published_track_id,
+            "error_code": s.error_code,
+            "created_at": s.created_at,
+            "updated_at": s.updated_at,
+        }));
+    }
 
     let sync_rows = sqlx::query_as::<_, (String, String, String, i64, i64, String, String)>(
         "SELECT id, filename, status, file_size, total_chunks, created_at, updated_at
@@ -228,6 +248,7 @@ pub struct UpdateSafeSettingsBody {
 /// paths, or unknown fields is rejected fail-closed with `403 FIELD_NOT_DELEGATABLE`.
 pub async fn update_safe_settings_handler(
     State(state): State<AppState>,
+    Extension(principal): Extension<AuthenticatedPrincipal>,
     headers: HeaderMap,
     Json(body): Json<UpdateSafeSettingsBody>,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
@@ -255,6 +276,15 @@ pub async fn update_safe_settings_handler(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().trim_matches('"').to_string())
         .filter(|s| !s.is_empty());
+    if let (Some(ref h), Some(ref b)) = (&if_match, &body.expected_revision) {
+        if h != b {
+            return Err(v1_error(
+                StatusCode::BAD_REQUEST,
+                "CONFLICTING_REVISION_PRECONDITION",
+                "If-Match header conflicts with expected_revision body field",
+            ));
+        }
+    }
     let expected_rev = if_match.or(body.expected_revision).ok_or_else(|| {
         v1_error(
             StatusCode::PRECONDITION_REQUIRED,
@@ -265,6 +295,14 @@ pub async fn update_safe_settings_handler(
 
     let lock = state.get_module_transition_lock(CONFIG_WRITE_LOCK).await;
     let _guard = lock.lock().await;
+
+    // R3-A02 / R3-B02 mutation fence: re-validate live revocation inside CONFIG_WRITE_LOCK
+    let _fresh = crate::auth::revalidate_principal_at_mutation_boundary(
+        &state,
+        &principal,
+        crate::access::AccessScope::SettingsWriteSafe,
+    )
+    .await?;
 
     let mut cfg = read_config_snapshot(&state.config)?;
     let current_snap = safe_settings_snapshot(&cfg);
@@ -296,11 +334,14 @@ pub async fn update_safe_settings_handler(
                         "language must be string",
                     )
                 })?;
-                if !matches!(s, "en" | "es") {
+                if !matches!(
+                    s,
+                    "en" | "es" | "de" | "fr" | "it" | "ja" | "pt" | "ru" | "zh"
+                ) {
                     return Err(v1_error(
                         StatusCode::BAD_REQUEST,
                         "INVALID_FIELD",
-                        "language must be 'en' or 'es'",
+                        "language must be one of the 9 supported locales (en, es, de, fr, it, ja, pt, ru, zh)",
                     ));
                 }
                 cfg.language = s.to_string();

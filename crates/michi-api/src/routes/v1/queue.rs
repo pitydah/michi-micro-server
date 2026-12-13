@@ -155,11 +155,132 @@ pub struct QueueItemsBody {
     pub queue_id: Option<Uuid>,
     pub expected_queue_version: Option<u64>,
     pub server_boot_id: Option<Uuid>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+}
+
+async fn run_queue_idempotent<F, Fut>(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    principal: Option<&crate::access::AuthenticatedPrincipal>,
+    namespace: &str,
+    body_operation_id: Option<&str>,
+    payload_canonical: serde_json::Value,
+    op: F,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<
+        Output = Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>,
+    >,
+{
+    let verified_principal = if let Some(p) = principal {
+        Some(
+            crate::auth::revalidate_principal_at_mutation_boundary(
+                state,
+                p,
+                crate::access::AccessScope::QueueWrite,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    let op_id =
+        crate::playback_queue::extract_and_validate_idempotency_key(headers, body_operation_id)?;
+    let mut guard = if let Some(ref key) = op_id {
+        let Some(ref p) = verified_principal else {
+            return Err(v1_error(
+                StatusCode::UNAUTHORIZED,
+                "AUTH_REQUIRED",
+                "idempotent queue mutation requires an authenticated principal",
+            ));
+        };
+        use sha2::{Digest, Sha256};
+        let hash = hex::encode(Sha256::digest(
+            serde_json::to_vec(&payload_canonical).unwrap_or_default(),
+        ));
+        let server_identity = state.identity.michi_id().to_string();
+        match state
+            .queue_coordinator
+            .begin_idempotent_operation(
+                &state.db,
+                &p.principal_id,
+                &server_identity,
+                namespace,
+                key,
+                &hash,
+            )
+            .await?
+        {
+            crate::playback_queue::IdempotencyBeginOutcome::Replay(st, val) => {
+                if st.is_success() {
+                    return Ok(Json(val));
+                }
+                return Err((st, Json(val)));
+            }
+            crate::playback_queue::IdempotencyBeginOutcome::Acquired(g) => Some(g),
+        }
+    } else {
+        None
+    };
+
+    if let Some(ref mut g) = guard {
+        g.mark_mutation_started();
+    }
+
+    match op().await {
+        Ok(Json(mut val)) => {
+            if let (Some(key), Some(g)) = (op_id, guard) {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("operation_id".to_string(), serde_json::json!(key));
+                    obj.insert("idempotent_replay".to_string(), serde_json::json!(false));
+                }
+                g.commit("APPLIED", StatusCode::OK, &val).await;
+            }
+            Ok(Json(val))
+        }
+        Err((st, Json(err_val))) => {
+            if let Some(g) = guard {
+                g.commit("REJECTED", st, &err_val).await;
+            }
+            Err((st, Json(err_val)))
+        }
+    }
 }
 
 pub async fn queue_items_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(body): Json<QueueItemsBody>,
+) -> Result<Json<serde_json::value::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let payload_canon = serde_json::json!({
+        "track_ids": body.track_ids,
+        "position": body.position,
+        "after_item_id": body.after_item_id,
+        "queue_id": body.queue_id,
+        "expected_queue_version": body.expected_queue_version,
+        "server_boot_id": body.server_boot_id,
+    });
+    let op_id = body.operation_id.clone();
+    let state_clone = state.clone();
+    run_queue_idempotent(
+        &state,
+        &headers,
+        principal.as_ref().map(|p| &p.0),
+        "queue.items.add",
+        op_id.as_deref(),
+        payload_canon,
+        move || queue_items_execute(state_clone, body),
+    )
+    .await
+}
+
+async fn queue_items_execute(
+    state: AppState,
+    body: QueueItemsBody,
 ) -> Result<Json<serde_json::value::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("playback") {
         return Err(v1_error(
@@ -497,11 +618,41 @@ pub struct QueueJumpBody {
     pub position_ms: Option<u64>,
     pub expected_queue_version: Option<u64>,
     pub server_boot_id: Option<Uuid>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
 }
 
 pub async fn queue_jump_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(body): Json<QueueJumpBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let payload_canon = serde_json::json!({
+        "queue_id": body.queue_id,
+        "queue_item_id": body.queue_item_id,
+        "index": body.index,
+        "position_ms": body.position_ms,
+        "expected_queue_version": body.expected_queue_version,
+        "server_boot_id": body.server_boot_id,
+    });
+    let op_id = body.operation_id.clone();
+    let state_clone = state.clone();
+    run_queue_idempotent(
+        &state,
+        &headers,
+        principal.as_ref().map(|p| &p.0),
+        "queue.jump",
+        op_id.as_deref(),
+        payload_canon,
+        move || queue_jump_execute(state_clone, body),
+    )
+    .await
+}
+
+async fn queue_jump_execute(
+    state: AppState,
+    body: QueueJumpBody,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("playback") {
         return Err(v1_error(
@@ -962,11 +1113,39 @@ pub struct QueueReorderBody {
     pub queue_id: Option<Uuid>,
     pub expected_queue_version: Option<u64>,
     pub server_boot_id: Option<Uuid>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
 }
 
 pub async fn queue_reorder_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(body): Json<QueueReorderBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let payload_canon = serde_json::json!({
+        "item_ids": body.item_ids,
+        "queue_id": body.queue_id,
+        "expected_queue_version": body.expected_queue_version,
+        "server_boot_id": body.server_boot_id,
+    });
+    let op_id = body.operation_id.clone();
+    let state_clone = state.clone();
+    run_queue_idempotent(
+        &state,
+        &headers,
+        principal.as_ref().map(|p| &p.0),
+        "queue.reorder",
+        op_id.as_deref(),
+        payload_canon,
+        move || queue_reorder_execute(state_clone, body),
+    )
+    .await
+}
+
+async fn queue_reorder_execute(
+    state: AppState,
+    body: QueueReorderBody,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("playback") {
         return Err(v1_error(
@@ -1154,8 +1333,33 @@ pub async fn queue_reorder_handler(
 
 pub async fn clear_queue_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Path(queue_id): Path<Uuid>,
     Query(precond): Query<QueuePreconditionsQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let payload_canon = serde_json::json!({
+        "queue_id": queue_id,
+        "expected_queue_version": precond.expected_queue_version,
+        "server_boot_id": precond.server_boot_id,
+    });
+    let state_clone = state.clone();
+    run_queue_idempotent(
+        &state,
+        &headers,
+        principal.as_ref().map(|p| &p.0),
+        "queue.clear",
+        None,
+        payload_canon,
+        move || clear_queue_execute(state_clone, queue_id, precond),
+    )
+    .await
+}
+
+async fn clear_queue_execute(
+    state: AppState,
+    queue_id: Uuid,
+    precond: QueuePreconditionsQuery,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("playback") {
         return Err(v1_error(

@@ -1522,6 +1522,29 @@ async fn test_three_way_integration_e2e_flow() {
     let device_token = confirm_json["token"].as_str().unwrap();
     assert!(!device_token.is_empty());
 
+    // R3-B01: Explicitly grant remote_control + queue.write + output.control to the paired mobile device
+    let paired_dev_id = state
+        .token_store
+        .validate(device_token, michi_link::auth::TokenType::Device)
+        .await
+        .unwrap();
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("device:{paired_dev_id}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "pin_device".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","playback.control","queue.write","output.read","output.control"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("remote_control".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
     // 5. Register an active receiver endpoint into Micro Server
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1833,6 +1856,39 @@ async fn test_frontend_cache_control_headers() {
     assert!(
         js_cc.contains("no-cache"),
         "/static/app.js Cache-Control must contain no-cache (got: {js_cc})"
+    );
+    let js_etag = js_res
+        .headers()
+        .get("etag")
+        .and_then(|h| h.to_str().ok())
+        .expect("/static/app.js must emit strong ETag (R3-D05)")
+        .to_string();
+    assert_eq!(
+        js_res.headers().get("vary").and_then(|h| h.to_str().ok()),
+        Some("Accept-Encoding")
+    );
+
+    // 5. R3-D05: Conditional revalidation returns 304 Not Modified with ETag + Vary: Accept-Encoding
+    let js_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/static/app.js")
+                .header("If-None-Match", &js_etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(js_304.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        js_304.headers().get("etag").and_then(|h| h.to_str().ok()),
+        Some(js_etag.as_str())
+    );
+    assert_eq!(
+        js_304.headers().get("vary").and_then(|h| h.to_str().ok()),
+        Some("Accept-Encoding")
     );
 
     // 5. /api/v1/settings returns deployment_platform and commit

@@ -739,6 +739,9 @@ jobs:
             --verify-junit target/release-evidence/junit-browser-e2e-k21.xml
           python3 -O scripts/verify_webui_k22_main.py \
             --verify-junit target/release-evidence/junit-browser-e2e-k21.xml
+          python3 scripts/test_webui_k22_r4_journeys.py \
+            --server-bin ./target/debug/michi-server \
+            --out target/release-evidence/k22-r4/webui_journeys_r4.json
       - name: Record release evidence
         if: always()
         run: |
@@ -819,6 +822,8 @@ jobs:
           CHROMIUM_BIN="$(python3 -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
           LOGS_DIR="${RUNNER_TEMP}/webui-k19-48-gates"
           rm -rf "${LOGS_DIR}"
+          python3 scripts/verify_k22_r4_certification.py --self-test
+          python3 -O scripts/verify_k22_r4_certification.py --self-test
           python3 scripts/verify_webui_k22_main.py --self-test
           python3 -O scripts/verify_webui_k22_main.py --self-test
           python3 scripts/verify_webui_k21_main.py --self-test

@@ -1,0 +1,86 @@
+{
+  "schema": "michi.k22_r4.inherited_obligations.v1",
+  "note": "Preserves R2 (W/I/MSH/C, 100 each) and R3 (100) independent denominators; never summed. Reopened items closed in K22-R4 with concrete commit/CI evidence; external blockers preserved honestly.",
+  "reopened_at_r4_start": {
+    "r3_criteria": [
+      "R3-T112",
+      "R3-T113",
+      "R3-T115",
+      "R3-T116",
+      "R3-T127",
+      "R3-T129",
+      "R3-T131"
+    ],
+    "r3_tickets": [
+      "R3-A04",
+      "R3-A05",
+      "R3-B01",
+      "R3-B04",
+      "R3-C01",
+      "R3-D05",
+      "R3-D06",
+      "R3-E01",
+      "R3-E02",
+      "R3-E04"
+    ],
+    "r2_tickets": [
+      "C03",
+      "C04",
+      "C05",
+      "I08"
+    ],
+    "r4_resolution_status": "VERIFIED_LOCAL_PENDING_FINAL_CI_MERGE",
+    "r4_closure_commits": [
+      "dd1432c",
+      "7b2da7d",
+      "4751c8a",
+      "d3a11de",
+      "5b7495a",
+      "ab083d6",
+      "4d1292b",
+      "a966bc4",
+      "7471ff1",
+      "acd83b8"
+    ]
+  },
+  "r2_tracks_snapshot": {
+    "W": {
+      "denominator": 100,
+      "r3_claimed_verified": 100,
+      "r4_recomputed_verified": 100
+    },
+    "I": {
+      "denominator": 100,
+      "r3_claimed_verified": 94,
+      "r4_recomputed_verified": 94,
+      "external_unclosed": [
+        "SB01_SIGNOFF_PENDING",
+        "H20_PHYSICAL_NO_GO"
+      ]
+    },
+    "MSH": {
+      "denominator": 100,
+      "r3_claimed_verified": 100,
+      "r4_recomputed_verified": 100,
+      "client_adoption_status": "MOBILE_MSH=BLOCKED_CLIENT"
+    },
+    "C": {
+      "denominator": 100,
+      "r3_claimed_verified": 78,
+      "r4_recomputed_verified": 92,
+      "external_unclosed": [
+        "H20_PHYSICAL_NO_GO",
+        "NATIVE_SAFARI_NOT_RUN_EXTERNAL_PLATFORM"
+      ]
+    }
+  },
+  "r3_snapshot": {
+    "denominator": 100,
+    "r3_claimed_verified": 97,
+    "r4_recomputed_verified": 97
+  },
+  "r4_snapshot": {
+    "denominator": 100,
+    "verified_points": 95
+  }
+}

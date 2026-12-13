@@ -28,6 +28,9 @@
                 <span class="sub">Micro Server</span>
                 <span class="ver" id="sidebar-ver">--</span>
             </div>
+            <button type="button" class="icon-btn qh-sidebar-collapse-btn" id="sidebar-collapse-btn" aria-label="Toggle sidebar" aria-expanded="true" title="Toggle sidebar" data-i18n-label="qh.ui.sidebar_toggle" data-i18n-title="qh.ui.sidebar_toggle" data-qh-click="toggle-sidebar-collapse">
+                <span class="ui-icon fluent-menu" aria-hidden="true"></span>
+            </button>
         </div>
         <nav class="sidebar-nav" aria-label="Sections" data-i18n-label="qh.ui.nav">
             <div class="nav-section">
@@ -123,13 +126,7 @@
 
         <!-- Dashboard -->
         <section class="section-page" id="page-dashboard">
-            <div class="hero hero-dashboard listening-stage">
-                <div class="hero-atmosphere" aria-hidden="true">
-                    <div class="hero-equalizer">
-                        <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
-                    </div>
-                    <div class="hero-rings"><span></span><span></span><span></span></div>
-                </div>
+            <div class="hero hero-dashboard listening-stage" data-qh-hero-state="idle">
                 <picture class="hero-cat-media">
                     <img src="/static/assets/michi-hero-cat.webp?v=__MICHI_ASSET_HASH__" alt="" width="1600" height="800" fetchpriority="high" decoding="async">
                 </picture>
@@ -173,9 +170,18 @@
             </div>
             <div class="section">
                 <div class="qh-library-toolbar">
+                    <div class="tabs qh-library-view-tabs" id="qh-library-view-tabs" role="tablist" aria-label="Library" data-i18n-label="nav.library">
+                        <button type="button" class="tab active" id="qh-lib-tab-songs" role="tab" aria-selected="true" tabindex="0" data-qh-click="qh-library-mode-songs" data-i18n="qh.music.tab_songs">Songs</button>
+                        <button type="button" class="tab" id="qh-lib-tab-albums" role="tab" aria-selected="false" tabindex="-1" data-qh-click="qh-library-mode-albums" data-i18n="qh.music.tab_albums">Albums</button>
+                    </div>
                     <span id="qh-library-context" role="status" aria-live="polite"></span>
                     <button type="button" id="qh-library-back" class="btn btn-ghost" hidden data-qh-click="qh-return-catalog" data-i18n="qh.music.catalog">All songs</button>
                 </div>
+                <div class="pairing-banner pairing-banner--warn" id="qh-library-stale-banner" hidden role="alert">
+                    <span data-i18n="qh.music.stale_cursor">The catalog changed while paging. Reload from the first page to see current items.</span>
+                    <button type="button" class="btn btn-sm btn-primary" id="qh-library-reload-btn" data-qh-click="qh-reload-stale-catalog" data-i18n="qh.music.reload_catalog">Reload catalog</button>
+                </div>
+                <div class="qh-albums-grid" id="qh-albums-grid" hidden></div>
                 <div class="qh-page-nav qh-page-nav-top" id="qh-library-pagination-top" hidden>
                     <button type="button" class="btn btn-ghost" id="qh-library-prev-top" data-i18n="qh.history.prev">Previous</button>
                     <span id="qh-library-page-status-top"></span>
@@ -224,6 +230,13 @@
                 <div class="section-header qh-link-area-header">
                     <h3><span class="ui-icon fluent-link" aria-hidden="true"></span><span data-i18n="qh.compat.home_title">Michi Home — Connect a device</span></h3>
                 </div>
+                <ol class="qh-link-stepper" id="qh-link-stepper" aria-label="Michi Link" data-i18n-label="nav.michilink">
+                    <li class="qh-step active" data-qh-step-id="discover"><span class="qh-step-num">1</span><span data-i18n="qh.link.step_discover">Discover</span></li>
+                    <li class="qh-step active" data-qh-step-id="method"><span class="qh-step-num">2</span><span data-i18n="qh.link.step_method">Method</span></li>
+                    <li class="qh-step" data-qh-step-id="verify"><span class="qh-step-num">3</span><span data-i18n="qh.link.step_verify">Verify</span></li>
+                    <li class="qh-step" data-qh-step-id="approve"><span class="qh-step-num">4</span><span data-i18n="qh.link.step_approve">Approve</span></li>
+                    <li class="qh-step" data-qh-step-id="permissions"><span class="qh-step-num">5</span><span data-i18n="qh.link.step_permissions">Permissions</span></li>
+                </ol>
                 <div id="qh-link-pending-summary" class="pairing-banner pairing-banner--warn hidden" role="status" aria-live="polite"></div>
                 <div class="tabs qh-link-method-tabs" id="qh-link-method-tabs" role="tablist" aria-label="Michi Home — Connect a device" data-i18n-label="qh.compat.home_title">
                     <button type="button" class="tab active" id="qh-link-method-home" role="tab" aria-selected="true" tabindex="0" aria-controls="home-pairing-panel" data-qh-link-tab="home" data-i18n="qh.compat.home_generate">Generate Home QR</button>
@@ -380,6 +393,18 @@
                         <p id="qh-link-test-summary" role="status" class="panel-result"></p>
                         <details class="qh-link-details"><summary data-i18n="qh.link.details">Technical details</summary><div id="michilink-self-test-results" class="panel-result"></div></details>
                     </div>
+                </div>
+                <div class="panel qh-mt-4" id="qh-transfer-center-panel">
+                    <div class="pairing-subpanel-header">
+                        <div class="panel-header" data-i18n="qh.transfers.title">Transfers &amp; activity</div>
+                    </div>
+                    <p class="qh-link-help" data-i18n="qh.transfers.help">Inspect AirCat Push receipts, AirCat Pull policy, Sync peers and local uploads without conflating staged files with published tracks.</p>
+                    <div class="panel-row qh-inline-form-row">
+                        <label for="qh-transfer-session-id" class="panel-label" data-i18n="qh.transfers.session_id">Transfer session ID</label>
+                        <input type="text" id="qh-transfer-session-id" class="panel-input qh-control-lg" placeholder="Transfer session ID" data-i18n="qh.transfers.session_id" autocomplete="off">
+                        <button type="button" class="btn btn-sm btn-ghost" id="qh-transfer-inspect-btn" data-qh-click="inspect-aircat-push-session" data-i18n="qh.transfers.inspect">Inspect session</button>
+                    </div>
+                    <div id="qh-transfer-session-result" class="panel-result" role="status" aria-live="polite"></div>
                 </div>
                 <details class="qh-link-details qh-legacy-disclosure" id="qh-legacy-compat-details">
                     <summary data-i18n="qh.compat.legacy_disclosure">Legacy pairing (compatibility only)</summary>
@@ -538,35 +563,35 @@
                         </select>
                     </div>
                     <nav class="settings-rail-nav" role="tablist" aria-label="Settings categories" data-i18n-label="qh.ui.categories">
-                        <button type="button" id=\"settings-tab-overview\" class="settings-rail-item active" role="tab" aria-selected="true" aria-controls="stab-overview" data-stab="overview" data-qh-click="switch-settings-tab-overview">
+                        <button type="button" id="settings-tab-overview" class="settings-rail-item active" role="tab" aria-selected="true" aria-controls="stab-overview" data-stab="overview" data-qh-click="switch-settings-tab-overview">
                             <span class="rail-icon fluent-icon fluent-overview" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_overview">Overview</span>
                         </button>
-                        <button type="button" id=\"settings-tab-general\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-general" data-stab="general" data-qh-click="switch-settings-tab-general">
+                        <button type="button" id="settings-tab-general" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-general" data-stab="general" data-qh-click="switch-settings-tab-general">
                             <span class="rail-icon fluent-icon fluent-general" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_general">General</span>
                         </button>
-                        <button type="button" id=\"settings-tab-library\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-library" data-stab="library" data-qh-click="switch-settings-tab-library">
+                        <button type="button" id="settings-tab-library" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-library" data-stab="library" data-qh-click="switch-settings-tab-library">
                             <span class="rail-icon fluent-icon fluent-library" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_library">Library</span>
                         </button>
-                        <button type="button" id=\"settings-tab-streaming\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-streaming" data-stab="streaming" data-qh-click="switch-settings-tab-streaming">
+                        <button type="button" id="settings-tab-streaming" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-streaming" data-stab="streaming" data-qh-click="switch-settings-tab-streaming">
                             <span class="rail-icon fluent-icon fluent-streaming" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_streaming">Playback & Streaming</span>
                         </button>
-                        <button type="button" id=\"settings-tab-devices\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-devices" data-stab="devices" data-qh-click="switch-settings-tab-devices">
+                        <button type="button" id="settings-tab-devices" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-devices" data-stab="devices" data-qh-click="switch-settings-tab-devices">
                             <span class="rail-icon fluent-icon fluent-devices" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_devices">Devices & Multiroom</span>
                         </button>
-                        <button type="button" id=\"settings-tab-integrations\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-integrations" data-stab="integrations" data-qh-click="switch-settings-tab-integrations">
+                        <button type="button" id="settings-tab-integrations" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-integrations" data-stab="integrations" data-qh-click="switch-settings-tab-integrations">
                             <span class="rail-icon fluent-icon fluent-integrations" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_integrations">Integrations</span>
                         </button>
-                        <button type="button" id=\"settings-tab-maintenance\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-maintenance" data-stab="maintenance" data-qh-click="switch-settings-tab-maintenance">
+                        <button type="button" id="settings-tab-maintenance" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-maintenance" data-stab="maintenance" data-qh-click="switch-settings-tab-maintenance">
                             <span class="rail-icon fluent-icon fluent-maintenance" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_maintenance">Maintenance</span>
                         </button>
-                        <button type="button" id=\"settings-tab-advanced\" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-advanced" data-stab="advanced" data-qh-click="switch-settings-tab-advanced">
+                        <button type="button" id="settings-tab-advanced" class="settings-rail-item" role="tab" aria-selected="false" aria-controls="stab-advanced" data-stab="advanced" data-qh-click="switch-settings-tab-advanced">
                             <span class="rail-icon fluent-icon fluent-advanced" aria-hidden="true"></span>
                             <span data-i18n="settings.rail_advanced">Advanced</span>
                         </button>
@@ -575,6 +600,7 @@
 
                 <!-- Content Panes -->
                 <div class="settings-content">
+                    <div id="qh-settings-save-status" class="pairing-banner hidden" role="status" aria-live="polite"></div>
                     <!-- 1. Overview -->
                     <div class="stab-content active" id="stab-overview" role="tabpanel" aria-labelledby="settings-tab-overview">
                         <div class="panel">
@@ -951,8 +977,8 @@
                             <div id="snapshot-result" class="panel-result" role="status" aria-live="polite"></div>
                             <div id="qh-backup-feedback" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
-                        <div class="panel">
-                            <div class="panel-header" data-i18n="qh.operation.restore">Restore Backup</div>
+                        <div class="panel qh-danger-panel">
+                            <div class="panel-header"><span data-i18n="qh.operation.restore">Restore Backup</span> <span class="badge error" data-i18n="qh.settings.danger_zone">Destructive maintenance</span></div>
                             <p class="qh-help-compact" data-i18n="qh.legacy.restore_help">Restore database data from a canonical backup; music files are not included.</p>
                             <div class="panel-row"><label for="backup-restore-file" class="panel-label" data-i18n="qh.ui.backup_file">Backup JSON</label><input type="file" id="backup-restore-file" class="panel-input" accept=".json"></div>
                             <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-danger btn-sm" id="qh-settings-restore" data-qh-click="restore-backup" data-i18n="qh.maint.restore_action">Restore Database</button></div>
@@ -1155,6 +1181,7 @@
                 <span class="badge disabled qh-initial-hidden" id="np-format-badge">--</span>
                 <span class="badge disabled qh-initial-hidden" id="np-source-badge">--</span>
                 <button type="button" class="badge format" id="np-target-badge" aria-haspopup="dialog" data-qh-click="toggle-output-target" title="Choose audio output" data-i18n-title="qh.output.title">—</button>
+                <span class="badge disabled qh-initial-hidden" id="qh-playback-action-status" role="status" aria-live="polite"></span>
             </div>
         </div>
         <div class="np-progress">
@@ -1176,8 +1203,18 @@
             <input id="qh-player-volume" class="qh-player-range" type="range" min="0" max="100" value="100" step="1" disabled>
             <output id="qh-player-volume-value" for="qh-player-volume">—</output>
         </div>
+        <details class="qh-signal-truth" id="qh-signal-truth">
+            <summary><span class="ui-icon fluent-pulse" aria-hidden="true"></span><span data-i18n="qh.signal.title">Signal truth</span></summary>
+            <dl class="qh-signal-list">
+                <div><dt data-i18n="qh.signal.source">Source</dt><dd id="qh-sig-source">—</dd></div>
+                <div><dt data-i18n="qh.signal.format">Format</dt><dd id="qh-sig-format">—</dd></div>
+                <div><dt data-i18n="qh.signal.processing">Processing</dt><dd id="qh-sig-processing">—</dd></div>
+                <div><dt data-i18n="qh.signal.output">Output</dt><dd id="qh-sig-output">—</dd></div>
+                <div><dt data-i18n="qh.signal.verification">Verification</dt><dd id="qh-sig-verification">—</dd></div>
+            </dl>
+        </details>
         <div class="np-queue">
-            <h4 class="qh-queue-heading"><span data-i18n="qh.ui.up_next">Up Next</span><span id="queue-authority-label">—</span></h4>
+            <h4 class="qh-queue-heading"><span data-i18n="qh.ui.up_next">Up Next</span><span class="qh-queue-heading-right"><span id="queue-authority-label">—</span><button type="button" class="btn btn-ghost btn-sm qh-queue-clear-btn" id="qh-queue-clear-btn" data-qh-click="qh-clear-queue" hidden data-i18n="qh.queue.clear">Clear queue</button></span></h4>
             <div id="queue-content"><p class="queue-empty" data-i18n="queue_empty">Queue empty</p></div>
         </div>
     </aside>

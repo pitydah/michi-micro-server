@@ -1,0 +1,43 @@
+{
+  "schema": "michi.k22_r4.base_manifest.v1",
+  "generated_at": "2026-12-08T15:35:00Z",
+  "mandate_r4_sha256": "f578694e4836d9c866f73543f02002f05add0ac439c69e9b621a5cf8b438a324",
+  "mandate_r3_sha256": "fb8e7863a336d6f0b280c85cc0942396237c099eb5ec2cd3eef1e5a2b47e757b",
+  "mandate_r3_expected_sha256": "fb8e7863a336d6f0b280c85cc0942396237c099eb5ec2cd3eef1e5a2b47e757b",
+  "micro_server": {
+    "main_commit": "b55573fdd3d596bc917a9433cdda5f85d291c6af",
+    "main_tree": "31fca5c125dd082d7685a4ec32ca2a13e59e277e",
+    "integration_branch": "k22-r3/main-integration-gate",
+    "pr_number": 35,
+    "r4_start_head": "43f99897161c1ec9ff26eb710eedc272c03b568f",
+    "r4_start_tree": "69f573315afe8b188781fcc2d78096ecd713b7c7",
+    "failed_ci_run_id": 47990415289,
+    "failed_ci_job_id": 147221043756,
+    "failed_ci_merge_commit": "75e470c9e8118a7a785bd485aa529479a7448152",
+    "failed_ci_test": "s731_fase_e_home_membership_anti_rollback_and_session_invalidation",
+    "failed_ci_location": "crates/michi-api/tests/interop_r1_7_3_1_security_tests.rs:1947"
+  },
+  "mobile_readonly": {
+    "path": "/home/cristian/michi-music-mobile",
+    "branch": "master",
+    "head": "0b0c3b70ba9c54b62158bf342165b29ae98a1620",
+    "apk_990_code_head": "501878163e8a664452363f83740f9eeb2891c009",
+    "apk_990_version_code": 990,
+    "modified": false
+  },
+  "link_readonly": {
+    "path": "/home/cristian/michi-link",
+    "branch": "main",
+    "head": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
+    "submodule_pin": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
+    "modified": false
+  },
+  "stream_readonly": {
+    "submodule_pin": "c7b80f588369cb02179ebbc987944ff40eb9248b",
+    "modified": false
+  },
+  "skills_used": [
+    "code-review (local workspace verification, security audit, concurrency analysis)",
+    "Rust / Cargo / SQLite / Axum / Tokio / Playwright / Docker / Git / GitHub CLI native workflows"
+  ]
+}

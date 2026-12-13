@@ -1,0 +1,81 @@
+{
+  "schema": "michi.k22_r3.base_manifest.v1",
+  "generated_at": "2026-12-08T03:04:21.742901+00:00",
+  "mandate": {
+    "r3_sha256": "fb8e7863a336d6f0b280c85cc0942396237c099eb5ec2cd3eef1e5a2b47e757b",
+    "r2_annex_h_declared_sha256": "003759e71c278f712fe5f6d1e081f4343e4becd54728179551761894505d1948",
+    "msh_google_doc_external_accessible": false,
+    "msh_source_used": "Annex H Section 5 bis (MSH-01G rev 1.0 preserved verbatim in R2/R3 mandate)"
+  },
+  "repositories": {
+    "michi_micro_server": {
+      "role": "PRIMARY_WRITE",
+      "integration_branch": "k22-r3/main-integration-gate",
+      "baseline_main_head": "b55573fdd3d596bc917a9433cdda5f85d291c6af",
+      "baseline_main_tree": "31fca5c125dd082d7685a4ec32ca2a13e59e277e",
+      "k21_ancestor": "00fd9faa925bf826a2d98bd132f8c748203f8ef0",
+      "submodules": {
+        "vendor/michi-link": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
+        "vendor/michi-music-stream": "c7b80f588369cb02179ebbc987944ff40eb9248b"
+      }
+    },
+    "michi_music_mobile": {
+      "role": "READ_ONLY",
+      "master_head": "983a28c5b446bf9eb68f965bb25f5499e6114d9a",
+      "pr36_branch": "fix/r1732-physical-pairing-recovery",
+      "pr36_doc_head": "953c178c645f86eceb1dd44b7de27656d84556c3",
+      "pr36_certified_delivery_tip": "f755f26b149cf0eda08a3c56f8e9843108a2a66f",
+      "pr36_apk976_build_head": "27e479ab4f5db54bea317f0483648b0eaaa3c935",
+      "pr36_functional_code_head": "2e6cce12421b946de5afef0695c7d81ae39845d9",
+      "apk_candidate_version_code": 976,
+      "msh_adoption_status": "NONE_ADOPTED_IN_MOBILE_SOURCE"
+    },
+    "michi_link": {
+      "role": "READ_ONLY_AND_SEPARATE_UNPUBLISHED_PROPOSAL",
+      "main_head": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
+      "contract_freeze": "v1+r1.7.2+ml006-locked"
+    },
+    "michi_music_stream": {
+      "role": "READ_ONLY",
+      "head": "c7b80f588369cb02179ebbc987944ff40eb9248b"
+    }
+  },
+  "environment": {
+    "os": "Linux x86_64 (CachyOS 7.3.6-3)",
+    "cpu_cores": 16,
+    "ram_gib": 31,
+    "rustc_local": "1.96.0",
+    "rustc_ci": "1.88.0",
+    "python": "3.11.15",
+    "node": "24.22.3",
+    "docker": "29.10.1 (x86_64 daemon active)",
+    "java": "OpenJDK 17.0.21.1",
+    "playwright_engines": [
+      "chromium-1234",
+      "firefox-1538",
+      "webkit-2336"
+    ],
+    "native_safari": "NOT_AVAILABLE_EXTERNAL_PLATFORM",
+    "physical_zimaos_android": "OUT_OF_SCOPE_OPERATOR_EXTERNAL"
+  },
+  "skills_audit": {
+    "declared_available_relevant": [
+      "code-review",
+      "context7-mcp"
+    ],
+    "used_during_sprint": [],
+    "not_installed_equivalents_applied": [
+      "rust-backend-engineering (applied via cargo fmt/check/clippy/test + SQLite transactional design)",
+      "webui-accessibility-testing (applied via Playwright 3-engine Chromium/Firefox/WebKit + real contrast/hit-test/a11y)",
+      "docker-staging-verification (applied via docker build/save/load/inspect + strict TLS --cacert smoke)",
+      "git-ci-certification (applied via gh CLI + fail-closed Python certifiers)"
+    ]
+  },
+  "external_gates": {
+    "H20_PHYSICAL": "NO-GO",
+    "MS_PH10_PHYSICAL": "ROOT_CAUSE_PENDING",
+    "READY_FOR_PRODUCTION": false,
+    "SB01_LINK_SIGNOFF": "SIGNOFF_PENDING",
+    "HUMAN_AESTHETIC_APPROVAL": "EXTERNAL_PENDING"
+  }
+}

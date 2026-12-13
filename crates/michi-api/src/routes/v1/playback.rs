@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::output::{resolve_output, PlaybackOutputSelection};
 use crate::playback_queue::{
-    get_active_queue_readonly, get_or_create_active_queue, validate_and_load_tracks,
-    IdempotencyLookup,
+    extract_and_validate_idempotency_key, get_active_queue_readonly, get_or_create_active_queue,
+    validate_and_load_tracks, IdempotencyBeginOutcome,
 };
 use crate::AppState;
 
@@ -190,7 +190,7 @@ pub async fn playback_state_handler(
         "lifecycle": snap.lifecycle,
         "generation_id": snap.generation_id,
         "server_boot_id": state.queue_coordinator.server_boot_id(),
-        "queue_id": active_queue_id,
+        "queue_id": active_queue_id.map(|id| id.to_string()).unwrap_or_default(),
         "queue_version": state.queue_coordinator.version(),
         "current_index": current_index,
         "current_item_id": current_item_id,
@@ -437,65 +437,80 @@ pub async fn playback_control_handler(
         ));
     }
 
-    // MSH05 / V21: Optional Idempotency-Key header or operation_id body field.
-    let op_id = headers
-        .get("Idempotency-Key")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .map(ToString::to_string)
-        .or_else(|| {
-            body.operation_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= 128)
-                .map(ToString::to_string)
-        });
-    let principal_key = principal
-        .as_ref()
-        .map(|p| p.0.principal_id.clone())
-        .unwrap_or_else(|| "anonymous".to_string());
-    let payload_hash = op_id.as_ref().map(|_| hash_playback_control_payload(&body));
+    // R3-B02 mutation fence: re-validate live DB ACL & revocation before any command execution or replay
+    let verified_principal = if let Some(axum::extract::Extension(ref p)) = principal {
+        Some(
+            crate::auth::revalidate_principal_at_mutation_boundary(
+                &state,
+                p,
+                crate::access::AccessScope::PlaybackControl,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
 
-    if let (Some(ref key), Some(ref hash)) = (&op_id, &payload_hash) {
+    // R3-A01: Strict Idempotency-Key / operation_id validation (never silently degrades to non-idempotent)
+    let op_id = extract_and_validate_idempotency_key(&headers, body.operation_id.as_deref())?;
+    let server_identity = state.identity.michi_id().to_string();
+
+    let mut idemp_guard = if let Some(ref key) = op_id {
+        let Some(ref p) = verified_principal else {
+            return Err(v1_error(
+                StatusCode::UNAUTHORIZED,
+                "AUTH_REQUIRED",
+                "idempotent playback control requires an authenticated principal",
+            ));
+        };
+        let payload_hash = hash_playback_control_payload(&body);
         match state
             .queue_coordinator
-            .lookup_idempotency(&principal_key, key, hash)
+            .begin_idempotent_operation(
+                &state.db,
+                &p.principal_id,
+                &server_identity,
+                "playback.control",
+                key,
+                &payload_hash,
+            )
+            .await?
         {
-            IdempotencyLookup::Replay(mut cached) => {
-                if let Some(obj) = cached.as_object_mut() {
-                    obj.insert("idempotent_replay".to_string(), serde_json::json!(true));
-                    obj.insert("operation_id".to_string(), serde_json::json!(key));
+            IdempotencyBeginOutcome::Replay(st, val) => {
+                if st.is_success() {
+                    return Ok(Json(val));
                 }
-                return Ok(Json(cached));
+                return Err((st, Json(val)));
             }
-            IdempotencyLookup::Conflict => {
-                return Err(v1_error(
-                    StatusCode::CONFLICT,
-                    "IDEMPOTENCY_KEY_CONFLICT",
-                    "operation_id / Idempotency-Key was already used with a different command payload",
-                ));
-            }
-            IdempotencyLookup::Miss => {}
+            IdempotencyBeginOutcome::Acquired(guard) => Some(guard),
         }
+    } else {
+        None
+    };
+
+    if let Some(ref mut g) = idemp_guard {
+        g.mark_mutation_started();
     }
 
     let res = playback_control_execute(&state, body).await;
 
     match res {
         Ok(Json(mut val)) => {
-            if let (Some(key), Some(hash)) = (op_id, payload_hash) {
+            if let (Some(key), Some(guard)) = (op_id, idemp_guard) {
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("operation_id".to_string(), serde_json::json!(key));
                     obj.insert("idempotent_replay".to_string(), serde_json::json!(false));
                 }
-                state
-                    .queue_coordinator
-                    .record_idempotency(&principal_key, &key, hash, val.clone());
+                guard.commit("APPLIED", StatusCode::OK, &val).await;
             }
             Ok(Json(val))
         }
-        Err(err) => Err(err),
+        Err((st, Json(err_val))) => {
+            if let Some(guard) = idemp_guard {
+                guard.commit("REJECTED", st, &err_val).await;
+            }
+            Err((st, Json(err_val)))
+        }
     }
 }
 

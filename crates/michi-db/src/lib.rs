@@ -13,6 +13,11 @@ use thiserror::Error;
 use tracing::info;
 use uuid::Uuid;
 
+pub mod r3_durability;
+pub use r3_durability::*;
+pub mod r4_hardening;
+pub use r4_hardening::*;
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("database error: {0}")]
@@ -476,8 +481,24 @@ async fn run_migrations_on_conn(conn: &mut sqlx::SqliteConnection) -> Result<(),
             migration_058
         );
     }
+    if current < 59 {
+        run_migration_step!(
+            conn,
+            59,
+            "K22-R3 linearizable idempotency, AirCat push chunks/journal, global Hub policies, monotonic catalog_seq, and indexed catalog_albums",
+            migration_059
+        );
+    }
+    if current < 60 {
+        run_migration_step!(
+            conn,
+            60,
+            "K22-R4 durable AirCat push journal v2 columns/cursor index and true O(log N) keyset seek catalog/album indexes",
+            migration_060
+        );
+    }
 
-    info!("database schema at version 58");
+    info!("database schema at version 60");
     Ok(())
 }
 
@@ -7048,7 +7069,7 @@ pub async fn upsert_device_access_grant(
     input: &UpsertDeviceAccessGrantInput,
 ) -> Result<DeviceAccessGrantRecord, DbError> {
     let now = Utc::now().to_rfc3339();
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let existing_rev: Option<i64> = sqlx::query_scalar(
         "SELECT grant_revision FROM device_access_grants WHERE principal_id = ?",
@@ -7159,7 +7180,7 @@ pub async fn revoke_device_access_grant(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(240).collect::<String>());
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let existing_rev: Option<i64> = sqlx::query_scalar(
         "SELECT grant_revision FROM device_access_grants WHERE principal_id = ?",
@@ -7430,14 +7451,16 @@ pub struct CatalogAlbumSummary {
 }
 
 pub async fn count_tracks_and_revision(pool: &SqlitePool) -> Result<(i64, String), DbError> {
-    let row = sqlx::query(
-        "SELECT COUNT(*) as cnt, COALESCE(MAX(updated_at), '') as max_updated FROM tracks",
-    )
-    .fetch_one(pool)
-    .await?;
-    let total: i64 = row.get("cnt");
-    let max_updated: String = row.get("max_updated");
-    let revision = format!("cat-{total}-{max_updated}");
+    let mut tx = pool.begin().await?;
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&mut *tx)
+        .await?;
+    let seq: i64 = sqlx::query_scalar("SELECT catalog_seq FROM catalog_meta WHERE id = 1")
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(0);
+    tx.commit().await?;
+    let revision = format!("cat-seq-{seq}-n-{total}");
     Ok((total, revision))
 }
 

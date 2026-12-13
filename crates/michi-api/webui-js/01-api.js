@@ -26,17 +26,27 @@ window.generateUUID = generateUUID;
 // releases its own timer; revocation clears all leases before abort callbacks run.
 function qhCreateRequestScope({makeController=()=>new AbortController(),schedule=setTimeout,cancel=clearTimeout}={}) {
   const active=new Map();
-  function begin(timeout) {
+  const keyed=new Map();
+  function begin(timeout, cancelKey) {
+    if (cancelKey && keyed.has(cancelKey)) {
+      const prev = keyed.get(cancelKey);
+      keyed.delete(cancelKey);
+      prev.release();
+      prev.controller.abort();
+    }
     const controller=makeController();
     const timer=schedule(()=>{if(active.has(controller)){release();controller.abort();}},timeout);
     function release() {
       if(!active.has(controller))return;
       active.delete(controller);cancel(timer);
+      if(cancelKey && keyed.get(cancelKey)?.controller===controller)keyed.delete(cancelKey);
     }
     active.set(controller,release);
+    if (cancelKey) keyed.set(cancelKey, {controller, release});
     return Object.freeze({signal:controller.signal,release});
   }
   function abortAll() {
+    keyed.clear();
     const leases=[...active];
     for(const [,release] of leases)release();
     for(const [controller] of leases)controller.abort();
@@ -68,7 +78,7 @@ const MichiAPI = {
     }
 
     // Build and validate the request before allocating a timer or controller.
-    const lease=qhRequestScope.begin(timeout);
+    const lease=qhRequestScope.begin(timeout, opts.cancelKey);
     try {
       const res = await fetch(this.base + path, {
         ...opts,
@@ -157,10 +167,24 @@ const MichiAPI = {
     let url = '/api/v1/tracks';
     const params = [];
     if (opts.limit) params.push('limit=' + opts.limit);
-    if (opts.offset) params.push('offset=' + (opts.offset || 0));
+    if (opts.cursor) {
+      params.push('cursor=' + encodeURIComponent(opts.cursor));
+    } else if (opts.offset) {
+      params.push('offset=' + (opts.offset || 0));
+    }
     if (params.length) url += '?' + params.join('&');
     return this.request(url);
   },
+  albums(opts = {}) {
+    let url = '/api/v1/albums';
+    const params = [];
+    if (opts.limit) params.push('limit=' + opts.limit);
+    if (opts.cursor) params.push('cursor=' + encodeURIComponent(opts.cursor));
+    if (opts.q) params.push('q=' + encodeURIComponent(opts.q));
+    if (params.length) url += '?' + params.join('&');
+    return this.request(url, { cancelKey: opts.cancelKey });
+  },
+  album(id) { return this.request('/api/v1/albums/' + encodeURIComponent(id)); },
   track(id) { return this.request('/api/v1/tracks/' + id); },
   rateTrack(id, rating) {
     return this.request('/api/v1/rate/' + id, {
@@ -193,8 +217,8 @@ const MichiAPI = {
   duplicates() { return this.request('/api/v1/library/duplicates'); },
   artistInsights(name) { return this.request('/api/v1/artists/' + encodeURIComponent(name) + '/insights'); },
   albumHealth(name) { return this.request('/api/v1/albums/' + encodeURIComponent(name) + '/health'); },
-  search(q) { return this.request('/api/v1/search?q=' + encodeURIComponent(q)); },
-  searchAdvanced(q) { return this.request('/api/v1/search/advanced?q=' + encodeURIComponent(q)); },
+  search(q) { return this.request('/api/v1/search?q=' + encodeURIComponent(q), { cancelKey: 'library-search' }); },
+  searchAdvanced(q) { return this.request('/api/v1/search/advanced?q=' + encodeURIComponent(q), { cancelKey: 'library-search' }); },
   scan() { return this.request('/api/v1/library/scan', { method: 'POST' }); },
   artworkUrl(id) { return this.base + '/api/v1/artwork/' + id; },
   streamUrl(id) { return this.base + '/api/v1/stream/' + id; },
@@ -370,6 +394,21 @@ const MichiAPI = {
     });
   },
   aircatStatus() { return this.request('/api/v1/aircat/status', { cache: 'no-store' }); },
+  aircatPushStatus(sessionId) { return this.request('/api/v1/aircat/push/' + encodeURIComponent(sessionId), { cache: 'no-store' }); },
+  aircatPushRetry(sessionId, body) {
+    return this.request('/api/v1/aircat/push/' + encodeURIComponent(sessionId) + '/retry', {
+      method: 'POST',
+      body: body || {},
+      cache: 'no-store'
+    });
+  },
+  aircatPushCancel(sessionId) {
+    return this.request('/api/v1/aircat/push/' + encodeURIComponent(sessionId) + '/cancel', {
+      method: 'POST',
+      body: {},
+      cache: 'no-store'
+    });
+  },
   aircatEnrollmentQr() { return this.request('/api/v1/aircat/enrollment-qr', { cache: 'no-store' }); },
   aircatEnrollmentQrSvg(payload) {
     return this.request('/api/v1/aircat/enrollment-qr/svg', {
@@ -498,14 +537,15 @@ const MichiAPI = {
   auditLog() { return this.request('/api/v1/audit/log'); },
   changeJournal() { return this.request('/api/v1/changes'); },
 
-  // MSH02 Granular Access Grants & Requests
+  // MSH02 Granular Access Grants, Requests & Global Policies (R3-B01..B03)
   accessMe() { return this.request('/api/v1/access/me'); },
   listAccessGrants() { return this.request('/api/v1/admin/access/grants'); },
   updateAccessGrant(principalId, payload) {
     return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'PUT', body: payload });
   },
-  revokeAccessGrant(principalId) {
-    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE' });
+  revokeAccessGrant(principalId, expectedRevision) {
+    const headers = Number.isInteger(expectedRevision) ? { 'If-Match': '"' + String(expectedRevision) + '"' } : undefined;
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE', headers });
   },
   listAccessRequests() { return this.request('/api/v1/admin/access/requests'); },
   approveAccessRequest(requestId, payload) {
@@ -513,6 +553,10 @@ const MichiAPI = {
   },
   rejectAccessRequest(requestId) {
     return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/reject', { method: 'POST', body: {} });
+  },
+  getAccessPolicies() { return this.request('/api/v1/admin/access/policies'); },
+  updateAccessPolicies(payload) {
+    return this.request('/api/v1/admin/access/policies', { method: 'PUT', body: payload });
   },
 
   // Import Workflow

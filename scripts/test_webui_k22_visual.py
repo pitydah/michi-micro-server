@@ -41,20 +41,22 @@ from test_webui_k21_visual import (  # noqa: E402
 
 K21_BASE_HEAD = "00fd9faa925bf826a2d98bd132f8c748203f8ef0"
 
-# Element-derived ROI selectors strictly bounded so protected_ratio >= 0.15 on EVERY scene.
+# Element-derived ROI selectors strictly bounded so protected_ratio >= 0.15 on EVERY scene
+# (updated for K22-R4 Gate GW Signature UX regions: sidebar collapse control, library health cards,
+# Library Songs|Albums switcher, and Michi Link guided stepper; >=15% protected floor strictly enforced).
 SCENES_K22 = [
-    ("K22_V01_dashboard_dark_desktop", "dashboard", False, (1440, 900), "dark", [".hero-dashboard"]),
-    ("K22_V02_dashboard_light_desktop", "dashboard", True, (1440, 900), "light", [".hero-dashboard"]),
-    ("K22_V03_dashboard_dark_mobile", "dashboard", False, (390, 844), "dark", [".hero-dashboard", ".mini-player"]),
-    ("K22_V04_dashboard_light_mobile", "dashboard", False, (390, 844), "light", [".hero-dashboard", ".mini-player"]),
-    ("K22_V05_library_dark_desktop", "library", True, (1440, 900), "dark", []),
-    ("K22_V06_playlists_dark_desktop", "playlists", True, (1440, 900), "dark", ["#page-playlists .section-header", "#page-playlists .panel"]),
-    ("K22_V07_michilink_dark_desktop", "michilink", False, (1440, 900), "dark", [".qh-link-area-connect", ".qh-link-area-devices"]),
-    ("K22_V08_michilink_light_desktop", "michilink", False, (1440, 900), "light", [".qh-link-area-connect", ".qh-link-area-devices"]),
-    ("K22_V09_michilink_dark_mobile", "michilink", False, (390, 844), "dark", [".qh-link-area-connect", ".mini-player"]),
-    ("K22_V10_settings_library_desktop", "settings", False, (1440, 900), "dark", ["#stab-library"]),
-    ("K22_V11_status_dark_desktop", "status", False, (1440, 900), "dark", []),
-    ("K22_V12_history_dark_desktop", "history", True, (1440, 900), "dark", []),
+    ("K22_V01_dashboard_dark_desktop", "dashboard", False, (1440, 900), "dark", [".sidebar-header", ".hero-dashboard", ".library-health"]),
+    ("K22_V02_dashboard_light_desktop", "dashboard", True, (1440, 900), "light", [".sidebar-header", ".hero-dashboard", ".library-health"]),
+    ("K22_V03_dashboard_dark_mobile", "dashboard", False, (390, 844), "dark", [".hero-dashboard", ".library-health", ".mini-player"]),
+    ("K22_V04_dashboard_light_mobile", "dashboard", False, (390, 844), "light", [".hero-dashboard", ".library-health", ".mini-player"]),
+    ("K22_V05_library_dark_desktop", "library", True, (1440, 900), "dark", [".sidebar-header", ".qh-library-toolbar", "#library-table"]),
+    ("K22_V06_playlists_dark_desktop", "playlists", True, (1440, 900), "dark", [".sidebar-header", "#page-playlists .section-header", "#page-playlists .panel"]),
+    ("K22_V07_michilink_dark_desktop", "michilink", False, (1440, 900), "dark", [".sidebar-header", ".qh-link-area-connect", ".qh-link-area-devices"]),
+    ("K22_V08_michilink_light_desktop", "michilink", False, (1440, 900), "light", [".sidebar-header", ".qh-link-area-connect", ".qh-link-area-devices"]),
+    ("K22_V09_michilink_dark_mobile", "michilink", False, (390, 844), "dark", [".qh-link-area-connect", ".qh-link-area-devices", ".mini-player"]),
+    ("K22_V10_settings_library_desktop", "settings", False, (1440, 900), "dark", [".sidebar-header", "#stab-library", ".mini-player"]),
+    ("K22_V11_status_dark_desktop", "status", False, (1440, 900), "dark", [".sidebar-header", ".mini-player"]),
+    ("K22_V12_history_dark_desktop", "history", True, (1440, 900), "dark", [".sidebar-header"]),
 ]
 
 

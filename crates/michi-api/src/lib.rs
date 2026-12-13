@@ -157,6 +157,111 @@ pub struct AppState {
     /// Single authoritative coordinator for active queue mutations, monotonic versioning,
     /// and fail-closed degraded state detection when SQLite and PlaybackEngine diverge.
     pub queue_coordinator: Arc<playback_queue::ActiveQueueCoordinator>,
+    /// Linearizable per-principal + global-policy barrier separating grant/policy/Home
+    /// revocation from the brief atomic AirCat Push file publication step (R4-A04).
+    pub publication_fence: Arc<PublicationFence>,
+    /// Dedicated 32-byte server-local HMAC-SHA256 key for authenticating opaque pagination
+    /// cursors (`cur2_*`), strictly isolated from Home/Link Ed25519 identity keys (R4-B02).
+    pub cursor_hmac_key: Arc<[u8; 32]>,
+}
+
+/// Linearizable revocation/publication fence (R4-A04).
+///
+/// Lock ordering is strictly `global_policy` THEN `principal_lock(principal_id)` so
+/// concurrent revocations, policy updates, and multi-principal AirCat publishes can
+/// never deadlock and never block unrelated playback or streaming operations.
+#[derive(Debug)]
+pub struct PublicationFence {
+    global_policy: Arc<tokio::sync::RwLock<()>>,
+    principals: std::sync::Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
+}
+
+impl Default for PublicationFence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub struct PublishFenceGuard {
+    _global: tokio::sync::OwnedRwLockReadGuard<()>,
+    _principal: tokio::sync::OwnedRwLockReadGuard<()>,
+}
+
+pub struct PrincipalMutationFenceGuard {
+    _principal: tokio::sync::OwnedRwLockWriteGuard<()>,
+}
+
+pub struct GlobalPolicyFenceGuard {
+    _global: tokio::sync::OwnedRwLockWriteGuard<()>,
+}
+
+impl PublicationFence {
+    pub fn new() -> Self {
+        Self {
+            global_policy: Arc::new(tokio::sync::RwLock::new(())),
+            principals: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn principal_rwlock(&self, principal_id: &str) -> Arc<tokio::sync::RwLock<()>> {
+        let mut map = self
+            .principals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.entry(principal_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::RwLock::new(())))
+            .clone()
+    }
+
+    /// Acquires shared global-policy + per-principal read guards around the brief atomic
+    /// publish window (`PUBLISH_INTENT` -> `hard_link` -> `FILE_VISIBLE`).
+    pub async fn lock_publish(&self, principal_id: &str) -> PublishFenceGuard {
+        let global = self.global_policy.clone().read_owned().await;
+        let principal = self.principal_rwlock(principal_id).read_owned().await;
+        PublishFenceGuard {
+            _global: global,
+            _principal: principal,
+        }
+    }
+
+    /// Acquires exclusive per-principal write guard around grant upsert/revoke or Home revocation.
+    pub async fn lock_principal_mutation(&self, principal_id: &str) -> PrincipalMutationFenceGuard {
+        let principal = self.principal_rwlock(principal_id).write_owned().await;
+        PrincipalMutationFenceGuard {
+            _principal: principal,
+        }
+    }
+
+    /// Acquires exclusive global-policy write guard around `PUT /api/v1/admin/access/policies`.
+    pub async fn lock_global_policy_mutation(&self) -> GlobalPolicyFenceGuard {
+        let global = self.global_policy.clone().write_owned().await;
+        GlobalPolicyFenceGuard { _global: global }
+    }
+}
+
+fn load_or_create_cursor_hmac_key(config_path: &std::path::Path) -> [u8; 32] {
+    use rand::RngCore;
+    let key_path = config_path.join("cursor_hmac.key");
+    if let Ok(bytes) = std::fs::read(&key_path) {
+        if bytes.len() == 32 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&bytes);
+            return key;
+        }
+    }
+    let mut key = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut key);
+    let _ = std::fs::create_dir_all(config_path);
+    let tmp_path = config_path.join(format!(".cursor_hmac.key.{}.tmp", Uuid::new_v4().simple()));
+    if std::fs::write(&tmp_path, key).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::rename(&tmp_path, &key_path);
+    }
+    key
 }
 
 /// Marker inserted into request extensions exclusively by the HTTPS/TLS accept loop.
@@ -1469,6 +1574,41 @@ impl AppState {
             }
         }
 
+        // R3-A01: Reconcile any IN_FLIGHT idempotency records from a prior crash into UNKNOWN
+        let current_boot_id = self.queue_coordinator.server_boot_id().to_string();
+        match michi_db::reconcile_stale_inflight_operations(&self.db, &current_boot_id).await {
+            Ok(count) if count > 0 => {
+                tracing::info!(
+                    count,
+                    "operation idempotency recovery: marked stale IN_FLIGHT records as UNKNOWN"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "operation idempotency recovery encountered error during bootstrap"
+                );
+            }
+        }
+
+        // R3-A05: Reconcile incomplete AirCat Push journals & expired staging sessions
+        let push_rec = crate::routes::v1::aircat_push::reconcile_aircat_push_journal(self).await;
+        if push_rec.expired_cleaned > 0
+            || push_rec.intent_rolled_back > 0
+            || push_rec.published_reindexed > 0
+            || push_rec.committing_restored > 0
+        {
+            tracing::info!(
+                expired_cleaned = push_rec.expired_cleaned,
+                intent_rolled_back = push_rec.intent_rolled_back,
+                published_reindexed = push_rec.published_reindexed,
+                committing_restored = push_rec.committing_restored,
+                errors = push_rec.errors,
+                "aircat push journal recovery completed"
+            );
+        }
+
         tracing::info!("spawning sync upload startup crash recovery scan in background");
         let sync_mgr = self.sync_manager.clone();
         let shutdown_tok = self.shutdown_token.clone();
@@ -1771,6 +1911,7 @@ impl AppState {
             Arc::new(mc)
         };
 
+        let config_path_for_hmac = config.config_path.clone();
         let state = Self {
             config,
             db,
@@ -1817,6 +1958,8 @@ impl AppState {
             aircat_tls,
             aircat_tls_listener_ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             queue_coordinator: Arc::new(playback_queue::ActiveQueueCoordinator::new()),
+            publication_fence: Arc::new(PublicationFence::new()),
+            cursor_hmac_key: Arc::new(load_or_create_cursor_hmac_key(&config_path_for_hmac)),
         };
 
         state.spawn_background_tasks();
@@ -2921,7 +3064,17 @@ fn v1_link_routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/access/requests",
-            post(routes::v1::access::create_access_request_handler),
+            get(routes::v1::access::list_my_access_requests_handler)
+                .post(routes::v1::access::create_access_request_handler),
+        )
+        .route(
+            "/api/v1/admin/access/policies",
+            get(routes::v1::access::admin_get_policies_handler)
+                .put(routes::v1::access::admin_update_policies_handler),
+        )
+        .route(
+            "/api/v1/admin/aircat/roots",
+            get(routes::v1::aircat_push::admin_list_aircat_roots_handler),
         )
         .route(
             "/api/v1/admin/access/grants",
@@ -3057,8 +3210,17 @@ fn v1_link_routes() -> Router<AppState> {
                 .layer(axum::extract::DefaultBodyLimit::max(260 * 1024 * 1024)),
         )
         .route(
+            "/api/v1/aircat/push/:session_id/chunks/:offset",
+            put(routes::v1::aircat_push::aircat_push_chunk_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(17 * 1024 * 1024)),
+        )
+        .route(
             "/api/v1/aircat/push/:session_id/commit",
             post(routes::v1::aircat_push::aircat_push_commit_handler),
+        )
+        .route(
+            "/api/v1/aircat/push/:session_id/retry",
+            post(routes::v1::aircat_push::aircat_push_retry_handler),
         )
         .route(
             "/api/v1/aircat/push/:session_id/cancel",
@@ -3090,6 +3252,14 @@ fn v1_link_routes() -> Router<AppState> {
             "/api/v1/playlists/:playlist_id/tracks/:track_id",
             post(routes::v1::playlists::add_playlist_track_handler)
                 .delete(routes::v1::playlists::remove_playlist_track_handler),
+        )
+        .route(
+            "/api/v1/playlists/:playlist_id/entries/:entry_id",
+            delete(routes::v1::playlists::remove_playlist_entry_handler),
+        )
+        .route(
+            "/api/v1/playlists/:id/play",
+            post(routes::v1::playlists::play_playlist_handler),
         )
         .route(
             "/api/v1/playlists/:id/reorder",

@@ -216,6 +216,22 @@ async fn establish_home_session(app: &axum::Router, state: &AppState) -> (String
             .unwrap(),
     )
     .unwrap();
+    let _ = michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("home:{mid}"),
+            server_identity: state.identity.michi_id().to_base64url(),
+            auth_kind: "home_member".to_string(),
+            scopes_json: r#"["hub.read","catalog.read","stream.read","playlist.read","playback.read","aircat.pull"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: Some("transfers".to_string()),
+            issued_by: "test-harness".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
     (sess.session_token, mid)
 }
 

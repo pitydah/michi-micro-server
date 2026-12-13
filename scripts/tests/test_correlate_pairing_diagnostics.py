@@ -140,10 +140,43 @@ def test_cli_json_invocation():
         assert parsed["first_failure"] is None
 
 
+def test_home_request_reused_distinct_from_sent_and_secret_redaction() -> None:
+    """R4-B06 (R4-T056..R4-T060): HOME_REQUEST_REUSED must classify distinctly as
+    CLIENT_REUSED_REQUEST without inferring a server home_request signature, and secret
+    sentinels in logs must be redacted."""
+    mobile_log = "\n".join(
+        [
+            "2026-12-08T12:00:00.000Z I/MichiInterop: op=op-sent phase=HOME_REQUEST_SENT modality=HOME result=OK origin=o_112233445566 path=/api/v1/home/enrollment/request status=202",
+            "2026-12-08T12:00:02.000Z I/MichiInterop: op=op-reuse-michi_home_SUPERSECRET123 phase=HOME_REQUEST_REUSED modality=HOME result=OK origin=o_112233445566",
+        ]
+    )
+    server_log = "\n".join(
+        [
+            "2026-12-08T12:00:00.050Z INFO michi_pairing_boundary: phase=home_request route=/api/v1/home/enrollment/request status=202 reason=pin=123456 request_ref=id#aabbccdd",
+        ]
+    )
+    res = corr.correlate(corr.parse_mobile_logs(mobile_log), corr.parse_server_logs(server_log), skew_ms=5000)
+    assert res["summary"]["matched"] == 1
+    assert res["summary"]["client_reused_request"] == 1
+    assert res["summary"]["unmatched"] == 0
+    recs = res["records"]
+    assert recs[0]["mobile_phase"] == "HOME_REQUEST_SENT"
+    assert recs[0]["classification"] == "MATCHED"
+    assert recs[0]["server_lines"] == [1]
+    assert recs[1]["mobile_phase"] == "HOME_REQUEST_REUSED"
+    assert recs[1]["classification"] == "CLIENT_REUSED_REQUEST"
+    assert recs[1]["server_lines"] == []
+    dumped = json.dumps(res)
+    assert "michi_home_SUPERSECRET123" not in dumped
+    assert "pin=123456" not in dumped
+    assert "[REDACTED]" in dumped
+
+
 if __name__ == "__main__":
     test_origin_hash_matches_mobile_pairing_diagnostics()
     test_clean_pin_and_home_correlation_with_clock_offset()
     test_concurrent_sessions_flagged_ambiguous()
     test_lost_response_and_origin_mismatch()
     test_cli_json_invocation()
-    print("PASS K22 I03 pairing diagnostics correlator: 5/5 tests passed")
+    test_home_request_reused_distinct_from_sent_and_secret_redaction()
+    print("PASS K22-R4 pairing diagnostics correlator: 6/6 tests passed")

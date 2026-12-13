@@ -64,6 +64,7 @@ fn build_artwork_response(
                 [
                     (header::ETAG, etag),
                     (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+                    (header::VARY, "Authorization".to_string()),
                 ],
             )
                 .into_response());
@@ -75,6 +76,7 @@ fn build_artwork_response(
             (header::CONTENT_TYPE, mime.to_string()),
             (header::ETAG, etag),
             (header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+            (header::VARY, "Authorization".to_string()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         ],
         data,

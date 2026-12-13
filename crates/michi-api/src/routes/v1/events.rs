@@ -367,20 +367,36 @@ async fn handle_events_socket(
     }
 
     let state_for_send = state.clone();
+    let initial_ws_principal = match bound_token.as_deref() {
+        Some(tok) => refresh_sse_principal(&state, tok).await,
+        None => None,
+    };
     let mut send_task = tokio::spawn(async move {
         let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(30));
         let mut auth_check = tokio::time::interval(std::time::Duration::from_secs(2));
         auth_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut current_principal = initial_ws_principal;
         loop {
             tokio::select! {
                 msg = rx.recv() => {
                     match msg {
                         Ok(msg) => {
                             if let Some(ref tok) = bound_token {
-                                if !is_event_token_still_valid(&state_for_send, tok).await {
+                                match refresh_sse_principal(&state_for_send, tok).await {
+                                    Some(p) => current_principal = Some(p),
+                                    None => {
+                                        let _ = sender.send(Message::Close(None)).await;
+                                        break;
+                                    }
+                                }
+                            }
+                            match evaluate_event_for_principal(&msg, current_principal.as_ref()) {
+                                SseEventDisposition::Skip => continue,
+                                SseEventDisposition::TerminateRevoked => {
                                     let _ = sender.send(Message::Close(None)).await;
                                     break;
                                 }
+                                SseEventDisposition::Deliver => {}
                             }
                             if sender.send(Message::Text(msg)).await.is_err() { break; }
                         }
@@ -397,10 +413,13 @@ async fn handle_events_socket(
                 }
                 _ = auth_check.tick() => {
                     if let Some(ref tok) = bound_token {
-                        if !is_event_token_still_valid(&state_for_send, tok).await {
-                            info!("events websocket terminated: session revoked or expired");
-                            let _ = sender.send(Message::Close(None)).await;
-                            break;
+                        match refresh_sse_principal(&state_for_send, tok).await {
+                            Some(p) => current_principal = Some(p),
+                            None => {
+                                info!("events websocket terminated: session or grant revoked or expired");
+                                let _ = sender.send(Message::Close(None)).await;
+                                break;
+                            }
                         }
                     }
                 }
@@ -427,13 +446,14 @@ async fn handle_events_socket(
 
 /// Evaluates whether a serialized broadcast event is permitted for the given principal
 /// and whether it represents a targeted revocation of this principal's stream.
-enum SseEventDisposition {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SseEventDisposition {
     Deliver,
     Skip,
     TerminateRevoked,
 }
 
-fn evaluate_event_for_principal(
+pub fn evaluate_event_for_principal(
     raw_event: &str,
     principal: Option<&crate::access::AuthenticatedPrincipal>,
 ) -> SseEventDisposition {
@@ -457,6 +477,36 @@ fn evaluate_event_for_principal(
         return SseEventDisposition::Deliver;
     }
 
+    // Never leak admin/pairing/enrollment/PIN/grant events to unrelated non-admin principals
+    if ev_type.starts_with("admin_")
+        || ev_type.starts_with("audit_")
+        || ev_type.starts_with("pin_")
+        || ev_type.starts_with("pairing_")
+        || ev_type.starts_with("home_enrollment")
+        || (ev_type.starts_with("access_grant_")
+            && val.get("target_principal_id").and_then(|v| v.as_str())
+                != Some(p.principal_id.as_str()))
+    {
+        return SseEventDisposition::Skip;
+    }
+
+    // Resource-level event filtering (R3-B02)
+    if let Some(pid) = val.get("playlist_id").and_then(|v| v.as_str()) {
+        if !p.allows_playlist(pid) {
+            return SseEventDisposition::Skip;
+        }
+    }
+    if let Some(rid) = val.get("room_id").and_then(|v| v.as_str()) {
+        if !p.allows_room(rid) {
+            return SseEventDisposition::Skip;
+        }
+    }
+    if let Some(oid) = val.get("receiver_id").and_then(|v| v.as_str()) {
+        if !p.allows_output(oid) {
+            return SseEventDisposition::Skip;
+        }
+    }
+
     let allowed = if ev_type.starts_with("playlist") {
         p.has_scope(crate::access::AccessScope::PlaylistRead)
     } else if ev_type.starts_with("sync") {
@@ -464,8 +514,8 @@ fn evaluate_event_for_principal(
     } else if ev_type.starts_with("aircat") {
         p.has_scope(crate::access::AccessScope::AircatPull)
             || p.has_scope(crate::access::AccessScope::AircatPush)
-    } else if ev_type.starts_with("admin_") || ev_type.starts_with("audit_") {
-        false
+    } else if ev_type.starts_with("access_grant_") {
+        true
     } else {
         p.has_scope(crate::access::AccessScope::PlaybackRead)
     };

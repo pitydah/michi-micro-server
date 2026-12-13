@@ -1,0 +1,130 @@
+{
+  "schema": "michi.k22_r3.test_inventory.v1",
+  "certified_code_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+  "certified_code_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+  "suites": [
+    {
+      "id": "rust_workspace_cargo_test",
+      "command": "RUSTFLAGS='-D warnings' cargo test --workspace",
+      "passed": 738,
+      "failed": 0,
+      "ignored": 24,
+      "notes": "Includes k22_r3_adversarial_tests (4/4), k22_r3_catalog_scale_tests (2/2, 100k tracks / 5k albums), k22_r3_contract_drift_tests, msh_hub_server_tests (10/10), true_cross_repo_certification_e2e (PASS), pre_mobile_reference_client_e2e (19/19 phases PASS), web_ui_integrity_tests (34/34). Re-verified adversarial + MSH hub suites on 97432be4 after R3-NEW-05 fix.",
+      "artifact": "target/release-evidence/k22-r3/cargo_test_workspace.log",
+      "artifact_sha256": "6f9c340a9112121f949b65883fa7da8513d99738f8d1555c738b22a61d419c03"
+    },
+    {
+      "id": "catalog_scale_100k_benchmark",
+      "command": "MICHI_R3_SCALE_EVIDENCE_OUT=... cargo test -p michi-api --test k22_r3_catalog_scale_tests",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "metrics": {
+        "total_tracks": 100000,
+        "total_albums": 5000,
+        "tracks_paged_p95_ms": 38,
+        "albums_paged_p95_ms": 5,
+        "album_detail_ms": 3,
+        "explain_query_plan_album_tracks": "SEARCH tracks USING COVERING INDEX idx_tracks_album_id_order (album_id=?)"
+      },
+      "artifact": "target/release-evidence/k22-r3/catalog_scale_100k.json",
+      "artifact_sha256": "a91ac98ad879aa0cf5dedeb81a0714045094e43b1f349701f47e43b4ce3f8b77"
+    },
+    {
+      "id": "python_scripts_pytest",
+      "command": "python3 -m pytest scripts/tests/",
+      "passed": 40,
+      "failed": 0,
+      "ignored": 0,
+      "artifact": "target/release-evidence/k22-r3/pytest_scripts.log",
+      "artifact_sha256": "d7ddfdb0249e5543ccf9b312763d122c010c5863fc0d198b626547f2d39dd676"
+    },
+    {
+      "id": "webui_node_tests",
+      "command": "node --test scripts/test_webui_*.mjs tests/e2e/test_*.mjs",
+      "passed": 265,
+      "failed": 0,
+      "ignored": 0,
+      "artifact": "target/release-evidence/k22-r3/webui_node_tests.log",
+      "artifact_sha256": "534a71a719324ec663794bdf8da53b08c10768070370f0b84986200a145e33b0"
+    },
+    {
+      "id": "webui_browser_a11y_adversarial_suite",
+      "command": "build_webui_qh_{js,css} --check, locale_inventory, static/dynamic actions, k22_r3_adversarial, shell (216 scenes), music (8), modal (8), shell_accessibility (20)",
+      "passed": 10,
+      "failed": 0,
+      "ignored": 0,
+      "artifact": "target/release-evidence/k22-r3/webui_checks.log",
+      "artifact_sha256": "620e384b1524463ab66d0fce1b930d8a7186426f545af6a80bcf02cced803969"
+    },
+    {
+      "id": "webui_visual_diff_chromium_firefox",
+      "command": "python3 scripts/test_webui_k22_visual.py --engines chromium firefox",
+      "passed": 12,
+      "failed": 0,
+      "ignored": 0,
+      "engine_status": {
+        "chromium": "PASS",
+        "firefox": "PASS",
+        "webkit_linux": "ENV_MISSING_SHARED_LIBS",
+        "native_safari": "NOT_RUN_EXTERNAL_PLATFORM"
+      },
+      "artifact": "target/release-evidence/k22-r3/visual/K22_VISUAL_DIFF_REPORT.json",
+      "artifact_sha256": "f298806b9d7664f47d13e1e1c9b2ea97f9639f90d2f2781ce2a96c674bc5b851"
+    },
+    {
+      "id": "mobile_readonly_contract_unit_tests",
+      "command": "./gradlew :app:testNormalDebugUnitTest --tests ServerPinCapabilityPolicyTest --tests PairingDiagnosticsTest --tests AirCatEligibilityPolicyTest --tests AirCatSecurityTokenBindingTest",
+      "passed": 35,
+      "failed": 0,
+      "ignored": 0,
+      "artifact": "target/release-evidence/k22-r3/mobile_unit_tests.log",
+      "artifact_sha256": "7cec218240eab8e86b8a2166befac02cae317e9506c6571114a312e7a3a7e11c"
+    },
+    {
+      "id": "mobile_readonly_link_client_unit_tests",
+      "command": "./gradlew :michi-link-client:testDebugUnitTest",
+      "passed": 312,
+      "failed": 0,
+      "ignored": 2,
+      "notes": "2 opt-in external lab tests skipped (M71LabMicroTest, Michi06LabTlsTest); 0 failures",
+      "artifact": "target/release-evidence/k22-r3/mobile_link_client_tests.log",
+      "artifact_sha256": "30808fd69e250e5d452a587d80de8a4df0e994dd7fa13ec4ab98587b1e60b268"
+    },
+    {
+      "id": "docker_strict_tls_and_mobile_live_https_lab",
+      "command": "Live AMD64 container strict-TLS smoke (curl --cacert, /music:ro 202 + import_0 retry 200, fake .flac 415, ETag/304, /test_pcm 404) + real Mobile Gradle R1732PinLabTest (1/1) & R1732HomeMembershipLabTest (2/2)",
+      "passed": 14,
+      "failed": 0,
+      "ignored": 0,
+      "artifact": "target/release-evidence/k22-r3/docker_smoke_strict_tls.log",
+      "artifact_sha256": "7b9d8c15e4dbca47db25dc5ea97915ccbf834b5d2e5a5046e55742746c136f87"
+    },
+    {
+      "id": "synthetic_db_migration_and_rollback_lab",
+      "command": "v29 -> v59 historical upgrade, v58 -> v59 upgrade with legacy grants, exact SHA-256 rollback to v58, audio SHA-256 immutability",
+      "passed": 7,
+      "failed": 0,
+      "ignored": 0,
+      "artifact": "target/release-evidence/k22-r3/migration_rollback_lab.log",
+      "artifact_sha256": "616be1cd6beef5fa728486b4e9dc789d7b290b2a997e15363f6bc77fe5f4594a"
+    },
+    {
+      "id": "michi_link_unpublished_proposal_policy",
+      "command": "python3 scripts/contract-policy.py (in isolated detached worktree of c21692c8)",
+      "passed": 196,
+      "failed": 0,
+      "ignored": 0,
+      "artifact": "target/release-evidence/k22-r3/michi_link_r3_proposal.patch",
+      "artifact_sha256": "3d22e93a4ad3a0b9c34b39a7a2cd1483eea8b76224563ac57537379e54a89499"
+    },
+    {
+      "id": "k22_r3_certifier_self_test",
+      "command": "python3 & python3 -O scripts/verify_k22_r3_certification.py (--self-test and --check-head-bindings)",
+      "passed": 6,
+      "failed": 0,
+      "ignored": 0,
+      "artifact": "scripts/verify_k22_r3_certification.py"
+    }
+  ]
+}

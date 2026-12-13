@@ -26,17 +26,27 @@ window.generateUUID = generateUUID;
 // releases its own timer; revocation clears all leases before abort callbacks run.
 function qhCreateRequestScope({makeController=()=>new AbortController(),schedule=setTimeout,cancel=clearTimeout}={}) {
   const active=new Map();
-  function begin(timeout) {
+  const keyed=new Map();
+  function begin(timeout, cancelKey) {
+    if (cancelKey && keyed.has(cancelKey)) {
+      const prev = keyed.get(cancelKey);
+      keyed.delete(cancelKey);
+      prev.release();
+      prev.controller.abort();
+    }
     const controller=makeController();
     const timer=schedule(()=>{if(active.has(controller)){release();controller.abort();}},timeout);
     function release() {
       if(!active.has(controller))return;
       active.delete(controller);cancel(timer);
+      if(cancelKey && keyed.get(cancelKey)?.controller===controller)keyed.delete(cancelKey);
     }
     active.set(controller,release);
+    if (cancelKey) keyed.set(cancelKey, {controller, release});
     return Object.freeze({signal:controller.signal,release});
   }
   function abortAll() {
+    keyed.clear();
     const leases=[...active];
     for(const [,release] of leases)release();
     for(const [controller] of leases)controller.abort();
@@ -68,7 +78,7 @@ const MichiAPI = {
     }
 
     // Build and validate the request before allocating a timer or controller.
-    const lease=qhRequestScope.begin(timeout);
+    const lease=qhRequestScope.begin(timeout, opts.cancelKey);
     try {
       const res = await fetch(this.base + path, {
         ...opts,
@@ -157,10 +167,24 @@ const MichiAPI = {
     let url = '/api/v1/tracks';
     const params = [];
     if (opts.limit) params.push('limit=' + opts.limit);
-    if (opts.offset) params.push('offset=' + (opts.offset || 0));
+    if (opts.cursor) {
+      params.push('cursor=' + encodeURIComponent(opts.cursor));
+    } else if (opts.offset) {
+      params.push('offset=' + (opts.offset || 0));
+    }
     if (params.length) url += '?' + params.join('&');
     return this.request(url);
   },
+  albums(opts = {}) {
+    let url = '/api/v1/albums';
+    const params = [];
+    if (opts.limit) params.push('limit=' + opts.limit);
+    if (opts.cursor) params.push('cursor=' + encodeURIComponent(opts.cursor));
+    if (opts.q) params.push('q=' + encodeURIComponent(opts.q));
+    if (params.length) url += '?' + params.join('&');
+    return this.request(url, { cancelKey: opts.cancelKey });
+  },
+  album(id) { return this.request('/api/v1/albums/' + encodeURIComponent(id)); },
   track(id) { return this.request('/api/v1/tracks/' + id); },
   rateTrack(id, rating) {
     return this.request('/api/v1/rate/' + id, {
@@ -193,8 +217,8 @@ const MichiAPI = {
   duplicates() { return this.request('/api/v1/library/duplicates'); },
   artistInsights(name) { return this.request('/api/v1/artists/' + encodeURIComponent(name) + '/insights'); },
   albumHealth(name) { return this.request('/api/v1/albums/' + encodeURIComponent(name) + '/health'); },
-  search(q) { return this.request('/api/v1/search?q=' + encodeURIComponent(q)); },
-  searchAdvanced(q) { return this.request('/api/v1/search/advanced?q=' + encodeURIComponent(q)); },
+  search(q) { return this.request('/api/v1/search?q=' + encodeURIComponent(q), { cancelKey: 'library-search' }); },
+  searchAdvanced(q) { return this.request('/api/v1/search/advanced?q=' + encodeURIComponent(q), { cancelKey: 'library-search' }); },
   scan() { return this.request('/api/v1/library/scan', { method: 'POST' }); },
   artworkUrl(id) { return this.base + '/api/v1/artwork/' + id; },
   streamUrl(id) { return this.base + '/api/v1/stream/' + id; },
@@ -370,6 +394,21 @@ const MichiAPI = {
     });
   },
   aircatStatus() { return this.request('/api/v1/aircat/status', { cache: 'no-store' }); },
+  aircatPushStatus(sessionId) { return this.request('/api/v1/aircat/push/' + encodeURIComponent(sessionId), { cache: 'no-store' }); },
+  aircatPushRetry(sessionId, body) {
+    return this.request('/api/v1/aircat/push/' + encodeURIComponent(sessionId) + '/retry', {
+      method: 'POST',
+      body: body || {},
+      cache: 'no-store'
+    });
+  },
+  aircatPushCancel(sessionId) {
+    return this.request('/api/v1/aircat/push/' + encodeURIComponent(sessionId) + '/cancel', {
+      method: 'POST',
+      body: {},
+      cache: 'no-store'
+    });
+  },
   aircatEnrollmentQr() { return this.request('/api/v1/aircat/enrollment-qr', { cache: 'no-store' }); },
   aircatEnrollmentQrSvg(payload) {
     return this.request('/api/v1/aircat/enrollment-qr/svg', {
@@ -498,14 +537,15 @@ const MichiAPI = {
   auditLog() { return this.request('/api/v1/audit/log'); },
   changeJournal() { return this.request('/api/v1/changes'); },
 
-  // MSH02 Granular Access Grants & Requests
+  // MSH02 Granular Access Grants, Requests & Global Policies (R3-B01..B03)
   accessMe() { return this.request('/api/v1/access/me'); },
   listAccessGrants() { return this.request('/api/v1/admin/access/grants'); },
   updateAccessGrant(principalId, payload) {
     return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'PUT', body: payload });
   },
-  revokeAccessGrant(principalId) {
-    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE' });
+  revokeAccessGrant(principalId, expectedRevision) {
+    const headers = Number.isInteger(expectedRevision) ? { 'If-Match': '"' + String(expectedRevision) + '"' } : undefined;
+    return this.request('/api/v1/admin/access/grants/' + encodeURIComponent(principalId), { method: 'DELETE', headers });
   },
   listAccessRequests() { return this.request('/api/v1/admin/access/requests'); },
   approveAccessRequest(requestId, payload) {
@@ -513,6 +553,10 @@ const MichiAPI = {
   },
   rejectAccessRequest(requestId) {
     return this.request('/api/v1/admin/access/requests/' + encodeURIComponent(requestId) + '/reject', { method: 'POST', body: {} });
+  },
+  getAccessPolicies() { return this.request('/api/v1/admin/access/policies'); },
+  updateAccessPolicies(payload) {
+    return this.request('/api/v1/admin/access/policies', { method: 'PUT', body: payload });
   },
 
   // Import Workflow
@@ -710,7 +754,7 @@ const qhLocaleReads=(()=>{
 })();
 function qhCancelLocaleRead(){qhLocaleReads.cancel();}
 // Generated from the canonical English catalog schema; inventory gate verifies all locales.
-const QH_LOCALE_SCHEMA_SHA256='303d731f32beaadfeaf5cade052a99756ca7f2f550bd294ba6c1249b810b3ce2';
+const QH_LOCALE_SCHEMA_SHA256='c5eb9e13e29cea42cf0e579f13d351d8d0f79ec78aec49e5fe670f010e5957b5';
 function qhValidLocaleCatalog(data){
   if(!data||typeof data!=='object'||Array.isArray(data)||Object.values(data).some(v=>typeof v!=='string'||!v.trim()))return false;
   const schema=Object.keys(data).sort().map(k=>[k,(data[k].match(/\{\w+\}/g)||[]).sort()]);
@@ -1430,6 +1474,7 @@ function toggleTheme() {
 // Presentation only: one transport controller, two mutually exclusive presentations.
 let qhPlayerChoice = null;
 const QH_MUSICAL_SECTIONS = new Set(['dashboard','library','playlists','broadcast','history']);
+const QH_ADMIN_SECTIONS = new Set(['settings','status','devices','scan','sync','chains']);
 function qhPlayerMode(section, wide, hasTrack, choice) {
   const expand = choice === null ? wide && hasTrack && QH_MUSICAL_SECTIONS.has(section) : choice;
   return expand ? (wide ? 'expanded' : 'detail') : 'compact';
@@ -1445,6 +1490,7 @@ function qhRenderShell() {
   document.body.dataset.qhSection = currentSection;
   document.body.dataset.qhPlayer = next;
   document.body.dataset.qhHasTrack = State.currentTrack ? 'true' : 'false';
+  document.body.dataset.qhMiniCompact = (!State.currentTrack && next === 'compact' && QH_ADMIN_SECTIONS.has(currentSection)) ? 'slim' : 'normal';
   const canPlay = typeof qhCanTogglePlayback === 'function'
     ? qhCanTogglePlayback()
     : (AuthSession.state === 'authenticated' && (typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget !== 'server' || ServerPlayback.playing !== null) && !!State.currentTrack);
@@ -1496,6 +1542,17 @@ function toggleNavigation(force) {
   if(open!==wasOpen)qhModalSync();
   if(open && !wasOpen) $('#sidebar .nav-item.active')?.focus();
   if(!open && wasOpen && button?.getClientRects().length) button.focus();
+}
+
+function toggleSidebarCollapse(force) {
+  const next = typeof force === 'boolean' ? force : !document.body.classList.contains('sidebar-collapsed');
+  document.body.classList.toggle('sidebar-collapsed', next);
+  document.documentElement.dataset.sidebarCollapsed = next ? 'true' : 'false';
+  const btn = $('#sidebar-collapse-btn');
+  if (btn) btn.setAttribute('aria-expanded', String(!next));
+  try { localStorage.setItem('michi_sidebar_collapsed', next ? 'true' : 'false'); } catch (_) {}
+  const sel = $('#settings-sidebar-collapsed');
+  if (sel && !sel.disabled) sel.value = next ? 'true' : 'false';
 }
 
 // ── Navigation & Section Policy ─────────────────────────────────
@@ -1763,6 +1820,12 @@ function init() {
   const flight = (async () => {
     try {
       setTheme(localStorage.getItem('michi_theme') || 'dark', false);
+      if (localStorage.getItem('michi_sidebar_collapsed') === 'true') {
+        document.body.classList.add('sidebar-collapsed');
+        document.documentElement.dataset.sidebarCollapsed = 'true';
+        const cbtn = $('#sidebar-collapse-btn');
+        if (cbtn) cbtn.setAttribute('aria-expanded', 'false');
+      }
       await loadI18n();
       updateServerUrlDisplay();
       showSection('dashboard');
@@ -2149,10 +2212,10 @@ function qhEvaluatePinCapability(info) {
   var decl = 'absent';
   if (hasKey) {
     var raw = info.features.pair_start_v1;
+    // MS-PH10.4 / R3-B05 strict boolean truth parity with Mobile ServerInfoDto.kt:
+    // ONLY JSON booleans (true/false) are valid; strings ("true"/"false"), numbers, null, objects, arrays are invalid -> contract_mismatch.
     if (raw === true) decl = 'enabled';
     else if (raw === false) decl = 'disabled';
-    else if (typeof raw === 'string' && raw.toLowerCase() === 'true') decl = 'enabled';
-    else if (typeof raw === 'string' && raw.toLowerCase() === 'false') decl = 'disabled';
     else decl = 'invalid';
   }
   if (decl === 'disabled') return 'unsupported';
@@ -2236,6 +2299,48 @@ async function loadDashboard() {
   } catch (_) {if(epoch===qhLibraryEpoch&&read===qhDashboardRead&&AuthSession.state==='authenticated'){State.dashboard=null;qhDashboardState='error';qhDashboardPending=false;renderDashboard();updateTracksCount();}}
 }
 
+// Pure contextual Hero state machine (R3-D01): deterministic state selection across
+// offline, checking, anonymous, loading, error, scanning, playing, paused, stopped, empty_library, ready_idle.
+function qhSelectHeroState(ctx) {
+  const conn = ctx?.connState || 'online';
+  const auth = ctx?.authState || 'anonymous';
+  const dashState = ctx?.dashState || 'idle';
+  const d = ctx?.dashboard || null;
+  if (conn === 'offline' && !d) return { state: 'offline', stateKey: 'qh.legacy.offline', titleKey: 'qh.legacy.offline', detailKey: 'qh.ui.choose_song', ctaKey: 'common.retry', ctaMode: 'retry' };
+  if (auth !== 'authenticated') {
+    if (conn === 'checking') return { state: 'checking', stateKey: 'qh.legacy.checking', titleKey: 'common.loading', detailKey: 'auth.signin_required_desc', ctaKey: 'qh.ui.sign_in', ctaMode: 'signin' };
+    return { state: 'anonymous', stateKey: 'qh.ui.auth_title', titleKey: 'auth.signin_required_title', detailKey: 'auth.signin_required_desc', ctaKey: 'qh.ui.sign_in', ctaMode: 'signin' };
+  }
+  if (!d) {
+    if (dashState === 'error') return { state: 'error', stateKey: 'common.error', titleKey: 'error.could_not_load_dashboard', detailKey: 'qh.ui.choose_song', ctaKey: 'common.retry', ctaMode: 'retry' };
+    if (dashState === 'loading') return { state: 'loading', stateKey: 'common.loading', titleKey: 'common.loading', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+    return { state: 'unverified', stateKey: 'qh.service.unknown', titleKey: 'qh.service.unknown', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+  }
+  const lib = d.library || {};
+  const play = d.playback || {};
+  if (play.has_current) {
+    const pState = play.state === 'playing' ? 'playing' : (play.state === 'paused' ? 'paused' : 'stopped');
+    const stateKey = qhEnumKey(play.state, { playing: 'qh.chain.reported_playing', paused: 'qh.job.paused', stopped: 'qh.chain.reported_idle', idle: 'qh.chain.reported_idle' });
+    return { state: pState, stateKey, titleText: play.title || t('qh.ui.unknown_title'), detailText: play.artist || play.album || '', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+  }
+  if (ctx?.browserTrack) {
+    const bt = ctx.browserTrack;
+    const playing = ctx.browserPlaying === true;
+    return {
+      state: playing ? 'playing' : 'paused',
+      stateKey: playing ? 'now_playing' : 'qh.job.paused',
+      titleText: bt.title || t('qh.ui.unknown_title'),
+      detailText: [bt.artist, bt.album].filter(Boolean).join(' · ') || t('qh.output.browser'),
+      ctaKey: 'qh.legacy.browse_library',
+      ctaMode: ''
+    };
+  }
+  if (dashState === 'ready' && lib.tracks === 0) {
+    return { state: 'empty_library', stateKey: 'qh.player.empty', titleKey: 'empty.library', detailKey: 'hero.scan_sub', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+  }
+  return { state: 'ready_idle', stateKey: 'qh.player.empty', titleKey: 'qh.player.empty', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+}
+
 function renderDashboard() {
   const d = State.dashboard;
   const cd = $('#dashboard-cards');
@@ -2244,40 +2349,51 @@ function renderDashboard() {
   const guide=$('#qh-dashboard-setup');if(guide)guide.hidden=!(AuthSession.state==='authenticated'&&qhDashboardState==='ready'&&d?.library?.tracks===0);
   qhRenderScan();
 
+  const heroRoot = document.querySelector('.hero-dashboard');
+  const isBrowserOut = typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget === 'browser';
+  const heroModel = qhSelectHeroState({
+    connState: typeof ConnectionStatus !== 'undefined' ? ConnectionStatus.state : 'online',
+    authState: AuthSession.state,
+    dashState: qhDashboardState,
+    dashboard: d,
+    browserTrack: isBrowserOut && State.currentTrack ? State.currentTrack : null,
+    browserPlaying: isBrowserOut && State.audio?.paused === false,
+  });
+  if (heroRoot) heroRoot.dataset.qhHeroState = heroModel.state;
+
   const heroCta = $('#hero-primary-cta');
   if (!d) {
     const allowed=AuthSession.state==='authenticated';
     const stateEl=$('#dashboard-now-state'), titleEl=$('#dashboard-now-title'), detail=$('#dashboard-now-detail'), meta=$('#dashboard-meta');
     if (!allowed) {
-      // W04 contextual Hero state machine: show explicit Sign-in guidance instead of generic Unverified.
-      if (stateEl) stateEl.textContent = t('qh.ui.auth_title');
-      if (titleEl) titleEl.textContent = t('auth.signin_required_title');
-      if (detail) detail.textContent = t('auth.signin_required_desc');
+      if (stateEl) stateEl.textContent = t(heroModel.stateKey);
+      if (titleEl) titleEl.textContent = t(heroModel.titleKey);
+      if (detail) detail.textContent = t(heroModel.detailKey);
       if (meta) meta.textContent = '';
-      if (heroCta) { heroCta.textContent = t('qh.ui.sign_in'); heroCta.dataset.qhHeroMode = 'signin'; }
+      if (heroCta) { heroCta.textContent = t(heroModel.ctaKey); heroCta.dataset.qhHeroMode = heroModel.ctaMode || 'signin'; }
       cd.replaceChildren();
     } else {
-      for(const id of ['#dashboard-now-title','#dashboard-now-state']){const el=$(id);if(el)el.textContent=t('qh.service.unknown');}
-      if(detail)detail.textContent=t('qh.ui.choose_song');if(meta)meta.textContent='';
+      if (stateEl) stateEl.textContent = t(heroModel.stateKey);
+      if (titleEl) titleEl.textContent = t(heroModel.titleKey);
+      if (detail) detail.textContent = t(heroModel.detailKey);
+      if (meta) meta.textContent = '';
       if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
       renderEmpty(cd,fluentIcon(qhDashboardState==='error'?'warning':'overview'),t(qhDashboardState==='error'?'error.could_not_load_dashboard':'common.loading'),'');
       if(qhDashboardState==='error'){const retry=document.createElement('button');retry.type='button';retry.className='btn btn-ghost';retry.dataset.i18n='common.retry';retry.textContent=t('common.retry');retry.addEventListener('click',loadDashboard);cd.append(retry);}
     }
     return;
   }
-  if (heroCta) { heroCta.textContent = t('qh.legacy.browse_library'); delete heroCta.dataset.qhHeroMode; }
+  if (heroCta) { heroCta.textContent = t(heroModel.ctaKey); delete heroCta.dataset.qhHeroMode; }
 
   const lib = d.library || {};
   const health = d.health || {};
-  const play = d.playback || {};
 
   const nowTitle = $('#dashboard-now-title');
   const nowDetail = $('#dashboard-now-detail');
   const nowState = $('#dashboard-now-state');
-  const confirmedEmptyLib = AuthSession.state === 'authenticated' && qhDashboardState === 'ready' && lib.tracks === 0;
-  if (nowTitle) nowTitle.textContent = play.has_current ? (play.title || t('qh.ui.unknown_title')) : t(confirmedEmptyLib ? 'empty.library' : 'qh.player.empty');
-  if (nowDetail) nowDetail.textContent = play.has_current ? (play.artist || play.album || '') : t(confirmedEmptyLib ? 'hero.scan_sub' : 'qh.ui.choose_song');
-  if (nowState) nowState.textContent = play.has_current ? t(qhEnumKey(play.state,{playing:'qh.chain.reported_playing',paused:'qh.job.paused',stopped:'qh.chain.reported_idle',idle:'qh.chain.reported_idle'})) : t('qh.player.empty');
+  if (nowTitle) nowTitle.textContent = heroModel.titleText !== undefined ? heroModel.titleText : t(heroModel.titleKey);
+  if (nowDetail) nowDetail.textContent = heroModel.detailText !== undefined ? heroModel.detailText : t(heroModel.detailKey);
+  if (nowState) nowState.textContent = t(heroModel.stateKey);
 
   function fmtHours(ms) {
     if (!ms && ms !== 0) return '—';
@@ -2314,6 +2430,8 @@ let qhViewRead=0;
 let qhCatalogState='idle',qhLibraryView={kind:'catalog',state:'idle'};
 const QH_LIBRARY_PAGE=100;
 let qhCatalogOffset=0,qhCatalogPage=null,qhCatalogHasNext=false,qhCatalogPending=false,qhCatalogPageError=false,qhViewOffset=0;
+let qhCatalogCursors=[null],qhCatalogNextCursor=null,qhCatalogStaleCursor=false;
+let qhLibraryMode='songs',qhAlbumsList=[],qhAlbumsState='idle',qhAlbumsRead=0;
 // Playlist mutations may request a projection update, but never replace view state directly.
 function qhRenameLibraryPlaylist(id,name){
   if(qhLibraryView.kind!=='playlist'||qhLibraryView.id!==id)return false;
@@ -2326,7 +2444,82 @@ function qhRemoveLibraryPlaylist(id){
 function qhLibraryRows(){return qhLibraryView.kind==='catalog'?State.tracks:State.tracks.slice(qhViewOffset,qhViewOffset+QH_LIBRARY_PAGE);}
 let qhCatalogRefreshOwner=null,qhCatalogRefreshStale=false,qhCatalogRevision=0;
 function qhCancelCatalogRefresh(){const owner=qhCatalogRefreshOwner;qhCatalogRefreshOwner=null;if(owner)owner.resolve(false);qhCatalogRefreshStale=false;++qhCatalogRevision;}
-function qhResetCatalogPagination(){qhCancelCatalogRefresh();qhCatalogOffset=0;qhCatalogPage=null;qhCatalogHasNext=false;qhCatalogPending=false;qhCatalogPageError=false;qhViewOffset=0;}
+function qhResetCatalogPagination(){qhCancelCatalogRefresh();qhCatalogOffset=0;qhCatalogPage=null;qhCatalogHasNext=false;qhCatalogPending=false;qhCatalogPageError=false;qhViewOffset=0;qhCatalogCursors=[null];qhCatalogNextCursor=null;qhCatalogStaleCursor=false;const banner=$('#qh-library-stale-banner');if(banner)banner.hidden=true;}
+function qhReloadStaleCatalog(){qhCatalogStaleCursor=false;const banner=$('#qh-library-stale-banner');if(banner)banner.hidden=true;return loadTracks(0,false);}
+function qhRenderStaleBanner(){const banner=$('#qh-library-stale-banner');if(banner)banner.hidden=!qhCatalogStaleCursor;}
+function qhSwitchLibraryMode(mode){
+  const next=mode==='albums'?'albums':'songs';
+  qhLibraryMode=next;
+  const songsTab=$('#qh-lib-tab-songs'),albumsTab=$('#qh-lib-tab-albums');
+  if(songsTab){songsTab.classList.toggle('active',next==='songs');songsTab.setAttribute('aria-selected',String(next==='songs'));songsTab.tabIndex=next==='songs'?0:-1;}
+  if(albumsTab){albumsTab.classList.toggle('active',next==='albums');albumsTab.setAttribute('aria-selected',String(next==='albums'));albumsTab.tabIndex=next==='albums'?0:-1;}
+  const grid=$('#qh-albums-grid'),table=$('#library-table');
+  if(next==='albums'){
+    if(grid)grid.hidden=false;if(table)table.hidden=true;
+    for(const suffix of ['','-top']){const bar=$('#qh-library-pagination'+suffix);if(bar)bar.hidden=true;}
+    const ctx=$('#qh-library-context');if(ctx)ctx.textContent=t('qh.music.tab_albums');
+    const back=$('#qh-library-back');if(back)back.hidden=true;
+    void qhLoadAlbums();
+  }else{
+    if(grid)grid.hidden=true;if(table)table.hidden=false;
+    qhRenderLibrary(false);
+  }
+}
+async function qhLoadAlbums(){
+  if(!canPerformProtectedAction())return;
+  const grid=$('#qh-albums-grid');if(!grid)return;
+  const epoch=qhLibraryEpoch,read=++qhAlbumsRead;
+  const current=()=>epoch===qhLibraryEpoch&&read===qhAlbumsRead&&AuthSession.state==='authenticated';
+  qhAlbumsState='loading';
+  renderEmpty(grid,fluentIcon('clock'),t('common.loading'),'','common.loading');
+  try{
+    const resp=await MichiAPI.albums({limit:100,cancelKey:'library-albums'});
+    if(!current())return;
+    const albums=Array.isArray(resp?.albums)?resp.albums:[];
+    qhAlbumsList=albums;qhAlbumsState='ready';
+    qhRenderAlbumsGrid();
+  }catch(_){
+    if(!current())return;
+    qhAlbumsState='error';
+    renderEmpty(grid,fluentIcon('warning'),t('common.error'),'','common.error');
+  }
+}
+function qhRenderAlbumsGrid(){
+  const grid=$('#qh-albums-grid');if(!grid)return;
+  grid.replaceChildren();
+  if(!qhAlbumsList.length){renderEmpty(grid,fluentIcon('album'),t('empty.library'),'');return;}
+  for(const alb of qhAlbumsList){
+    const card=document.createElement('button');card.type='button';card.className='qh-album-card';
+    card.dataset.albumId=String(alb.id||'');
+    const art=document.createElement('div');art.className='qh-album-art';
+    if(typeof alb.artwork_id==='string'&&alb.artwork_id){
+      const img=document.createElement('img');img.className='michi-artwork';img.alt='';img.loading='lazy';
+      img.setAttribute('src','/api/v1/artwork/'+encodeURIComponent(alb.artwork_id));
+      art.append(img);
+    }else{
+      art.innerHTML=fluentIcon('album');
+    }
+    const info=document.createElement('div');info.className='qh-album-copy';
+    const title=document.createElement('strong');title.textContent=alb.title||alb.name||'—';
+    const sub=document.createElement('span');sub.textContent=[alb.artist,Number.isFinite(alb.track_count)?t('qh.music.tracks_count',{n:alb.track_count}):''].filter(Boolean).join(' · ')||'—';
+    info.append(title,sub);card.append(art,info);
+    card.addEventListener('click',()=>{if(AuthSession.state==='authenticated'&&card.isConnected)void qhOpenAlbumDetail(alb);});
+    grid.append(card);
+  }
+}
+async function qhOpenAlbumDetail(alb){
+  if(!canPerformProtectedAction()||!alb?.id)return;
+  qhLibraryMode='songs';
+  const grid=$('#qh-albums-grid'),table=$('#library-table');
+  if(grid)grid.hidden=true;if(table)table.hidden=false;
+  const songsTab=$('#qh-lib-tab-songs'),albumsTab=$('#qh-lib-tab-albums');
+  if(songsTab){songsTab.classList.remove('active');songsTab.setAttribute('aria-selected','false');}
+  if(albumsTab){albumsTab.classList.add('active');albumsTab.setAttribute('aria-selected','true');}
+  return qhOpenLibraryView('album',{id:alb.id,name:alb.title||alb.name||''},async()=>{
+    const detail=await MichiAPI.album(alb.id);
+    return {tracks:Array.isArray(detail?.tracks)?detail.tracks:[]};
+  });
+}
 function qhCatalogRows(){return qhCatalogPage??State.allTracks;}
 function qhRenderLibraryPagination(){
   const catalog=qhLibraryView.kind==='catalog',offset=catalog?qhCatalogOffset:qhViewOffset,hasNext=catalog?qhCatalogHasNext:offset+QH_LIBRARY_PAGE<State.tracks.length;
@@ -2367,15 +2560,19 @@ function qhRenderLibrary(refreshDashboard=true){
   updateTracksCount();
   // Dashboard owns the first catalog page; view-only navigation must not replace its DOM.
   if(refreshDashboard)renderTracks(State.allTracks,'tracks-table', {kind:'catalog',state:qhCatalogState});
-  renderTracks(qhLibraryRows(),'library-table',qhLibraryView,State.tracks);qhBindPagination();qhRenderLibraryPagination();
-  const context=$('#qh-library-context');if(context)context.textContent=qhLibraryView.kind==='search'?t('qh.music.showing',{n:qhLibraryRows().length,total:State.tracks.length}):qhLibraryView.kind==='playlist'?qhLibraryView.name||'':t('qh.music.catalog');
+  if(qhLibraryMode==='albums'){qhRenderStaleBanner();return;}
+  renderTracks(qhLibraryRows(),'library-table',qhLibraryView,State.tracks);qhBindPagination();qhRenderLibraryPagination();qhRenderStaleBanner();
+  const context=$('#qh-library-context');if(context)context.textContent=qhLibraryView.kind==='search'?t('qh.music.showing',{n:qhLibraryRows().length,total:State.tracks.length}):(qhLibraryView.kind==='playlist'||qhLibraryView.kind==='album')?qhLibraryView.name||'':t('qh.music.catalog');
   if(context&&qhLibraryView.state!=='ready')context.textContent=qhLibraryView.state==='loading'?t('common.loading'):qhLibraryView.state==='error'?t('common.error'):'';
   const back=$('#qh-library-back');if(back)back.hidden=qhLibraryView.kind==='catalog';
 }
-async function qhReadCatalogPage(offset){
-  const raw=await MichiAPI.tracks({limit:QH_LIBRARY_PAGE+1,offset});
+async function qhReadCatalogPage(offset,cursorToken){
+  const params=cursorToken?{limit:QH_LIBRARY_PAGE,cursor:cursorToken}:{limit:QH_LIBRARY_PAGE+1,offset};
+  const raw=await MichiAPI.tracks(params);
   if(!qhTracksValid(raw)||raw.tracks.length>QH_LIBRARY_PAGE+1||new Set(raw.tracks.map(x=>x.id)).size!==raw.tracks.length)throw Error('Unconfirmed catalog');
-  return {rows:raw.tracks.slice(0,QH_LIBRARY_PAGE),hasNext:raw.tracks.length>QH_LIBRARY_PAGE};
+  const nextCursor=typeof raw.next_cursor_token==='string'&&raw.next_cursor_token?raw.next_cursor_token:null;
+  const hasNext=nextCursor!==null||raw.tracks.length>QH_LIBRARY_PAGE||raw.has_more===true;
+  return {rows:raw.tracks.slice(0,QH_LIBRARY_PAGE),hasNext,nextCursor};
 }
 function qhSameCatalogRows(a,b){return JSON.stringify(a)===JSON.stringify(b);}
 // Initial load/page turns retain their own authority. Live/scan invalidations
@@ -2434,21 +2631,32 @@ async function loadTracks(offset=0,turnPage=false) {
   const epoch=qhLibraryEpoch,read=++qhLibraryRead,viewRead=qhViewRead;
   const current=()=>epoch===qhLibraryEpoch&&read===qhLibraryRead&&AuthSession.state==='authenticated';
   qhCatalogPending=true;qhCatalogPageError=false;let dashboardChanged=!turnPage,committed=false;
-  if(!turnPage){qhCatalogRefreshStale=false;qhCatalogState='loading';if(qhLibraryView.kind==='catalog'){qhLibraryView={kind:'catalog',state:'loading'};State.tracks=[];} State.allTracks=[];qhCatalogPage=null;qhCatalogOffset=0;qhCatalogHasNext=false;qhRenderLibrary();}else qhRenderLibraryPagination();
+  if(!turnPage){qhCatalogRefreshStale=false;qhCatalogStaleCursor=false;qhCatalogCursors=[null];qhCatalogNextCursor=null;qhCatalogState='loading';if(qhLibraryView.kind==='catalog'){qhLibraryView={kind:'catalog',state:'loading'};State.tracks=[];} State.allTracks=[];qhCatalogPage=null;qhCatalogOffset=0;qhCatalogHasNext=false;qhRenderLibrary();}else qhRenderLibraryPagination();
   try{
-    const result=await qhReadCatalogPage(offset);if(!current())return;
+    const pageIdx=Math.floor(offset/QH_LIBRARY_PAGE);
+    const cursorToken=turnPage?(qhCatalogCursors[pageIdx]||(offset>qhCatalogOffset?qhCatalogNextCursor:null)):null;
+    const result=await qhReadCatalogPage(offset,cursorToken);if(!current())return;
     if(turnPage&&(qhLibraryView.kind!=='catalog'||qhViewRead!==viewRead))return;
     if(turnPage&&offset>0&&!result.rows.length)throw Error('Catalog changed');
     const page=result.rows;
-    if(offset===0){State.allTracks=page;dashboardChanged=true;}
+    if(offset===0){State.allTracks=page;dashboardChanged=true;qhCatalogCursors=[null];}
+    else if(cursorToken){qhCatalogCursors[pageIdx]=cursorToken;}
+    qhCatalogNextCursor=result.nextCursor||null;
+    if(qhCatalogNextCursor)qhCatalogCursors[pageIdx+1]=qhCatalogNextCursor;
+    qhCatalogStaleCursor=false;
     committed=true;
     qhCatalogPage=page;qhCatalogOffset=offset;qhCatalogHasNext=result.hasNext;qhCatalogState='ready';
     if(qhLibraryView.kind==='catalog'){State.tracks=page;qhLibraryView={kind:'catalog',state:'ready'};}
-  }catch(_){if(current()){if(turnPage){if(qhLibraryView.kind==='catalog'&&qhViewRead===viewRead)qhCatalogPageError=true;}else{qhCatalogState='error';if(qhLibraryView.kind==='catalog')qhLibraryView={kind:'catalog',state:'error'};}}}
-  finally{if(current()){qhCatalogPending=false;if(turnPage&&!committed)qhRenderLibraryPagination();else qhRenderLibrary(dashboardChanged);qhDrainCatalogRefresh();}}
+  }catch(err){if(current()){if(err?.status===409||err?.code==='STALE_CURSOR'){qhCatalogStaleCursor=true;}if(turnPage){if(qhLibraryView.kind==='catalog'&&qhViewRead===viewRead)qhCatalogPageError=true;}else{qhCatalogState='error';if(qhLibraryView.kind==='catalog')qhLibraryView={kind:'catalog',state:'error'};}}}
+  finally{if(current()){qhCatalogPending=false;if(turnPage&&!committed){qhRenderLibraryPagination();qhRenderStaleBanner();}else qhRenderLibrary(dashboardChanged);qhDrainCatalogRefresh();}}
 }
 function qhReturnCatalog(clearInput=true){
   ++qhViewRead;const input=$('#search-input');if(input&&clearInput)input.value='';
+  qhLibraryMode='songs';
+  const grid=$('#qh-albums-grid'),table=$('#library-table');if(grid)grid.hidden=true;if(table)table.hidden=false;
+  const songsTab=$('#qh-lib-tab-songs'),albumsTab=$('#qh-lib-tab-albums');
+  if(songsTab){songsTab.classList.add('active');songsTab.setAttribute('aria-selected','true');songsTab.tabIndex=0;}
+  if(albumsTab){albumsTab.classList.remove('active');albumsTab.setAttribute('aria-selected','false');albumsTab.tabIndex=-1;}
   qhLibraryView={kind:'catalog',state:qhCatalogState};State.tracks=qhCatalogRows();qhViewOffset=0;qhRenderLibrary(false);
   if(qhCatalogState==='error'||qhCatalogState==='idle')return loadTracks();
 }
@@ -2595,7 +2803,9 @@ async function handleScan() {
 
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhResetLibrarySession(){
-  ++qhLibraryEpoch; ++qhLibraryRead; ++qhDashboardRead; ++qhViewRead; qhResetPlaylistSession();
+  ++qhLibraryEpoch; ++qhLibraryRead; ++qhDashboardRead; ++qhViewRead; ++qhAlbumsRead; qhResetPlaylistSession();
+  qhLibraryMode='songs'; qhAlbumsList=[]; qhAlbumsState='idle';
+  const grid=$('#qh-albums-grid'),table=$('#library-table');if(grid){grid.hidden=true;grid.replaceChildren();}if(table)table.hidden=false;
   qhLibraryView={kind:"catalog",state:"idle"}; qhCatalogState="idle";qhResetCatalogPagination(); qhTrackMutations.clear(); closeTrackDetailModal();
 }
 
@@ -2778,6 +2988,9 @@ const BrowserPlayback = {
     this.scrobbleInFlight = false;
     this.currentEventId = generateUUID();
   },
+  setSeekPosition(ms) {
+    this.lastPositionMs = ms;
+  },
 
   onTimeUpdate(currentMs) {
     if (AuthSession.state!=='authenticated'||ServerPlayback.outputTarget!=='browser'||!this.currentTrack) return;
@@ -2831,6 +3044,7 @@ const BrowserPlayback = {
     void qhRequestBrowserPlay(audio,()=>showToast(t('common.error'),true,'common.error'));
     updatePlaybackControlsUI();updatePlayButtons();
     this.renderQueue();
+    if (State.dashboard && typeof renderDashboard === 'function') renderDashboard();
   },
 
   toggleShuffle() {
@@ -2916,6 +3130,7 @@ async function qhPlayTrack(t,tracks) {
   // Canonical server playback
   const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
   const current=()=>qhLinkCurrent(epoch)&&authority===qhQueueAuthority&&ServerPlayback.outputTarget==='server';
+  qhSetPlaybackActionStatus('requested');
   try {
     await MichiAPI.playbackControl({
       command: 'play',
@@ -2925,8 +3140,10 @@ async function qhPlayTrack(t,tracks) {
     if(!current())return;
     await loadCanonicalPlaybackState();
     if(current())await loadCanonicalQueue();
+    if(current())qhSetPlaybackActionStatus('applied');
   } catch (err) {
     if(!current())return;
+    qhSetPlaybackActionStatus('rejected');
     showToast(t('common.error'),true,'common.error');
     if (err.message && err.message.includes('NO_OUTPUT_SELECTED')) {
       showOutputSelectorModal();
@@ -2956,6 +3173,7 @@ async function playPause() {
       qhBrowserPlayAttempts.delete(audio);audio.pause();
     }
     updatePlayButtons();
+    if (State.dashboard && typeof renderDashboard === 'function') renderDashboard();
     return;
   }
 
@@ -2967,11 +3185,14 @@ async function playPause() {
   if(ServerPlayback.playing===null){showToast(t('qh.service.unknown'),true,'qh.service.unknown');return;}
   const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
   const current=()=>qhLinkCurrent(epoch)&&authority===qhQueueAuthority&&ServerPlayback.outputTarget==='server';
+  qhSetPlaybackActionStatus('requested');
   try {
     await MichiAPI.playbackControl({ command: 'toggle' });
     if(current())await loadCanonicalPlaybackState();
+    if(current())qhSetPlaybackActionStatus('applied');
   } catch (err) {
     if(!current())return;
+    qhSetPlaybackActionStatus('rejected');
     showToast(t('common.error'),true,'common.error');
     if (err.message && err.message.includes('NO_OUTPUT_SELECTED')) {
       showOutputSelectorModal();
@@ -3124,14 +3345,87 @@ async function loadCanonicalQueue(){
   catch(_){if(current()){qhQueueSnapshot=null;State.queue=[];const label=$('#queue-authority-label');if(label)qhLocaleBind(label,'textContent',()=>t('qh.queue.server')+' (—)');qhQueueMessage('qh.queue.unavailable',true);}return false;}
 }
 function qhQueueTrackName(item,mode){const id=mode==='browser'?item.id:item.track_id;const track=mode==='browser'?item:(State.tracks?.find(x=>x.id===id)||State.allTracks?.find(x=>x.id===id));return typeof track?.title==='string'&&track.title.trim()?track.title:id||'—';}
+async function qhMoveQueueItem(idx,delta){
+  if(!canPerformProtectedAction()||qhQueueBusy||![-1,1].includes(delta))return false;
+  const targetIdx=idx+delta;
+  if(ServerPlayback.outputTarget==='browser'){
+    if(idx<0||targetIdx<0||idx>=BrowserPlayback.queue.length||targetIdx>=BrowserPlayback.queue.length)return false;
+    const arr=BrowserPlayback.queue;
+    const [moved]=arr.splice(idx,1);arr.splice(targetIdx,0,moved);
+    if(BrowserPlayback.currentIndex===idx)BrowserPlayback.currentIndex=targetIdx;
+    else if(BrowserPlayback.currentIndex===targetIdx)BrowserPlayback.currentIndex=idx;
+    if(!BrowserPlayback.shuffle)BrowserPlayback.originalQueue=[...arr];
+    BrowserPlayback.renderQueue();
+    return true;
+  }
+  const snap=qhQueueSnapshot;
+  if(!snap||idx<0||targetIdx<0||idx>=snap.items.length||targetIdx>=snap.items.length)return false;
+  const order=snap.items.map(x=>x.id);
+  const [moved]=order.splice(idx,1);order.splice(targetIdx,0,moved);
+  const operation={};qhQueueBusy=operation;
+  const epoch=qhLibraryEpoch,authority=qhQueueAuthority;
+  const current=()=>epoch===qhLibraryEpoch&&authority===qhQueueAuthority&&qhQueueBusy===operation&&AuthSession.state==='authenticated'&&ServerPlayback.outputTarget==='server';
+  qhSetPlaybackActionStatus('requested');
+  try{
+    await MichiAPI.reorderQueue(order,snap.id);
+    if(!current())return false;
+    await loadCanonicalQueue();
+    if(current())qhSetPlaybackActionStatus('applied');
+    return true;
+  }catch(err){
+    if(current()){
+      qhSetPlaybackActionStatus('rejected');
+      await loadCanonicalQueue();
+      showToast(t(err?.status===409?'qh.queue.changed':'common.error'),true,err?.status===409?'qh.queue.changed':'common.error');
+    }
+    return false;
+  }finally{if(qhQueueBusy===operation)qhQueueBusy=null;}
+}
+function qhClearQueue(){
+  if(!canPerformProtectedAction()||qhQueueBusy)return;
+  const mode=ServerPlayback.outputTarget;
+  const hasItems=mode==='browser'?BrowserPlayback.queue.length>0:(qhQueueSnapshot?.items?.length>0);
+  if(!hasItems)return;
+  showModal(t('qh.queue.clear'),t('qh.queue.clear_confirm'),async()=>{
+    if(!canPerformProtectedAction())return;
+    if(ServerPlayback.outputTarget==='browser'){
+      qhStopBrowserAudio(true);State.currentTrack=null;qhResetShellPlayer();BrowserPlayback.renderQueue();updatePlaybackControlsUI();updatePlayButtons();
+      if(State.dashboard&&typeof renderDashboard==='function')renderDashboard();
+      return;
+    }
+    const snap=qhQueueSnapshot;if(!snap?.id)return;
+    qhSetPlaybackActionStatus('requested');
+    try{
+      await MichiAPI.deleteQueue(snap.id);
+      await loadCanonicalQueue();
+      await loadCanonicalPlaybackState();
+      qhSetPlaybackActionStatus('applied');
+    }catch(_){
+      qhSetPlaybackActionStatus('rejected');
+      showToast(t('common.error'),true,'common.error');
+    }
+  });
+}
 function renderQueue(items,currentIndex){
   const c=$('#queue-content');if(!c)return;if(typeof qhTransportRefresh==='function')qhTransportRefresh();const render=++qhQueueRender,epoch=qhLibraryEpoch,mode=ServerPlayback.outputTarget,snapshot=qhQueueSnapshot;
+  const clearBtn=$('#qh-queue-clear-btn');if(clearBtn)clearBtn.hidden=!Array.isArray(items)||!items.length||AuthSession.state!=='authenticated';
   const focused=c.contains(document.activeElement)?document.activeElement?.dataset?.qhQueueKey:null;
   c.replaceChildren();if(!Array.isArray(items)||!items.length){qhQueueMessage('queue_empty');return;}
-  items.forEach((item,idx)=>{const id=mode==='browser'?item.id:item.track_id, key=(mode==='browser'?idx+':'+id:item.id);const row=document.createElement('div');row.className='queue-item qh-queue-row'+(idx===currentIndex?' active':'');const name=document.createElement('span');name.className='qh-queue-name';name.textContent=qhQueueTrackName(item,mode);row.append(name);
-    if(idx===currentIndex){row.setAttribute('aria-current','true');const state=document.createElement('small');state.textContent=t('qh.queue.current');state.className='qh-queue-current';row.append(state);}
-    const b=document.createElement('button');b.type='button';b.className='btn btn-ghost qh-queue-jump';b.textContent=t('qh.queue.jump');b.setAttribute('aria-label',t('qh.queue.jump')+': '+name.textContent);b.dataset.qhQueueKey=key;
-    b.addEventListener('click',()=>{if(!b.isConnected||render!==qhQueueRender||epoch!==qhLibraryEpoch||mode!==ServerPlayback.outputTarget||!qhValidTrackId(id))return;void jumpToQueueItem(idx,mode==='browser'?id:snapshot);});row.append(b);c.append(row);if(focused===key)b.focus();});
+  items.forEach((item,idx)=>{const id=mode==='browser'?item.id:item.track_id, key=(mode==='browser'?idx+':'+id:item.id);const row=document.createElement('div');row.className='queue-item qh-queue-row'+(idx===currentIndex?' active':'');
+    const info=document.createElement('div');info.className='qh-queue-info';
+    const name=document.createElement('span');name.className='qh-queue-name';name.textContent=qhQueueTrackName(item,mode);info.append(name);
+    if(idx===currentIndex){row.setAttribute('aria-current','true');const state=document.createElement('small');state.textContent=t('qh.queue.current');state.className='qh-queue-current';info.append(state);}
+    row.append(info);
+    const hasIcon=typeof fluentIcon==='function';
+    const ctrls=document.createElement('div');ctrls.className='qh-queue-actions';
+    const up=document.createElement('button');up.type='button';up.className='btn btn-ghost qh-queue-move';up.disabled=idx===0;if(hasIcon){up.innerHTML=fluentIcon('arrow-down');up.firstElementChild?.classList.add('qh-icon-flip-y');}else up.textContent='^';up.setAttribute('aria-label',t('qh.queue.move_up')+': '+name.textContent);up.title=t('qh.queue.move_up');
+    up.addEventListener('click',()=>{if(up.isConnected&&render===qhQueueRender&&epoch===qhLibraryEpoch&&mode===ServerPlayback.outputTarget)void qhMoveQueueItem(idx,-1);});
+    const dn=document.createElement('button');dn.type='button';dn.className='btn btn-ghost qh-queue-move';dn.disabled=idx===items.length-1;if(hasIcon)dn.innerHTML=fluentIcon('arrow-down');else dn.textContent='v';dn.setAttribute('aria-label',t('qh.queue.move_down')+': '+name.textContent);dn.title=t('qh.queue.move_down');
+    dn.addEventListener('click',()=>{if(dn.isConnected&&render===qhQueueRender&&epoch===qhLibraryEpoch&&mode===ServerPlayback.outputTarget)void qhMoveQueueItem(idx,1);});
+    const b=document.createElement('button');b.type='button';b.className='btn btn-ghost qh-queue-jump';if(hasIcon)b.innerHTML=fluentIcon('play');else b.textContent=t('qh.queue.jump');b.setAttribute('aria-label',t('qh.queue.jump')+': '+name.textContent);b.title=t('qh.queue.jump');b.dataset.qhQueueKey=key;
+    b.addEventListener('click',()=>{if(!b.isConnected||render!==qhQueueRender||epoch!==qhLibraryEpoch||mode!==ServerPlayback.outputTarget||!qhValidTrackId(id))return;void jumpToQueueItem(idx,mode==='browser'?id:snapshot);});
+    b.addEventListener('keydown',e=>{if(e.altKey&&e.key==='ArrowUp'){e.preventDefault();void qhMoveQueueItem(idx,-1);}else if(e.altKey&&e.key==='ArrowDown'){e.preventDefault();void qhMoveQueueItem(idx,1);}});
+    ctrls.append(up,dn,b);row.append(ctrls);c.append(row);if(focused===key)b.focus();});
 }
 function qhRelabelQueue(){if(AuthSession.state!=='authenticated')return;if(ServerPlayback.outputTarget==='browser')BrowserPlayback.renderQueue();else if(qhQueueSnapshot){const label=$('#queue-authority-label');if(label)label.textContent=t('qh.queue.server')+' ('+qhQueueSnapshot.items.length+')';renderQueue(qhQueueSnapshot.items,qhQueueSnapshot.index);}}
 async function jumpToQueueItem(pos,expected,expectedIndex){
@@ -3330,6 +3624,7 @@ function updateNowPlaying(track) {
   }
   const dur = $('#np-duration');
   if (dur) dur.textContent = fmtDur(track.duration_ms);
+  qhRenderSignalTruth(track);
 }
 
 function updateMiniPlayer(track) {
@@ -3347,6 +3642,44 @@ function updateMiniPlayer(track) {
   if (title) title.textContent = qhTrackTitle(track);
   if (artist) artist.textContent = qhTrackArtist(track);
   qhRenderShell();
+}
+
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhClearPlaybackProjection(){State.currentTrack=null;State.queue=[];}
+function qhResetPlaybackSession(){
+  qhStopBrowserAudio(true);
+  qhSetPlaybackActionStatus(null);
+  qhRenderSignalTruth(null);
+  Object.assign(ServerPlayback,{state:'unknown',playing:false,track_id:null,current_track:null,position_ms:0,duration_ms:0,shuffle:false,repeat:'off',outputTarget:'browser',remoteTargetName:null});
+  ++qhPlaybackStateRead;
+}
+
+function qhResetOutputSession(){closeOutputSelectorModal();qhOutputBusy=false;qhResetOutputObservation();}
+
+// ── Signal Truth, Playback Status & Transport Controls (R4-D04 / R4-D10) ──
+function qhSetPlaybackActionStatus(state){
+  const el=$('#qh-playback-action-status');if(!el)return;
+  if(!state){el.style.display='none';el.textContent='';el.className='badge disabled qh-initial-hidden';return;}
+  const map={requested:{cls:'warning',key:'qh.playback.requested'},applied:{cls:'stable',key:'qh.playback.applied'},rejected:{cls:'error',key:'qh.playback.rejected'}};
+  const spec=map[state];if(!spec){el.style.display='none';return;}
+  el.style.display='inline-block';el.className='badge '+spec.cls;el.textContent=t(spec.key);
+}
+function qhRenderSignalTruth(track){
+  const src=$('#qh-sig-source'),fmt=$('#qh-sig-format'),proc=$('#qh-sig-processing'),out=$('#qh-sig-output'),ver=$('#qh-sig-verification');
+  if(!src||!fmt||!proc||!out||!ver)return;
+  const isBrowser=ServerPlayback.outputTarget==='browser';
+  if(!track){
+    src.textContent='—';fmt.textContent='—';proc.textContent='—';
+    out.textContent=isBrowser?t('qh.output.browser'):(qhOutputObservation.state==='selected'?qhOutputLabel(qhOutputObservation.output):t('qh.output.unknown'));
+    ver.textContent=t('qh.signal.unverified');
+    return;
+  }
+  const bits=[track.format?String(track.format).toUpperCase():null,Number.isFinite(track.sample_rate)&&track.sample_rate>0?(track.sample_rate/1000).toFixed(1)+' kHz':null,Number.isFinite(track.bit_depth)&&track.bit_depth>0?track.bit_depth+'-bit':null,Number.isFinite(track.bitrate)&&track.bitrate>0?Math.round(track.bitrate/1000)+' kbps':null].filter(Boolean);
+  src.textContent=qhSyntheticTracks.has(track)?t('qh.source.'+qhSyntheticTracks.get(track)+'_artist'):t('nav.library');
+  fmt.textContent=bits.length?bits.join(' · '):t('qh.service.unknown');
+  proc.textContent=isBrowser?t('qh.signal.browser_decode'):t('qh.signal.direct_reported');
+  out.textContent=isBrowser?t('qh.output.browser'):(qhOutputObservation.state==='selected'?qhOutputLabel(qhOutputObservation.output):t('qh.output.unknown'));
+  ver.textContent=t('qh.signal.unverified');
 }
 
 // K18 transport: relative navigation is a UI projection of the confirmed queue.
@@ -3398,7 +3731,7 @@ async function qhTransportStep(delta){
 function qhCommitTransportValue(el){
   if(!el||!['qh-player-seek','qh-player-volume'].includes(el.id)||el!==document.getElementById(el.id))return;
   const intent=qhTransportIntents.get(el),context=qhTransportAudio(),value=Number(el.value);qhTransportIntents.delete(el);qhTransportEditing.delete(el);if(!el.disabled&&context&&canPerformProtectedAction()&&qhTransportSame(intent,context)&&Number.isFinite(value)){
-      try{if(el.id.endsWith('seek')){const range=qhTransportSeekable(context.audio);if(range&&value>=range.min&&value<=range.max){BrowserPlayback.lastPositionMs=Math.floor(value*1000);context.audio.currentTime=value;}}else if(value>=0&&value<=100)context.audio.volume=value/100;}catch(_){showToast(t('common.error'),true,'common.error');}
+      try{if(el.id.endsWith('seek')){const range=qhTransportSeekable(context.audio);if(range&&value>=range.min&&value<=range.max){BrowserPlayback.setSeekPosition(Math.floor(value*1000));context.audio.currentTime=value;}}else if(value>=0&&value<=100)context.audio.volume=value/100;}catch(_){showToast(t('common.error'),true,'common.error');}
     }qhTransportRefresh();
 }
 function qhTransportInit(){
@@ -3416,19 +3749,13 @@ function qhTransportInit(){
   qhTransportRefresh();
 }
 
-// Session reset boundary; called synchronously after generation invalidation where applicable.
-function qhClearPlaybackProjection(){State.currentTrack=null;State.queue=[];}
-function qhResetPlaybackSession(){
-  qhStopBrowserAudio(true);
-  Object.assign(ServerPlayback,{state:'unknown',playing:false,track_id:null,current_track:null,position_ms:0,duration_ms:0,shuffle:false,repeat:'off',outputTarget:'browser',remoteTargetName:null});
-  ++qhPlaybackStateRead;
-}
-
-function qhResetOutputSession(){closeOutputSelectorModal();qhOutputBusy=false;qhResetOutputObservation();}
 
 // ── Michi Link & Ecosystem ──────────────────────────────────────
-let qhLinkTestRead=0,qhAircatRead=0,qhLinkDevicesRead=0;
+let qhLinkTestRead=0,qhLinkDevicesRead=0;
 const qhLinkRevocations=new Set();
+function qhBumpLinkTestRead(){return ++qhLinkTestRead;}
+function qhBumpLinkDevicesRead(){return ++qhLinkDevicesRead;}
+function qhResetLinkTestCounters(){++qhLinkTestRead;++qhLinkDevicesRead;qhLinkRevocations.clear();}
 function qhLinkCurrent(epoch){return epoch===qhLibraryEpoch&&AuthSession.state==='authenticated';}
 function qhLinkMessage(el,key){qhLocaleText(el,key);}
 function qhLinkRows(el,rows){
@@ -3451,6 +3778,21 @@ var _homeQrControlsBound = false;
 
 var _qhLinkPendingCounts = { home: 0, pin: 0 };
 
+function qhUpdateLinkStepper(opts) {
+  var stepper = $('#qh-link-stepper');
+  if (!stepper || typeof stepper.querySelectorAll !== 'function') return;
+  var hasQr = !!(opts && opts.hasQr) || !!_homeQrPayload;
+  var hasPending = (_qhLinkPendingCounts.home + _qhLinkPendingCounts.pin) > 0;
+  var activeStep = 2;
+  if (hasPending) activeStep = 4;
+  else if (hasQr) activeStep = 3;
+  var steps = stepper.querySelectorAll('.qh-step');
+  steps.forEach(function (el, i) {
+    el.classList.toggle('active', i < activeStep);
+    el.classList.toggle('current', i === activeStep - 1);
+  });
+}
+
 function qhSelectLinkMethod(method, focusTab) {
   var next = method === 'pin' ? 'pin' : 'home';
   var area = $('[data-qh-link-area="connect"]');
@@ -3459,6 +3801,7 @@ function qhSelectLinkMethod(method, focusTab) {
   if (homeTab) { if (homeTab.classList) homeTab.classList.toggle('active', next === 'home'); if (typeof homeTab.setAttribute === 'function') homeTab.setAttribute('aria-selected', String(next === 'home')); homeTab.tabIndex = next === 'home' ? 0 : -1; }
   if (pinTab) { if (pinTab.classList) pinTab.classList.toggle('active', next === 'pin'); if (typeof pinTab.setAttribute === 'function') pinTab.setAttribute('aria-selected', String(next === 'pin')); pinTab.tabIndex = next === 'pin' ? 0 : -1; }
   if (focusTab) { var active = next === 'pin' ? pinTab : homeTab; if (active && typeof active.focus === 'function') active.focus(); }
+  qhUpdateLinkStepper();
 }
 
 function qhUpdateLinkPendingSummary() {
@@ -3472,6 +3815,7 @@ function qhUpdateLinkPendingSummary() {
     if (_qhLinkPendingCounts.pin > 0) { if (typeof pinPanel.setAttribute === 'function') pinPanel.setAttribute('data-qh-has-active', 'true'); }
     else if (typeof pinPanel.removeAttribute === 'function') pinPanel.removeAttribute('data-qh-has-active');
   }
+  qhUpdateLinkStepper();
   if (!summary) return;
   var total = _qhLinkPendingCounts.home + _qhLinkPendingCounts.pin;
   if (total <= 0) {
@@ -3544,108 +3888,6 @@ function bindMichiHomeQrControls() {
         loadMshAccessGrants();
       }
     });
-  }
-}
-
-async function loadMshAccessGrants() {
-  var container = $('#msh-access-grants-list');
-  if (!container) return;
-  if (AuthSession.state !== 'authenticated') {
-    container.textContent = '';
-    var p = document.createElement('p');
-    p.className = 'qh-muted-help';
-    p.dataset.i18n = 'qh.compat.admin_help';
-    p.textContent = t('qh.compat.admin_help');
-    container.appendChild(p);
-    return;
-  }
-  var authGen = AuthSession.generation;
-  try {
-    var resp = await MichiAPI.listAccessGrants();
-    if (authGen !== AuthSession.generation) return;
-    var grants = Array.isArray(resp && resp.grants) ? resp.grants : [];
-    container.textContent = '';
-    if (!grants.length) {
-      var empty = document.createElement('p');
-      empty.className = 'qh-muted-help';
-      empty.dataset.i18n = 'qh.device.roster_empty';
-      empty.textContent = t('qh.device.roster_empty');
-      container.appendChild(empty);
-      return;
-    }
-    var presets = ['read_only', 'listener', 'controller', 'contributor', 'admin'];
-    grants.forEach(function (g) {
-      var card = document.createElement('div');
-      card.className = 'device-card qh-grant-row';
-
-      var info = document.createElement('div');
-      info.className = 'device-card__info';
-      var title = document.createElement('div');
-      title.className = 'device-card__name';
-      title.textContent = (g.device_name || g.principal_id || 'device') + ' [' + (g.preset_profile || 'custom') + ']';
-      var meta = document.createElement('div');
-      meta.className = 'device-card__meta panel-mono';
-      meta.textContent = String(g.principal_id || '') + ' · ' + (g.revoked_at ? 'revoked' : 'active');
-      info.appendChild(title);
-      info.appendChild(meta);
-
-      var actions = document.createElement('div');
-      actions.className = 'device-card__actions';
-      var select = document.createElement('select');
-      select.className = 'panel-select panel-select--sm';
-      select.setAttribute('aria-label', String(g.principal_id || 'preset'));
-      presets.forEach(function (preset) {
-        var opt = document.createElement('option');
-        opt.value = preset;
-        opt.textContent = preset;
-        if (g.preset_profile === preset) opt.selected = true;
-        select.appendChild(opt);
-      });
-
-      var saveBtn = document.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'btn btn-sm btn-ghost';
-      saveBtn.textContent = t('common.save');
-      saveBtn.addEventListener('click', async function () {
-        try {
-          await MichiAPI.updateAccessGrant(g.principal_id, {
-            preset_profile: select.value,
-            device_name: g.device_name || g.principal_id,
-          });
-          loadMshAccessGrants();
-        } catch (err) {
-          showToast(qhCompatDetail(err), 'error');
-        }
-      });
-
-      var revokeBtn = document.createElement('button');
-      revokeBtn.type = 'button';
-      revokeBtn.className = 'btn btn-sm btn-danger';
-      revokeBtn.textContent = t('qh.link.revoke');
-      revokeBtn.disabled = !!g.revoked_at;
-      revokeBtn.addEventListener('click', async function () {
-        try {
-          await MichiAPI.revokeAccessGrant(g.principal_id);
-          loadMshAccessGrants();
-        } catch (err) {
-          showToast(qhCompatDetail(err), 'error');
-        }
-      });
-
-      actions.appendChild(select);
-      actions.appendChild(saveBtn);
-      actions.appendChild(revokeBtn);
-      card.appendChild(info);
-      card.appendChild(actions);
-      container.appendChild(card);
-    });
-  } catch (err) {
-    if (authGen !== AuthSession.generation) return;
-    container.textContent = '';
-    var errEl = document.createElement('p');
-    errEl.className = 'qh-muted-help';
-    errEl.textContent = qhCompatDetail(err);
-    container.appendChild(errEl);
   }
 }
 
@@ -3894,6 +4136,7 @@ async function generateHomeEnrollmentQr() {
 window.generateHomeEnrollmentQr = generateHomeEnrollmentQr;
 
 var _homeEnrollmentsReqSeq = 0;
+function qhResetHomeEnrollmentsSeq() { ++_homeEnrollmentsReqSeq; }
 async function refreshHomeEnrollmentRequests() {
   bindMichiHomeQrControls();
   var reqSeq = ++_homeEnrollmentsReqSeq;
@@ -4125,6 +4368,505 @@ async function rejectHomeEnrollmentRequest(requestId, deviceLabel) {
     if(err?.qhLocaleError==='qh.room.unconfirmed')showToast(null,true,'qh.room.unconfirmed');else showToast(null,true,'qh.compat.home_action_failed',{detail:String(err.message||err)});
     if(current())await refreshHomeEnrollmentRequests();
   }finally{op.release();}
+}
+
+
+// ── MSH Granular Access Grants, Requests, Diff Preview & Transfers (R3-D04 / R4-D06 / R4-D07) ──
+// Single-owner module using ONLY the 5 canonical presets from crates/michi-api/src/access.rs
+// (`library_only`, `music_control`, `playlist_collab`, `transfers`, `limited_manage`)
+// plus real CAS expected_revision, diff preview, subset approval, and AirCat Push transfer inspection.
+const QH_MSH_CANONICAL_PRESETS = [
+  'library_only',
+  'music_control',
+  'playlist_collab',
+  'transfers',
+  'limited_manage',
+];
+
+const QH_MSH_PRESET_SCOPES = Object.freeze({
+  library_only: ['library.read', 'playback.read'],
+  music_control: ['library.read', 'playback.read', 'playback.control', 'queue.write'],
+  playlist_collab: ['library.read', 'playback.read', 'playback.control', 'queue.write', 'playlists.write'],
+  transfers: ['library.read', 'aircat.pull', 'aircat.push', 'sync.read', 'sync.write'],
+  limited_manage: ['library.read', 'library.scan', 'playback.read', 'playback.control', 'queue.write', 'playlists.write', 'settings.safe.write'],
+});
+
+const QH_MSH_POLICY_KEYS = [
+  'remote_control_enabled',
+  'remote_catalog_enabled',
+  'aircat_pull_enabled',
+  'aircat_push_enabled',
+  'sync_delegation_enabled',
+  'safe_settings_delegation_enabled',
+];
+
+function qhInferCredentialKindKey(g) {
+  var kind = String(g && (g.credential_kind || g.auth_kind) || '').toLowerCase();
+  var pid = String(g && g.principal_id || '').toLowerCase();
+  if (kind.includes('home') || pid.startsWith('home:')) return 'qh.access.cred_home';
+  if (kind.includes('pin') || pid.startsWith('pin:') || pid.startsWith('device:')) return 'qh.access.cred_pin';
+  return 'qh.access.cred_legacy';
+}
+
+function qhGroupScopesByDomain(scopes) {
+  var groups = { library: [], playback: [], playlists: [], transfers: [], admin: [] };
+  (Array.isArray(scopes) ? scopes : []).forEach(function (s) {
+    var str = String(s || '');
+    if (str.startsWith('library.') || str.startsWith('catalog.')) groups.library.push(str);
+    else if (str.startsWith('playback.') || str.startsWith('queue.')) groups.playback.push(str);
+    else if (str.startsWith('playlist')) groups.playlists.push(str);
+    else if (str.startsWith('aircat.') || str.startsWith('sync.') || str.startsWith('transfer')) groups.transfers.push(str);
+    else if (str) groups.admin.push(str);
+  });
+  return groups;
+}
+
+function qhFormatScopeDiff(oldPreset, newPreset, currentScopes) {
+  var before = new Set(Array.isArray(currentScopes) && currentScopes.length ? currentScopes : (QH_MSH_PRESET_SCOPES[oldPreset] || []));
+  var after = new Set(QH_MSH_PRESET_SCOPES[newPreset] || []);
+  var added = [], removed = [];
+  after.forEach(function (s) { if (!before.has(s)) added.push('+' + s); });
+  before.forEach(function (s) { if (!after.has(s)) removed.push('-' + s); });
+  return { added: added, removed: removed };
+}
+
+async function loadMshAccessGrants() {
+  var container = $('#msh-access-grants-list');
+  if (!container) return;
+  if (AuthSession.state !== 'authenticated') {
+    container.textContent = '';
+    var p = document.createElement('p');
+    p.className = 'qh-muted-help';
+    p.dataset.i18n = 'qh.compat.admin_help';
+    p.textContent = t('qh.compat.admin_help');
+    container.appendChild(p);
+    return;
+  }
+  var authGen = AuthSession.generation;
+  var prevFocusKey = document.activeElement?.dataset?.qhMshFocus || null;
+  var prevScrollTop = container.scrollTop;
+  try {
+    var results = await Promise.allSettled([
+      MichiAPI.listAccessGrants(),
+      MichiAPI.listAccessRequests(),
+      MichiAPI.getAccessPolicies(),
+    ]);
+    if (authGen !== AuthSession.generation) return;
+    if (results[0].status !== 'fulfilled') throw results[0].reason;
+
+    var grantsResp = results[0].value;
+    var reqResp = results[1].status === 'fulfilled' ? results[1].value : null;
+    var polResp = results[2].status === 'fulfilled' ? results[2].value : null;
+
+    var grants = Array.isArray(grantsResp && grantsResp.grants) ? grantsResp.grants : [];
+    var requests = Array.isArray(reqResp && reqResp.requests)
+      ? reqResp.requests.filter(function (r) { return r && r.status === 'pending'; })
+      : [];
+    var policies = polResp && polResp.policies && typeof polResp.policies === 'object' ? polResp.policies : null;
+
+    container.textContent = '';
+
+    var conflictBanner = document.createElement('div');
+    conflictBanner.id = 'qh-msh-conflict-banner';
+    conflictBanner.className = 'pairing-banner pairing-banner--warn hidden';
+    conflictBanner.setAttribute('role', 'alert');
+    container.appendChild(conflictBanner);
+
+    function showConflictBanner() {
+      conflictBanner.textContent = '';
+      var msg = document.createElement('span');
+      msg.textContent = t('qh.access.conflict');
+      var reload = document.createElement('button');
+      reload.type = 'button';
+      reload.className = 'btn btn-sm btn-primary';
+      reload.textContent = t('qh.access.reload_latest');
+      reload.addEventListener('click', function () { loadMshAccessGrants(); });
+      conflictBanner.appendChild(msg);
+      conflictBanner.appendChild(reload);
+      conflictBanner.classList.remove('hidden');
+    }
+
+    // 1. Global Hub Policies (R3-B01)
+    if (policies) {
+      var polBox = document.createElement('div');
+      polBox.className = 'qh-msh-policies-group';
+      polBox.dataset.qhMshSection = 'policies';
+      QH_MSH_POLICY_KEYS.forEach(function (polKey) {
+        if (typeof policies[polKey] !== 'boolean') return;
+        var row = document.createElement('div');
+        row.className = 'device-card qh-policy-row';
+        var info = document.createElement('div');
+        info.className = 'device-card__info';
+        var label = document.createElement('div');
+        label.className = 'device-card__name panel-mono';
+        label.textContent = polKey;
+        info.appendChild(label);
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm ' + (policies[polKey] ? 'btn-primary' : 'btn-ghost');
+        btn.setAttribute('aria-pressed', String(policies[polKey]));
+        btn.dataset.qhMshFocus = 'policy:' + polKey;
+        btn.textContent = policies[polKey] ? t('qh.ui.enabled') : t('qh.ui.disabled');
+        btn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          try {
+            var body = {};
+            body[polKey] = !policies[polKey];
+            await MichiAPI.updateAccessPolicies(body);
+            loadMshAccessGrants();
+          } catch (err) {
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+        row.appendChild(info);
+        row.appendChild(btn);
+        polBox.appendChild(row);
+      });
+      container.appendChild(polBox);
+    }
+
+    // 2. Pending Access Requests with Subset Scope Approval (R3-B03 / R4-D06)
+    if (requests.length) {
+      var reqBox = document.createElement('div');
+      reqBox.className = 'qh-msh-requests-group';
+      reqBox.dataset.qhMshSection = 'requests';
+      requests.forEach(function (req) {
+        var card = document.createElement('div');
+        card.className = 'device-card qh-request-row';
+        var info = document.createElement('div');
+        info.className = 'device-card__info';
+        var title = document.createElement('div');
+        title.className = 'device-card__name panel-mono';
+        title.textContent = String(req.principal_id || 'principal');
+        var meta = document.createElement('div');
+        meta.className = 'device-card__meta';
+        var reqScopes = Array.isArray(req.requested_scopes) ? req.requested_scopes : [];
+        meta.textContent = reqScopes.join(', ') + (req.reason ? ' · ' + String(req.reason) : '');
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        // Subset scope checkboxes
+        var checkboxes = [];
+        if (reqScopes.length) {
+          var scopeList = document.createElement('div');
+          scopeList.className = 'qh-scope-checklist';
+          reqScopes.forEach(function (sc) {
+            var lbl = document.createElement('label');
+            lbl.className = 'qh-scope-check';
+            var cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = true;
+            cb.value = String(sc);
+            cb.className = 'qh-checkbox';
+            var span = document.createElement('span');
+            span.className = 'panel-mono';
+            span.textContent = String(sc);
+            lbl.appendChild(cb);
+            lbl.appendChild(span);
+            scopeList.appendChild(lbl);
+            checkboxes.push(cb);
+          });
+          info.appendChild(scopeList);
+        }
+
+        var actions = document.createElement('div');
+        actions.className = 'device-card__actions';
+        var approveBtn = document.createElement('button');
+        approveBtn.type = 'button';
+        approveBtn.className = 'btn btn-sm btn-primary';
+        approveBtn.dataset.qhMshFocus = 'req-approve:' + String(req.request_id || '');
+        approveBtn.textContent = t('qh.access.approve_selected');
+        approveBtn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          var selected = checkboxes.length
+            ? checkboxes.filter(function (c) { return c.checked; }).map(function (c) { return c.value; })
+            : reqScopes;
+          try {
+            await MichiAPI.approveAccessRequest(req.request_id, { scopes: selected });
+            loadMshAccessGrants();
+          } catch (err) {
+            if (err && err.status === 409) showConflictBanner();
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+        var rejectBtn = document.createElement('button');
+        rejectBtn.type = 'button';
+        rejectBtn.className = 'btn btn-sm btn-danger';
+        rejectBtn.dataset.qhMshFocus = 'req-reject:' + String(req.request_id || '');
+        rejectBtn.textContent = t('common.cancel');
+        rejectBtn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          try {
+            await MichiAPI.rejectAccessRequest(req.request_id);
+            loadMshAccessGrants();
+          } catch (err) {
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+        actions.appendChild(approveBtn);
+        actions.appendChild(rejectBtn);
+        card.appendChild(info);
+        card.appendChild(actions);
+        reqBox.appendChild(card);
+      });
+      container.appendChild(reqBox);
+    }
+
+    // 3. Active & Revoked Device Access Grants with Grouped Scopes, Diff Preview & CAS (R4-D06)
+    if (!grants.length) {
+      var empty = document.createElement('p');
+      empty.className = 'qh-muted-help';
+      empty.dataset.i18n = 'qh.device.roster_empty';
+      empty.textContent = t('qh.device.roster_empty');
+      container.appendChild(empty);
+    } else {
+      grants.forEach(function (g) {
+        var card = document.createElement('div');
+        card.className = 'device-card qh-grant-row';
+
+        var info = document.createElement('div');
+        info.className = 'device-card__info';
+        var title = document.createElement('div');
+        title.className = 'device-card__name';
+        title.textContent = (g.device_name || g.principal_id || 'device') + ' [' + (g.preset_profile || 'custom') + ']';
+        var credBadge = document.createElement('span');
+        credBadge.className = 'badge ' + (g.revoked_at ? 'error' : 'format') + ' qh-cred-badge';
+        credBadge.textContent = t(qhInferCredentialKindKey(g));
+        title.appendChild(document.createTextNode(' '));
+        title.appendChild(credBadge);
+
+        var meta = document.createElement('div');
+        meta.className = 'device-card__meta panel-mono';
+        var revNum = Number.isInteger(g.grant_revision) ? g.grant_revision : 0;
+        var stateLabel = g.revoked_at ? 'revoked' : 'active';
+        meta.textContent = String(g.principal_id || '') + ' · rev ' + String(revNum) + ' · ' + stateLabel;
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        // Effective scopes grouped by domain
+        var effScopes = Array.isArray(g.scopes) && g.scopes.length ? g.scopes : (QH_MSH_PRESET_SCOPES[g.preset_profile] || []);
+        var grouped = qhGroupScopesByDomain(effScopes);
+        var scopeWrap = document.createElement('div');
+        scopeWrap.className = 'qh-scope-domains';
+        var domainLabels = {
+          library: 'qh.access.domain_library',
+          playback: 'qh.access.domain_playback',
+          playlists: 'qh.access.domain_playlists',
+          transfers: 'qh.access.domain_transfers',
+          admin: 'qh.access.domain_admin',
+        };
+        Object.keys(grouped).forEach(function (dom) {
+          if (!grouped[dom].length) return;
+          var chip = document.createElement('span');
+          chip.className = 'qh-scope-domain-chip';
+          chip.textContent = t(domainLabels[dom] || 'qh.access.domain_admin') + ': ' + grouped[dom].join(', ');
+          scopeWrap.appendChild(chip);
+        });
+        if (scopeWrap.children.length) info.appendChild(scopeWrap);
+
+        var diffBox = document.createElement('div');
+        diffBox.className = 'qh-grant-diff hidden';
+        diffBox.setAttribute('aria-live', 'polite');
+        info.appendChild(diffBox);
+
+        var actions = document.createElement('div');
+        actions.className = 'device-card__actions';
+        var select = document.createElement('select');
+        select.className = 'panel-select panel-select--sm';
+        select.setAttribute('aria-label', String(g.principal_id || 'preset'));
+        select.dataset.qhMshFocus = 'grant-select:' + String(g.principal_id || '');
+        QH_MSH_CANONICAL_PRESETS.forEach(function (preset) {
+          var opt = document.createElement('option');
+          opt.value = preset;
+          opt.textContent = preset;
+          if (g.preset_profile === preset) opt.selected = true;
+          select.appendChild(opt);
+        });
+
+        select.addEventListener('change', function () {
+          if (select.value === g.preset_profile) {
+            diffBox.classList.add('hidden');
+            diffBox.textContent = '';
+            return;
+          }
+          var d = qhFormatScopeDiff(g.preset_profile, select.value, g.scopes);
+          var parts = [t('qh.access.preview_changes') + ': ' + (g.preset_profile || 'custom') + ' -> ' + select.value];
+          if (d.added.length) parts.push(d.added.join(' '));
+          if (d.removed.length) parts.push(d.removed.join(' '));
+          diffBox.textContent = parts.join(' · ');
+          diffBox.classList.remove('hidden');
+        });
+
+        var saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'btn btn-sm btn-ghost';
+        saveBtn.dataset.qhMshFocus = 'grant-save:' + String(g.principal_id || '');
+        saveBtn.textContent = t('common.save');
+        saveBtn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          try {
+            await MichiAPI.updateAccessGrant(g.principal_id, {
+              preset_profile: select.value,
+              expected_revision: revNum,
+            });
+            loadMshAccessGrants();
+          } catch (err) {
+            if (err && (err.status === 409 || err.code === 'GRANT_REVISION_CONFLICT')) {
+              showConflictBanner();
+            }
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+
+        var revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'btn btn-sm btn-danger';
+        revokeBtn.dataset.qhMshFocus = 'grant-revoke:' + String(g.principal_id || '');
+        revokeBtn.textContent = t('qh.link.revoke');
+        revokeBtn.disabled = !!g.revoked_at;
+        revokeBtn.addEventListener('click', async function () {
+          if (!canPerformProtectedAction()) return;
+          try {
+            await MichiAPI.revokeAccessGrant(g.principal_id, revNum);
+            loadMshAccessGrants();
+          } catch (err) {
+            if (err && (err.status === 409 || err.code === 'GRANT_REVISION_CONFLICT')) {
+              showConflictBanner();
+            }
+            showToast(qhCompatDetail(err), true);
+          }
+        });
+
+        actions.appendChild(select);
+        actions.appendChild(saveBtn);
+        actions.appendChild(revokeBtn);
+        card.appendChild(info);
+        card.appendChild(actions);
+        container.appendChild(card);
+      });
+    }
+
+    container.scrollTop = prevScrollTop;
+    if (prevFocusKey) {
+      var target = container.querySelector('[data-qh-msh-focus="' + CSS.escape(prevFocusKey) + '"]');
+      if (target && !target.disabled) target.focus();
+    }
+  } catch (err) {
+    if (authGen !== AuthSession.generation) return;
+    container.textContent = '';
+    var errEl = document.createElement('p');
+    errEl.className = 'qh-muted-help';
+    errEl.textContent = qhCompatDetail(err);
+    container.appendChild(errEl);
+  }
+}
+
+// ── Operational Transfer & Activity Center (R4-D07) ──
+async function inspectAirCatPushSession(explicitId) {
+  if (!canPerformProtectedAction()) return;
+  var input = $('#qh-transfer-session-id');
+  var out = $('#qh-transfer-session-result');
+  if (!out) return;
+  var sid = typeof explicitId === 'string' && explicitId.trim() ? explicitId.trim() : (input ? input.value.trim() : '');
+  if (!sid) {
+    out.textContent = t('qh.transfers.session_id');
+    return;
+  }
+  if (input && input.value.trim() !== sid) input.value = sid;
+  out.textContent = t('common.loading');
+  try {
+    var data = await MichiAPI.aircatPushStatus(sid);
+    out.textContent = '';
+    var card = document.createElement('div');
+    card.className = 'device-card qh-transfer-card';
+    var state = String(data.status || data.state || 'unknown');
+    var upper = state.toUpperCase();
+    var isPendingImport = upper === 'IMPORT_PENDING' || upper === 'STAGED' || data.import_pending === true;
+    var isPublished = upper === 'PUBLISHED' || upper === 'INDEXED' || upper === 'COMMITTED';
+
+    var info = document.createElement('div');
+    info.className = 'device-card__info';
+    var head = document.createElement('div');
+    head.className = 'device-card__name';
+    head.textContent = (data.filename || data.relative_path || sid) + ' ';
+    var badge = document.createElement('span');
+    badge.className = 'badge ' + (isPublished ? 'stable' : isPendingImport ? 'warning' : 'disabled');
+    badge.textContent = state;
+    head.appendChild(badge);
+    info.appendChild(head);
+
+    var meta = document.createElement('div');
+    meta.className = 'device-card__meta panel-mono';
+    var metaParts = ['session=' + sid];
+    if (data.root_alias) metaParts.push('root=' + data.root_alias);
+    if (Number.isFinite(data.total_bytes)) metaParts.push('bytes=' + data.total_bytes);
+    if (data.track_id) metaParts.push('track=' + data.track_id);
+    meta.textContent = metaParts.join(' · ');
+    info.appendChild(meta);
+
+    if (isPendingImport) {
+      var warn = document.createElement('p');
+      warn.className = 'pairing-banner pairing-banner--warn qh-mt-2';
+      warn.textContent = t('qh.transfers.import_pending');
+      info.appendChild(warn);
+
+      var actions = document.createElement('div');
+      actions.className = 'qh-wrap-actions qh-mt-2';
+      var rootInput = document.createElement('input');
+      rootInput.type = 'text';
+      rootInput.id = 'qh-transfer-retry-root';
+      rootInput.className = 'panel-input qh-control-sm';
+      rootInput.value = 'import_0';
+      rootInput.setAttribute('aria-label', t('qh.transfers.retry_root'));
+
+      var retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.id = 'qh-transfer-retry-btn';
+      retryBtn.className = 'btn btn-sm btn-primary';
+      retryBtn.textContent = t('qh.transfers.retry_import');
+      retryBtn.addEventListener('click', async function () {
+        if (!canPerformProtectedAction()) return;
+        retryBtn.disabled = true;
+        try {
+          await MichiAPI.aircatPushRetry(sid, { target_root_alias: rootInput.value.trim() || 'import_0' });
+          await inspectAirCatPushSession(sid);
+          showToast(t('qh.transfers.published'), false, 'qh.transfers.published');
+        } catch (err) {
+          showToast(qhCompatDetail(err), true);
+        } finally {
+          retryBtn.disabled = false;
+        }
+      });
+
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn btn-sm btn-danger';
+      cancelBtn.textContent = t('qh.transfers.cancel_session');
+      cancelBtn.addEventListener('click', async function () {
+        if (!canPerformProtectedAction()) return;
+        try {
+          await MichiAPI.aircatPushCancel(sid);
+          await inspectAirCatPushSession(sid);
+        } catch (err) {
+          showToast(qhCompatDetail(err), true);
+        }
+      });
+      actions.appendChild(rootInput);
+      actions.appendChild(retryBtn);
+      actions.appendChild(cancelBtn);
+      info.appendChild(actions);
+    } else if (isPublished) {
+      var ok = document.createElement('p');
+      ok.className = 'qh-muted-help qh-mt-2';
+      ok.textContent = t('qh.transfers.published');
+      info.appendChild(ok);
+    }
+
+    card.appendChild(info);
+    out.appendChild(card);
+  } catch (err) {
+    out.textContent = qhCompatDetail(err);
+  }
 }
 
 // ── SERVER_CODE Numeric PIN Sessions (HTTPS Admin Only — R1.7.3 S2) ──
@@ -4508,7 +5250,7 @@ async function loadDiscoveryDiagnostics() {
 async function testMichiLink(){
   if(!canPerformProtectedAction())return;
   const btn=$('#page-michilink button[data-qh-click="test-michi-link"]');if(btn?.disabled)return;
-  const epoch=qhLibraryEpoch,read=++qhLinkTestRead,current=()=>qhLinkCurrent(epoch)&&read===qhLinkTestRead;
+  const epoch=qhLibraryEpoch,read=qhBumpLinkTestRead(),current=()=>qhLinkCurrent(epoch)&&read===qhLinkTestRead;
   const results=$('#michilink-self-test-results'),summary=$('#qh-link-test-summary');if(btn)btn.disabled=true;
   qhLinkMessage(summary,'common.loading');if(results)results.replaceChildren();
   try{
@@ -4533,6 +5275,7 @@ function qhAircatSummaryKey(st){
   return 'qh.link.tls.configured';
 }
 function qhAircatEvidenceKey(value,keys){return typeof value==='string'&&Object.hasOwn(keys,value)?keys[value]:'qh.service.unknown';}
+let qhAircatRead=0;
 async function loadAirCatStatus(){
   if(!canPerformProtectedAction())return;
   const epoch=qhLibraryEpoch,generation=AuthSession.generation,read=++qhAircatRead,current=()=>qhLinkCurrent(epoch)&&generation===AuthSession.generation&&read===qhAircatRead&&canPerformProtectedAction();
@@ -4590,7 +5333,7 @@ function qhLinkDeviceUpdate(container,view,entry,d){
 }
 async function loadEcosystemDevices(){
   if(AuthSession.state!=='authenticated')return;
-  const epoch=qhLibraryEpoch,generation=AuthSession.generation,read=++qhLinkDevicesRead;
+  const epoch=qhLibraryEpoch,generation=AuthSession.generation,read=qhBumpLinkDevicesRead();
   const container=$('#ecosystem-devices');if(!container)return;
   let view=qhLinkDeviceViews.get(container);
   if(!view||view.epoch!==epoch||view.generation!==generation||[...view.rows.values()].some(e=>e.row.parentNode!==container)){
@@ -4714,17 +5457,18 @@ async function copyServerUrl() {
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhInvalidateLinkReads(){
   _pairingSessionsReqSeq += 1;
-  _homeEnrollmentsReqSeq += 1;
+  qhResetHomeEnrollmentsSeq();
 }
 
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhResetLinkReads(){
-  ++qhLinkTestRead;++qhAircatRead;++qhLinkDevicesRead;qhLinkRevocations.clear();
+  ++qhAircatRead;
+  qhResetLinkTestCounters();
 }
 
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhResetLinkPresentation(){
-  for(const id of ['#ecosystem-devices','#michilink-self-test-results','#qh-link-test-summary','#aircat-status-panel','#qh-aircat-summary']){const el=$(id);if(el)qhLocaleValue(el,'');}
+  for(const id of ['#ecosystem-devices','#michilink-self-test-results','#qh-link-test-summary','#aircat-status-panel','#qh-aircat-summary','#qh-transfer-session-result']){const el=$(id);if(el)qhLocaleValue(el,'');}
   const devices=$('#ecosystem-devices');if(devices){qhLinkDeviceViews.delete(devices);devices.removeAttribute('aria-busy');}
   const linkTest=$('#page-michilink button[data-qh-click="test-michi-link"]');if(linkTest)linkTest.disabled=false;
 }
@@ -5595,6 +6339,13 @@ async function transferHandoff(browserIntent=null) {
   finally{if(current()){qhHandoffBusy=false;buttons.forEach(b=>b.disabled=false);}}
 }
 
+// Session reset boundary; called synchronously after generation invalidation where applicable.
+function qhResetHandoffSession(){
+  qhResetOutputSession();const handoffOutput=$('#qh-handoff-output');if(handoffOutput)qhLocaleValue(handoffOutput,'');
+  qhHandoffBusy=false;qhHandoffSnapshot=null;const handoffPlaying=$('#handoff-playing');if(handoffPlaying)handoffPlaying.checked=false;for(const id of ['#qh-handoff-selection','#handoff-result','#handoff-current-state']){const el=$(id);if(el)qhLocaleValue(el,'');}
+  for(const id of ['#handoff-track-id','#handoff-position']){const el=$(id);if(el)el.value=id.endsWith('position')?'0':'';}for(const id of ['#qh-handoff-send','#qh-handoff-manual']){const el=$(id);if(el)el.disabled=false;}
+}
+
 function startDevicePolling() {
   if(AuthSession.state!=='authenticated')return;
   const generation=AuthSession.generation;
@@ -5913,12 +6664,6 @@ function qhResetDiscoverySession(){
   qhResetUpload();stopDevicePolling();qhDiscoveryFlight=null;qhDeviceWrite=null;
 }
 
-// Session reset boundary; called synchronously after generation invalidation where applicable.
-function qhResetHandoffSession(){
-  qhResetOutputSession();const handoffOutput=$('#qh-handoff-output');if(handoffOutput)qhLocaleValue(handoffOutput,'');
-  qhHandoffBusy=false;qhHandoffSnapshot=null;const handoffPlaying=$('#handoff-playing');if(handoffPlaying)handoffPlaying.checked=false;for(const id of ['#qh-handoff-selection','#handoff-result','#handoff-current-state']){const el=$(id);if(el)qhLocaleValue(el,'');}
-  for(const id of ['#handoff-track-id','#handoff-position']){const el=$(id);if(el)el.value=id.endsWith('position')?'0':'';}for(const id of ['#qh-handoff-send','#qh-handoff-manual']){const el=$(id);if(el)el.disabled=false;}
-}
 
 
 // ── Settings ─────────────────────────────────────────────────────
@@ -6274,6 +7019,7 @@ function qhFindInit(){
   });
   qhFindDecorate();
 }
+
 
 function switchSettingsTab(tab) {
   if(AuthSession.state!=='authenticated') return;
@@ -6697,17 +7443,40 @@ function qhRequestSettingChange(key,value) {
   });
 }
 
+function qhSetSettingsSaveStatus(state, messageKey) {
+  const el = $('#qh-settings-save-status');
+  if (!el) return;
+  if (!state) {
+    el.className = 'pairing-banner hidden';
+    el.textContent = '';
+    return;
+  }
+  el.textContent = '';
+  el.className = 'pairing-banner ' + (state === 'conflict' || state === 'error' ? 'pairing-banner--warn' : state === 'saved' ? 'pairing-banner--ok' : '');
+  const span = document.createElement('span');
+  span.textContent = t(messageKey || (state === 'saving' ? 'qh.settings.saving' : state === 'saved' ? 'qh.settings.saved' : state === 'conflict' ? 'qh.settings.conflict' : 'qh.settings.error'));
+  el.appendChild(span);
+  if (state === 'conflict') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm btn-primary';
+    btn.textContent = t('qh.access.reload_latest');
+    btn.addEventListener('click', () => { qhSettingsDraft = null; qhSetSettingsSaveStatus(null); void loadSettings(true); });
+    el.appendChild(btn);
+  }
+}
+
 async function saveSetting(key, value) {
   if (!canPerformProtectedAction() || qhSettingsBusy || qhServicesBusy || !Object.hasOwn(QH_SETTING_CONTROLS,key)) {qhRenderSettings();return false;}
   const state = qhSettingState(qhSettings,key);
   if (!state.known || state.locked || (qhSettingsDraft && qhSettingsDraft.key !== key)) {qhRenderSettings();return false;}
   if (!qhValidSetting(key,value)) { qhRenderSettings(); showToast(t('qh.settings.invalid'),true,'qh.settings.invalid'); return false; }
   if (qhSettingsDraft && JSON.stringify(state.saved)!==JSON.stringify(qhSettingsDraft.baseSaved) && JSON.stringify(state.saved)!==JSON.stringify(value)) {
-    qhRenderSettings(); showToast(t('qh.settings.error'),true,'qh.settings.error'); return false;
+    qhRenderSettings(); if (typeof qhSetSettingsSaveStatus === 'function') qhSetSettingsSaveStatus('conflict'); showToast(t('qh.settings.error'),true,'qh.settings.error'); return false;
   }
   const epoch = qhSettingsEpoch;
   const current = () => epoch === qhSettingsEpoch && AuthSession.state === 'authenticated';
-  qhSettingsBusy = true; qhSettingsDraft = {key,value,baseSaved:state.saved,error:false}; ++qhSettingsRead; qhRenderSettings(); qhRenderServices();
+  qhSettingsBusy = true; qhSettingsDraft = {key,value,baseSaved:state.saved,error:false}; ++qhSettingsRead; if (typeof qhSetSettingsSaveStatus === 'function') qhSetSettingsSaveStatus('saving'); qhRenderSettings(); qhRenderServices();
   let accepted = false;
   try {
     if (JSON.stringify(state.saved) === JSON.stringify(value)) {
@@ -6715,7 +7484,7 @@ async function saveSetting(key, value) {
       const latest=qhSettingState(qhSettings,key);
       if(!refreshed||!latest.known||latest.locked||JSON.stringify(latest.saved)!==JSON.stringify(value))throw Error('Unconfirmed current value');
       if(!await qhApplySavedPreference(key,value,current)||!current())throw Error('Preference not applied');
-      qhSettingsDraft=null;return true;
+      qhSettingsDraft=null; if (typeof qhSetSettingsSaveStatus === 'function') qhSetSettingsSaveStatus('saved'); return true;
     }
     if (key === 'sync_peers') {
       const refreshed = await loadSettings(true);
@@ -6737,13 +7506,15 @@ async function saveSetting(key, value) {
     if(!await qhApplySavedPreference(key,value,current))throw Error('Preference not applied');
     if(!current())return false;
     qhSettingsDraft = null;
+    if (typeof qhSetSettingsSaveStatus === 'function') qhSetSettingsSaveStatus('saved');
     showToast(t('toast.updated'),false,'toast.updated');
     return true;
-  } catch (_) {
+  } catch (err) {
     if (!current()) return false;
     // A write may have reached the server even if transport or readback failed. Do not retry automatically.
     qhSettingsDraft.error = true;
     if (accepted) qhSettingsDraft.unverified = true;
+    if (typeof qhSetSettingsSaveStatus === 'function') qhSetSettingsSaveStatus(err?.status === 409 ? 'conflict' : 'error');
     showToast(t('qh.settings.error'),true,'qh.settings.error');
     return false;
   } finally {
@@ -6751,6 +7522,9 @@ async function saveSetting(key, value) {
   }
 }
 
+// ── Settings Sync Peer Management & Migration (R3-D06) ───────────────────────
+// Extracted from 12-settings.js as a single-owner module for sync_peers normalization,
+// migration review, and CAS-backed peer mutations.
 var _currentPeers = [];
 function renderSyncPeers(peers) {
   _currentPeers = Array.isArray(peers) ? peers.slice() : [];
@@ -7250,6 +8024,12 @@ const QH_STATIC_ACTIONS=Object.freeze({
   'show-section-history': function(event) { showSection('history'); },
   'show-section-chains': function(event) { showSection('chains'); },
   'toggle-navigation': function(event) { toggleNavigation(); },
+  'toggle-sidebar-collapse': function(event) { toggleSidebarCollapse(); },
+  'qh-library-mode-songs': function(event) { qhSwitchLibraryMode('songs'); },
+  'qh-library-mode-albums': function(event) { qhSwitchLibraryMode('albums'); },
+  'qh-reload-stale-catalog': function(event) { qhReloadStaleCatalog(); },
+  'qh-clear-queue': function(event) { qhClearQueue(); },
+  'inspect-aircat-push-session': function(event) { if (typeof inspectAirCatPushSession === 'function') inspectAirCatPushSession(); },
   'toggle-theme': function(event) { toggleTheme(); },
   'handle-scan': function(event) { handleScan(); },
   'discover-devices-false': function(event) { discoverDevices(false); },
@@ -7368,7 +8148,7 @@ function qhBindStaticActions(){
     authForm.addEventListener('submit',function(event){event.preventDefault();if(typeof submitAuth==='function')submitAuth();});
     qhStaticBound.set(authForm,new Set(['submit']));
   }
-  const settingsRail=document.querySelector('.settings-rail[role="tablist"]');
+  const settingsRail=document.querySelector('.settings-rail-nav[role="tablist"]');
   if(settingsRail&&!qhStaticBound.has(settingsRail)){
     settingsRail.addEventListener('keydown',function(event){
       const tabs=Array.from(settingsRail.querySelectorAll('[role="tab"]'));

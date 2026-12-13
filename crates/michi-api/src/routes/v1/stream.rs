@@ -122,7 +122,18 @@ pub async fn stream_handler(
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
     headers: HeaderMap,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    // R3-ADV-02 / R3-B02 defense-in-depth: catalog.read alone MUST NOT stream raw audio bytes.
+    if let Some(axum::extract::Extension(ref p)) = principal {
+        if !p.has_scope(crate::access::AccessScope::StreamRead) {
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "SCOPE_DENIED",
+                "missing required scope 'stream.read' for audio streaming",
+            ));
+        }
+    }
     if state.disabled_modules.read().await.contains("stream") {
         return Err(v1_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -238,13 +249,27 @@ pub async fn download_handler(
     headers: HeaderMap,
     principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
-    // MSH07 / V29 defense-in-depth: catalog.read alone MUST NOT bypass AirCat pull grant via /download.
+    // MSH07 / V29 / R3-B02 defense-in-depth: catalog.read or PIN-only MUST NOT bypass AirCat pull via /download.
     if let Some(axum::extract::Extension(ref p)) = principal {
+        if !p.is_admin() && p.auth_kind != crate::access::PrincipalAuthKind::HomeMember {
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "HOME_SESSION_REQUIRED",
+                "raw track download requires an authenticated Michi Home session or administrator",
+            ));
+        }
         if !p.has_scope(crate::access::AccessScope::AircatPull) {
             return Err(v1_error(
                 StatusCode::FORBIDDEN,
                 "SCOPE_DENIED",
                 "missing required scope 'aircat.pull' for raw file download",
+            ));
+        }
+        if !p.allows_aircat_asset(&id.to_string()) {
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "RESOURCE_NOT_ALLOWED",
+                "track asset is outside the principal's allowed AirCat resource grant",
             ));
         }
     }

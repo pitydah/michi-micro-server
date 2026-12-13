@@ -25,6 +25,7 @@ fn v1_error(
 
 pub async fn rooms_handler(
     State(state): State<AppState>,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let rows = michi_db::list_room_groups_db(&state.db)
         .await
@@ -41,6 +42,11 @@ pub async fn rooms_handler(
 
     let mut rooms = Vec::new();
     for (id, name, mode, receiver_ids, volumes, created_at) in rows {
+        if let Some(axum::extract::Extension(ref p)) = principal {
+            if !p.allows_room(&id.to_string()) {
+                continue;
+            }
+        }
         let mut member_receivers = Vec::new();
         let mut active_count = 0usize;
 
@@ -152,9 +158,26 @@ pub struct RoomPlayBody {
 
 pub async fn room_play_handler(
     State(state): State<AppState>,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Path(id): Path<String>,
     body: Json<RoomPlayBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    // R3-B02 mutation fence: enforce both playback.control + output.control and room resource grant
+    if let Some(axum::extract::Extension(ref p)) = principal {
+        let fresh = crate::auth::revalidate_principal_at_mutation_boundary(
+            &state,
+            p,
+            crate::access::AccessScope::PlaybackControl,
+        )
+        .await?;
+        if !fresh.has_scope(crate::access::AccessScope::OutputControl) {
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "SCOPE_DENIED",
+                "missing required scope 'output.control'",
+            ));
+        }
+    }
     // Validate track exists
     let track = michi_db::get_track(&state.db, &body.track_id)
         .await
@@ -195,6 +218,16 @@ pub async fn room_play_handler(
             &format!("room {id} not found"),
         )
     })?;
+
+    if let Some(axum::extract::Extension(ref p)) = principal {
+        if !p.allows_room(&gid.to_string()) || !p.allows_output(&gid.to_string()) {
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "RESOURCE_NOT_ALLOWED",
+                "room/output is outside the principal's allowed resource grant",
+            ));
+        }
+    }
 
     let selection = crate::output::PlaybackOutputSelection::RoomGroup { id: gid };
     let plan = crate::output::resolve_output(&selection, &state)

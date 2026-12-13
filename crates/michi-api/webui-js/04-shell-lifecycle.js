@@ -48,6 +48,7 @@ function toggleTheme() {
 // Presentation only: one transport controller, two mutually exclusive presentations.
 let qhPlayerChoice = null;
 const QH_MUSICAL_SECTIONS = new Set(['dashboard','library','playlists','broadcast','history']);
+const QH_ADMIN_SECTIONS = new Set(['settings','status','devices','scan','sync','chains']);
 function qhPlayerMode(section, wide, hasTrack, choice) {
   const expand = choice === null ? wide && hasTrack && QH_MUSICAL_SECTIONS.has(section) : choice;
   return expand ? (wide ? 'expanded' : 'detail') : 'compact';
@@ -63,6 +64,7 @@ function qhRenderShell() {
   document.body.dataset.qhSection = currentSection;
   document.body.dataset.qhPlayer = next;
   document.body.dataset.qhHasTrack = State.currentTrack ? 'true' : 'false';
+  document.body.dataset.qhMiniCompact = (!State.currentTrack && next === 'compact' && QH_ADMIN_SECTIONS.has(currentSection)) ? 'slim' : 'normal';
   const canPlay = typeof qhCanTogglePlayback === 'function'
     ? qhCanTogglePlayback()
     : (AuthSession.state === 'authenticated' && (typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget !== 'server' || ServerPlayback.playing !== null) && !!State.currentTrack);
@@ -114,6 +116,17 @@ function toggleNavigation(force) {
   if(open!==wasOpen)qhModalSync();
   if(open && !wasOpen) $('#sidebar .nav-item.active')?.focus();
   if(!open && wasOpen && button?.getClientRects().length) button.focus();
+}
+
+function toggleSidebarCollapse(force) {
+  const next = typeof force === 'boolean' ? force : !document.body.classList.contains('sidebar-collapsed');
+  document.body.classList.toggle('sidebar-collapsed', next);
+  document.documentElement.dataset.sidebarCollapsed = next ? 'true' : 'false';
+  const btn = $('#sidebar-collapse-btn');
+  if (btn) btn.setAttribute('aria-expanded', String(!next));
+  try { localStorage.setItem('michi_sidebar_collapsed', next ? 'true' : 'false'); } catch (_) {}
+  const sel = $('#settings-sidebar-collapsed');
+  if (sel && !sel.disabled) sel.value = next ? 'true' : 'false';
 }
 
 // ── Navigation & Section Policy ─────────────────────────────────
@@ -381,6 +394,12 @@ function init() {
   const flight = (async () => {
     try {
       setTheme(localStorage.getItem('michi_theme') || 'dark', false);
+      if (localStorage.getItem('michi_sidebar_collapsed') === 'true') {
+        document.body.classList.add('sidebar-collapsed');
+        document.documentElement.dataset.sidebarCollapsed = 'true';
+        const cbtn = $('#sidebar-collapse-btn');
+        if (cbtn) cbtn.setAttribute('aria-expanded', 'false');
+      }
       await loadI18n();
       updateServerUrlDisplay();
       showSection('dashboard');

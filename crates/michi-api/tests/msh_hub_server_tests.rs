@@ -347,7 +347,7 @@ async fn test_msh01_v02_v06_v09_principal_acl_and_revocation() {
         assert_eq!(st_int, StatusCode::FORBIDDEN);
     }
 
-    // V04 + V06: PIN device cannot access /api/v1/download/:id (requires aircat.pull) or /api/v1/receivers (requires output.read)
+    // V04 + V06: PIN device cannot access /api/v1/download/:id (requires Home session + aircat.pull) or /api/v1/receivers (requires output.read)
     let fake_id = Uuid::new_v4();
     let (st_dl, body_dl) = send_json(
         &h.app,
@@ -361,8 +361,25 @@ async fn test_msh01_v02_v06_v09_principal_acl_and_revocation() {
     )
     .await;
     assert_eq!(st_dl, StatusCode::FORBIDDEN);
-    assert_eq!(body_dl["error"]["code"], "SCOPE_DENIED");
-    assert_eq!(body_dl["error"]["details"]["required_scope"], "aircat.pull");
+    assert_eq!(body_dl["error"]["code"], "HOME_SESSION_REQUIRED");
+
+    let (st_recv, body_recv) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/v1/receivers",
+        Some(&h.pin_device_token),
+        None,
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_recv, StatusCode::FORBIDDEN);
+    assert_eq!(body_recv["error"]["code"], "SCOPE_DENIED");
+    assert_eq!(
+        body_recv["error"]["details"]["required_scope"],
+        "output.read"
+    );
 
     // V05: Home member bearer rejected over cleartext HTTP on /api/v1/tracks
     // (403 TLS_REQUIRED when TLS active, or 503 TLS_NOT_CONFIGURED when TLS listener inactive)
@@ -739,10 +756,11 @@ async fn test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_eta
     assert_eq!(body["tracks"].as_array().unwrap().len(), 50);
     assert_eq!(body["has_more"], true);
     assert_eq!(body["next_cursor"], 1050);
-    assert!(body["catalog_revision"]
-        .as_str()
-        .unwrap()
-        .starts_with("cat-2500-"));
+    let rev_str = body["catalog_revision"].as_str().unwrap();
+    assert!(
+        rev_str.starts_with("cat-seq-") && rev_str.ends_with("-n-2500"),
+        "unexpected monotonic catalog_revision: {rev_str}"
+    );
     assert!(body["tracks"][0].get("file_path").is_none());
 
     // Default unbounded GET /api/v1/tracks is safely capped at 500 items
@@ -876,6 +894,21 @@ async fn test_msh04_v17_v18_v19_playlists_sanitized_dto_version_conflict_and_pos
 
     let t1 = seed_msh_track(&h.pool, 1, "Nocturne", "Chopin", "Nocturnes").await;
     let t2 = seed_msh_track(&h.pool, 2, "Prelude", "Chopin", "Preludes").await;
+
+    // R3-B01: Explicitly grant playlist.write (playlist_collab) to Home member before mutations
+    let home_pid = format!("home:{}", h.home_member_id);
+    let (st_grant, _) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{home_pid}"),
+        Some(&h.admin_token),
+        Some(json!({ "preset_profile": "playlist_collab" })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_grant, StatusCode::OK);
 
     // Create playlist
     let (st_c, created) = send_json(
@@ -1022,6 +1055,21 @@ async fn test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency() {
     assert!(state_body.get("current_track").is_some());
     assert_eq!(state_body["output_health"], "none");
 
+    // R3-B01: Explicitly grant music_control to Home member before playback control
+    let home_pid = format!("home:{}", h.home_member_id);
+    let (st_grant, _) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{home_pid}"),
+        Some(&h.admin_token),
+        Some(json!({ "preset_profile": "music_control" })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_grant, StatusCode::OK);
+
     // V21: Idempotency-Key replay returns cached receipt; mismatched payload returns 409
     let (st_1, body_1) = send_json(
         &h.app,
@@ -1076,6 +1124,7 @@ async fn test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resy
     let loopback: SocketAddr = "127.0.0.1:40021".parse().unwrap();
 
     // Narrow Home member to library_only (has playback.read, NO sync.read)
+    // and explicitly grant PIN device sync.read + playback.read
     let home_pid = format!("home:{}", h.home_member_id);
     let (st_g, _) = send_json(
         &h.app,
@@ -1089,6 +1138,20 @@ async fn test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resy
     )
     .await;
     assert_eq!(st_g, StatusCode::OK);
+
+    let pin_pid = format!("device:{}", h.pin_device_id);
+    let (st_gp, _) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{pin_pid}"),
+        Some(&h.admin_token),
+        Some(json!({ "scopes": ["hub.read", "playback.read", "sync.read"] })),
+        true,
+        Some(loopback),
+        &[],
+    )
+    .await;
+    assert_eq!(st_gp, StatusCode::OK);
 
     // Open two SSE streams: one for Home member, one for PIN device
     let mut req_home = Request::builder()
@@ -1267,16 +1330,43 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
         assert_eq!(body["error"]["code"], "SCOPE_DENIED");
     }
 
+    // Build real valid 44.1kHz stereo 16-bit PCM WAV payloads recognized by infer + lofty (R3-A04)
+    let make_valid_wav = |marker: u16| -> Vec<u8> {
+        let num_samples = 64u32;
+        let data_size = num_samples * 4; // 2ch * 2 bytes
+        let riff_size = 36 + data_size;
+        let mut out = Vec::with_capacity((44 + data_size) as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&riff_size.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&2u16.to_le_bytes()); // stereo
+        out.extend_from_slice(&44100u32.to_le_bytes());
+        out.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_size.to_le_bytes());
+        for i in 0..num_samples {
+            let sample = ((i as u16).wrapping_mul(17).wrapping_add(marker)) as i16;
+            out.extend_from_slice(&sample.to_le_bytes());
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
+        out
+    };
+
     // Without aircat.push, propose is denied (403)
-    let payload = b"fLaC\x00\x00\x00\x22TEST_LOSSLESS_PAYLOAD_MSH08";
-    let payload_sha = hex::encode(Sha256::digest(payload));
+    let payload = make_valid_wav(101);
+    let payload_sha = hex::encode(Sha256::digest(&payload));
     let (st_no_push, _) = send_json(
         &h.app,
         Method::POST,
         "/api/v1/aircat/push/propose",
         Some(&h.home_member_token),
         Some(json!({
-            "filename": "test_master.flac",
+            "filename": "test_master.wav",
             "size_bytes": payload.len(),
             "expected_sha256": payload_sha,
         })),
@@ -1308,7 +1398,7 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
         "/api/v1/aircat/push/propose",
         Some(&h.home_member_token),
         Some(json!({
-            "filename": "../../etc/passwd.flac",
+            "filename": "../../etc/passwd.wav",
             "size_bytes": payload.len(),
             "expected_sha256": payload_sha,
         })),
@@ -1345,7 +1435,7 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
         "/api/v1/aircat/push/propose",
         Some(&h.home_member_token),
         Some(json!({
-            "filename": "test_master.flac",
+            "filename": "test_master.wav",
             "size_bytes": payload.len(),
             "expected_sha256": payload_sha,
             "uploaded_by": "spoofed-admin",
@@ -1397,7 +1487,7 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
         "/api/v1/aircat/push/propose",
         Some(&h.home_member_token),
         Some(json!({
-            "filename": "corrupt.flac",
+            "filename": "corrupt.wav",
             "size_bytes": payload.len(),
             "expected_sha256": "0".repeat(64),
         })),
@@ -1413,7 +1503,7 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
         .uri(format!("/api/v1/aircat/push/{bad_sid}/upload"))
         .header("Authorization", format!("Bearer {}", h.home_member_token))
         .header("Content-Type", "application/octet-stream")
-        .body(Body::from(payload.to_vec()))
+        .body(Body::from(payload.clone()))
         .unwrap();
     bad_up
         .extensions_mut()
@@ -1428,7 +1518,7 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
         .uri(format!("/api/v1/aircat/push/{session_id}/upload"))
         .header("Authorization", format!("Bearer {}", h.home_member_token))
         .header("Content-Type", "application/octet-stream")
-        .body(Body::from(payload.to_vec()))
+        .body(Body::from(payload.clone()))
         .unwrap();
     good_up
         .extensions_mut()
@@ -1465,7 +1555,7 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
         "/api/v1/aircat/push/propose",
         Some(&h.home_member_token),
         Some(json!({
-            "filename": "test_master_copy.flac",
+            "filename": "test_master_copy.wav",
             "size_bytes": payload.len(),
             "expected_sha256": payload_sha,
         })),
@@ -1481,15 +1571,15 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let payload2 = b"fLaC\x00\x00\x00\x22READ_ONLY_MUSIC_TEST_PAYLOAD";
-        let sha2 = hex::encode(Sha256::digest(payload2));
+        let payload2 = make_valid_wav(202);
+        let sha2 = hex::encode(Sha256::digest(&payload2));
         let (st_p2, p2_body) = send_json(
             &h.app,
             Method::POST,
             "/api/v1/aircat/push/propose",
             Some(&h.home_member_token),
             Some(json!({
-                "filename": "readonly_test.flac",
+                "filename": "readonly_test.wav",
                 "size_bytes": payload2.len(),
                 "expected_sha256": sha2,
             })),
@@ -1506,7 +1596,7 @@ async fn test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine
             .uri(format!("/api/v1/aircat/push/{sid2}/upload"))
             .header("Authorization", format!("Bearer {}", h.home_member_token))
             .header("Content-Type", "application/octet-stream")
-            .body(Body::from(payload2.to_vec()))
+            .body(Body::from(payload2.clone()))
             .unwrap();
         up2.extensions_mut()
             .insert(michi_api::AirCatTlsVerifiedConnection);
@@ -1541,6 +1631,23 @@ async fn test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_se
     let h = setup_hub_harness().await;
     let loopback: SocketAddr = "127.0.0.1:40040".parse().unwrap();
     let home_pid = format!("home:{}", h.home_member_id);
+    let pin_pid = format!("device:{}", h.pin_device_id);
+
+    // R3-B01: Explicitly grant sync.read + sync.write (transfers) to Home & PIN for sync isolation test
+    for pid in [&home_pid, &pin_pid] {
+        let (st_g, _) = send_json(
+            &h.app,
+            Method::PUT,
+            &format!("/api/v1/admin/access/grants/{pid}"),
+            Some(&h.admin_token),
+            Some(json!({ "preset_profile": "transfers" })),
+            true,
+            Some(loopback),
+            &[],
+        )
+        .await;
+        assert_eq!(st_g, StatusCode::OK);
+    }
 
     // V37 + V40: Sync upload init ignores spoofed uploaded_by and isolates status/activity to owner
     let (st_init, init_body) = send_json(

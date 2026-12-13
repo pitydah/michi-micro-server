@@ -1227,6 +1227,27 @@ async fn test_r14_05_volume_leading_zero_grammar_parity_and_multiclient_control(
     let tok_b =
         authenticate_home_member(&app, &state, &sk_b, &pk_b, &mid_b, &mem_b, &rpk_b, 22).await;
 
+    // R4-A01 / R4-T002: Explicitly grant music_control scopes to Home clients A and B.
+    for mid in [&mid_a, &mid_b] {
+        let grant_resp = app
+            .clone()
+            .oneshot(with_tls(with_client_ip(
+                Request::builder()
+                    .uri(format!("/api/v1/admin/access/grants/home:{mid}"))
+                    .method("PUT")
+                    .header(header::AUTHORIZATION, &admin_auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"preset_profile": "music_control"}).to_string(),
+                    ))
+                    .unwrap(),
+                25,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(grant_resp.status(), StatusCode::OK);
+    }
+
     let (res_a, res_b, res_vol_a, res_vol_b) = tokio::join!(
         app.clone().oneshot(with_tls(with_client_ip(
             Request::builder()

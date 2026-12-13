@@ -128,7 +128,12 @@ def main():
         cursor = conn.cursor()
         cursor.execute("SELECT MAX(version) FROM _migrations")
         max_ver = cursor.fetchone()[0]
-        assert max_ver == 58, f"expected exact schema version 58, got {max_ver}"
+        assert max_ver == 60, f"expected exact schema version 60, got {max_ver}"
+
+        # Verify contiguous migration sequence up to 60 (no skipped/failed steps)
+        cursor.execute("SELECT COUNT(DISTINCT version) FROM _migrations WHERE version BETWEEN 1 AND 60")
+        applied_count = cursor.fetchone()[0]
+        assert applied_count == 60, f"expected all 60 migrations applied, got {applied_count}"
 
         # Assert play_history client_event_id column is present
         cursor.execute("PRAGMA table_info(play_history)")
@@ -154,9 +159,42 @@ def main():
         assert "device_access_requests" in tables, f"device_access_requests table missing: {tables}"
         assert "device_access_audit" in tables, f"device_access_audit table missing: {tables}"
         assert "aircat_push_sessions" in tables, f"aircat_push_sessions table missing: {tables}"
+        assert "operation_idempotency_journal" in tables, f"operation_idempotency_journal table missing: {tables}"
+        assert "aircat_push_journal" in tables, f"aircat_push_journal table missing: {tables}"
+        assert "global_hub_policies" in tables, f"global_hub_policies table missing: {tables}"
+        assert "catalog_albums" in tables, f"catalog_albums table missing: {tables}"
+
+        # K22-R4 Migration 060 introspection: AirCat push journal v2 columns/index & keyset seek structures
+        cursor.execute("PRAGMA table_info(aircat_push_journal)")
+        journal_cols = {row[1] for row in cursor.fetchall()}
+        for col in ("candidate_rel_path", "temp_rel_path", "attempt_seq", "device_inode", "quarantine_reason"):
+            assert col in journal_cols, f"migration 060 column '{col}' missing in aircat_push_journal: {journal_cols}"
+
+        cursor.execute("PRAGMA index_list(aircat_push_journal)")
+        journal_idxs = {row[1] for row in cursor.fetchall()}
+        assert "idx_aircat_push_journal_cursor" in journal_idxs, f"idx_aircat_push_journal_cursor missing: {journal_idxs}"
+
+        cursor.execute("PRAGMA table_xinfo(tracks)")
+        track_xcols = {row[1] for row in cursor.fetchall()}
+        for col in ("sort_artist", "sort_album", "sort_disc", "sort_track", "sort_title"):
+            assert col in track_xcols, f"migration 060 virtual column '{col}' missing in tracks: {track_xcols}"
+
+        cursor.execute("PRAGMA index_list(tracks)")
+        track_idxs = {row[1] for row in cursor.fetchall()}
+        assert "idx_tracks_keyset_r4" in track_idxs, f"idx_tracks_keyset_r4 missing: {track_idxs}"
+        assert "idx_tracks_album_keyset_r4" in track_idxs, f"idx_tracks_album_keyset_r4 missing: {track_idxs}"
+
+        cursor.execute("PRAGMA table_xinfo(catalog_albums)")
+        album_xcols = {row[1] for row in cursor.fetchall()}
+        for col in ("sort_title", "sort_artist"):
+            assert col in album_xcols, f"migration 060 virtual column '{col}' missing in catalog_albums: {album_xcols}"
+
+        cursor.execute("PRAGMA index_list(catalog_albums)")
+        album_idxs = {row[1] for row in cursor.fetchall()}
+        assert "idx_catalog_albums_keyset_r4" in album_idxs, f"idx_catalog_albums_keyset_r4 missing: {album_idxs}"
 
         conn.close()
-    test("Database Migrations Complete & Schema Invariants (version == 58, home_revocations, home_members, home_enrollment_requests, auth_sessions, MSH Hub)", test_schema_version)
+    test("Database Migrations Complete & Schema Invariants (version == 60, home_revocations, home_members, home_enrollment_requests, auth_sessions, MSH Hub + K22-R4)", test_schema_version)
 
     # 4. Range Streaming Verification
     def test_range_streaming():

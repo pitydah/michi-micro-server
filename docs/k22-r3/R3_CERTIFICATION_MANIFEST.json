@@ -1,0 +1,102 @@
+{
+  "schema": "michi.k22_r3.certification_manifest.v1",
+  "verdict": "PARTIAL_WITH_EXTERNAL_BLOCKERS",
+  "ready_for_production": false,
+  "baseline_commit": "b55573fdd3d596bc917a9433cdda5f85d291c6af",
+  "baseline_tree": "31fca5c125dd082d7685a4ec32ca2a13e59e277e",
+  "certified_code_commit": "97432be4ecbe7d7655fef34daa16aee719a14035",
+  "certified_code_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018",
+  "integration_branch": "k22-r3/main-integration-gate",
+  "external_repos_readonly": {
+    "michi_music_mobile": {
+      "path": "/home/cristian/michi-music-mobile",
+      "branch": "master",
+      "head": "8f526bc211e692d5bb6cba2f65f9fc2950d53f11",
+      "r1732_branch_head": "953c178c645f86eceb1dd44b7de27656d84556c3",
+      "r1732_functional_head": "2e6cce12421b946de5afef0695c7d81ae39845d9",
+      "modified": false
+    },
+    "michi_link": {
+      "path": "/home/cristian/michi-link",
+      "submodule_pin": "c21692c8a47e6d141df8d3a26fed619a1cc531ff",
+      "modified": false,
+      "sb01_status": "SIGNOFF_PENDING"
+    },
+    "michi_music_stream": {
+      "submodule_pin": "c7b80f588369cb02179ebbc987944ff40eb9248b",
+      "modified": false
+    }
+  },
+  "independent_scores": {
+    "r2_track_W": {
+      "verified": 100,
+      "blocked_external": 0,
+      "denominator": 100
+    },
+    "r2_track_I": {
+      "verified": 94,
+      "blocked_external": 6,
+      "denominator": 100
+    },
+    "r2_track_MSH": {
+      "verified": 100,
+      "blocked_external": 0,
+      "denominator": 100
+    },
+    "r2_track_C": {
+      "verified": 78,
+      "blocked_external": 22,
+      "denominator": 100
+    },
+    "r3_corrective": {
+      "verified": 97,
+      "partial_or_blocked": 3,
+      "denominator": 100
+    }
+  },
+  "criteria_counts": {
+    "gemini_original_32_verified": 32,
+    "msv_findings_14_verified": 14,
+    "msv_subtasks_16_verified": 16,
+    "v_criteria_45": {
+      "overall_pass": 41,
+      "blocked_client": 3,
+      "blocked_hardware": 1,
+      "server_side_pass": 45
+    },
+    "r3_test_matrix_144": {
+      "pass": 143,
+      "partial_env_blocked": 1,
+      "fail": 0
+    }
+  },
+  "external_blockers": {
+    "H20_PHYSICAL": "NO-GO",
+    "MS_PH10": "ROOT_CAUSE_PENDING",
+    "READY_FOR_PRODUCTION": false,
+    "SB01": "SIGNOFF_PENDING",
+    "MOBILE_MSH": "BLOCKED_CLIENT",
+    "WEBKIT_LINUX": "ENV_MISSING_SHARED_LIBS",
+    "NATIVE_SAFARI": "NOT_RUN_EXTERNAL_PLATFORM"
+  },
+  "artifacts": {
+    "docker_amd64_tar": {
+      "path": "target/release-evidence/k22-r3/michi-micro-server-k22-r3-amd64.tar",
+      "sha256": "df151e26877df68238807bf4c24449f80fe5db0d70d663c5b282d74871c2fc5d",
+      "image_tag": "michi-micro-server:k22-r3-staging",
+      "image_id": "sha256:4c3527e81751eba5c6d1957c3e5eed2fa3af7c0fa47e488d8ce9066eae71cd9b",
+      "architecture": "amd64"
+    },
+    "cumulative_patch": {
+      "path": "target/release-evidence/k22-r3/patches/k22_r3_cumulative.patch",
+      "sha256": "f4cea2883a38e892a75b128278c23a8f95f0c403350af6cf8607408ef73e48e5",
+      "verified_exact_tree": "a207893579ae2942ea1aebb6ccf407d6f1962018"
+    },
+    "michi_link_proposal_patch": {
+      "path": "target/release-evidence/k22-r3/michi_link_r3_proposal.patch",
+      "sha256": "3d22e93a4ad3a0b9c34b39a7a2cd1483eea8b76224563ac57537379e54a89499",
+      "contract_policy_files_scanned": 196
+    },
+    "sha256sums": "target/release-evidence/k22-r3/SHA256SUMS"
+  }
+}

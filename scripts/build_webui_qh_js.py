@@ -12,9 +12,12 @@ SOURCE = ROOT / 'crates/michi-api/webui-js'
 TARGET = ROOT / 'crates/michi-api/static/app.js'
 ORDER = (
     '01-api.js', '02-session-locale.js', '03-state-ui.js', '04-shell-lifecycle.js',
-    '05-live-status.js', '06-library.js', '07-playback.js', '08-link.js',
-    '09-playlists-history.js', '10-rooms-sources.js', '11-sync-handoff.js',
-    '12-settings.js', '13-services.js', '14-chains.js', '15-startup-actions.js',
+    '05-live-status.js', '06-library.js', '07-playback.js', '07b-playback-transport.js',
+    '08-link.js', '08b-link-msh-access.js', '08c-link-pin-diag.js',
+    '09-playlists-history.js', '10-rooms-sources.js',
+    '11a-sha256.js', '11-sync-handoff.js', '11b-discovery-receivers.js',
+    '12a-settings-finder.js', '12-settings.js', '12b-settings-peers.js',
+    '13-services.js', '14-chains.js', '15-startup-actions.js',
 )
 
 
