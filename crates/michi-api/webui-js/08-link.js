@@ -26,14 +26,20 @@ var _homeQrLastCopyMsg = '';
 var _homeQrControlsBound = false;
 
 var _qhLinkPendingCounts = { home: 0, pin: 0 };
+var _qhLinkActiveCount = 0;
 
 function qhUpdateLinkStepper(opts) {
+  if (opts && Number.isInteger(opts.activeCount) && opts.activeCount >= 0) {
+    _qhLinkActiveCount = opts.activeCount;
+  }
   var stepper = $('#qh-link-stepper');
   if (!stepper || typeof stepper.querySelectorAll !== 'function') return;
   var hasQr = !!(opts && opts.hasQr) || !!_homeQrPayload;
   var hasPending = (_qhLinkPendingCounts.home + _qhLinkPendingCounts.pin) > 0;
+  var hasActive = _qhLinkActiveCount > 0;
   var activeStep = 2;
   if (hasPending) activeStep = 4;
+  else if (hasActive) activeStep = 5;
   else if (hasQr) activeStep = 3;
   var steps = stepper.querySelectorAll('.qh-step');
   steps.forEach(function (el, i) {

@@ -912,5 +912,18 @@
   "qh.transfers.cancel_session": "Sitzung abbrechen",
   "qh.settings.saved": "Änderungen gespeichert",
   "qh.settings.conflict": "Einstellungen wurden gleichzeitig geändert. Laden Sie neu, um den aktuellen Stand zu sehen.",
-  "qh.settings.danger_zone": "Destruktive Wartung"
+  "qh.settings.danger_zone": "Destruktive Wartung",
+  "qh.transfers.refresh": "Aktivität aktualisieren",
+  "qh.transfers.filter_status": "Status",
+  "qh.transfers.filter_all": "Alle",
+  "qh.transfers.filter_identity": "Identität",
+  "qh.transfers.empty": "Keine Übertragungssitzungen für den aktuellen Filter.",
+  "qh.transfers.no_writable_root": "Kein beschreibbares Zielverzeichnis konfiguriert",
+  "qh.transfers.sync_uploads": "Sync-Uploads",
+  "qh.transfers.state_import_pending": "Import ausstehend",
+  "qh.transfers.state_published": "Veröffentlicht",
+  "qh.transfers.state_receiving": "Wird empfangen",
+  "qh.transfers.state_admitted": "Zugelassen",
+  "qh.transfers.state_cancelled": "Abgebrochen",
+  "qh.transfers.state_failed": "Fehlgeschlagen"
 }

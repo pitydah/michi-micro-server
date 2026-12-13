@@ -1,6 +1,6 @@
 {
   "schema": "michi.k22_r4.inherited_obligations.v1",
-  "note": "Preserves R2 (W/I/MSH/C, 100 each) and R3 (100) independent denominators; never summed. Reopened items closed in K22-R4 with concrete commit/CI evidence; external blockers preserved honestly.",
+  "note": "Preserves R2 (W/I/MSH/C, 100 each) and R3 (100) independent denominators; never summed. Reopened items closed in K22-R4 + Final Closure with concrete commit/CI evidence; external blockers preserved honestly.",
   "reopened_at_r4_start": {
     "r3_criteria": [
       "R3-T112",
@@ -29,7 +29,7 @@
       "C05",
       "I08"
     ],
-    "r4_resolution_status": "VERIFIED_LOCAL_PENDING_FINAL_CI_MERGE",
+    "r4_resolution_status": "VERIFIED_LOCAL_PENDING_CLOSURE_CI_MERGE",
     "r4_closure_commits": [
       "dd1432c",
       "7b2da7d",
@@ -40,7 +40,10 @@
       "4d1292b",
       "a966bc4",
       "7471ff1",
-      "acd83b8"
+      "84a45b4",
+      "b573f6b",
+      "8f605d1",
+      "3b53ff0"
     ]
   },
   "r2_tracks_snapshot": {

@@ -301,6 +301,55 @@ pub async fn admin_list_aircat_roots_handler(
     }))
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct AdminListPushSessionsQuery {
+    pub status: Option<String>,
+    pub principal_id: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+/// GET /api/v1/admin/aircat/push/sessions — Admin-only paginated view of sanitized AirCat Push sessions
+pub async fn admin_list_aircat_push_sessions_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<AdminListPushSessionsQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let (records, total) = michi_db::list_aircat_push_sessions_admin(
+        &state.db,
+        query.status.as_deref(),
+        query.principal_id.as_deref(),
+        limit,
+        offset,
+    )
+    .await
+    .map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &format!("failed to list aircat push sessions: {e}"),
+        )
+    })?;
+
+    let mut sessions = Vec::with_capacity(records.len());
+    for rec in records {
+        let ext = michi_db::get_aircat_push_session_ext(&state.db, &rec.session_id)
+            .await
+            .ok()
+            .flatten();
+        sessions.push(session_dto(&rec, ext.as_ref()));
+    }
+    let roots = describe_destination_roots(&state);
+    Ok(Json(serde_json::json!({
+        "sessions": sessions,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "roots": roots,
+    })))
+}
+
 // ── Session DTO ───────────────────────────────────────────────────────────────
 
 fn session_dto(

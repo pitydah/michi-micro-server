@@ -1,10 +1,11 @@
 {
   "schema": "michi.k22_r4.test_inventory.v1",
-  "head_commit": "acd83b88c9712d3763dfc3ba19ec2a6af11b4bfc",
-  "head_tree": "9c35c86f1323cf4d0865007299cd671f4ae1a3a2",
+  "head_commit": "3b53ff06380210c612c51a490f3b466fed0d3e9e",
+  "head_tree": "f57896122afbf88a4cb1430011f2ad8e9e42396c",
   "suites": [
     {
       "name": "cargo-fmt-clippy",
+      "verification_mode": "ci",
       "passed": 1,
       "failed": 0,
       "skipped": 0,
@@ -13,7 +14,8 @@
     },
     {
       "name": "k22_r4_adversarial_tests",
-      "passed": 6,
+      "verification_mode": "live_router",
+      "passed": 7,
       "failed": 0,
       "skipped": 0,
       "xfail": 0,
@@ -21,6 +23,7 @@
     },
     {
       "name": "k22_r4_gate_g2_g3_tests",
+      "verification_mode": "live_router",
       "passed": 3,
       "failed": 0,
       "skipped": 0,
@@ -29,6 +32,7 @@
     },
     {
       "name": "interop_r1_7_3_1_security_tests",
+      "verification_mode": "live_router",
       "passed": 12,
       "failed": 0,
       "skipped": 0,
@@ -37,6 +41,7 @@
     },
     {
       "name": "k22_r3_adversarial_and_scale_and_drift",
+      "verification_mode": "live_router",
       "passed": 7,
       "failed": 0,
       "skipped": 0,
@@ -45,6 +50,7 @@
     },
     {
       "name": "msh_hub_server_tests",
+      "verification_mode": "live_router",
       "passed": 10,
       "failed": 0,
       "skipped": 0,
@@ -53,6 +59,7 @@
     },
     {
       "name": "static_files_etag_oncelock",
+      "verification_mode": "live_router",
       "passed": 1,
       "failed": 0,
       "skipped": 0,
@@ -61,6 +68,7 @@
     },
     {
       "name": "webui_k19_48_gates",
+      "verification_mode": "fixture_ui",
       "passed": 48,
       "failed": 0,
       "skipped": 0,
@@ -68,7 +76,17 @@
       "command": "python3 scripts/run_webui_qh_checks.py"
     },
     {
+      "name": "webui_k202_k21_ms_ph10_e2e_regressions",
+      "verification_mode": "live_browser_e2e",
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "pytest tests/e2e/test_ms_ph10_pairing_recovery.py tests/e2e/test_webui_k202_gates.py tests/e2e/test_webui_k21_gates.py"
+    },
+    {
       "name": "webui_k22_r4_journeys_U01_U15",
+      "verification_mode": "live_browser_e2e",
       "passed": 15,
       "failed": 0,
       "skipped": 0,
@@ -77,14 +95,16 @@
     },
     {
       "name": "webui_k22_visual_r08_12_scenes",
+      "verification_mode": "live_browser_e2e",
       "passed": 12,
       "failed": 0,
       "skipped": 0,
       "xfail": 0,
-      "command": "python3 scripts/test_webui_k22_visual.py"
+      "command": "python3 scripts/test_webui_k22_visual.py --engines chromium firefox"
     },
     {
       "name": "webui_k22_r3_adversarial",
+      "verification_mode": "live_browser_e2e",
       "passed": 1,
       "failed": 0,
       "skipped": 0,
@@ -92,7 +112,17 @@
       "command": "python3 scripts/test_webui_k22_r3_adversarial.py"
     },
     {
+      "name": "webui_perf_n20_and_100k_ws_stress",
+      "verification_mode": "live_browser_e2e",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "python3 scripts/capture_k22_r4_visual_and_perf.py --phase after --samples 20 --scale-100k"
+    },
+    {
       "name": "verify_k22_r4_certification_selftest_normal_and_O",
+      "verification_mode": "ci",
       "passed": 28,
       "failed": 0,
       "skipped": 0,
@@ -101,6 +131,7 @@
     },
     {
       "name": "verify_webui_k22_main_provenance",
+      "verification_mode": "ci",
       "passed": 1,
       "failed": 0,
       "skipped": 0,
@@ -109,6 +140,7 @@
     },
     {
       "name": "smoke_k22_r4_docker_staging_strict_tls",
+      "verification_mode": "live_router",
       "passed": 7,
       "failed": 0,
       "skipped": 0,
@@ -117,6 +149,7 @@
     },
     {
       "name": "bilateral_https_spki_lab_r4",
+      "verification_mode": "live_router",
       "passed": 6,
       "failed": 0,
       "skipped": 0,
@@ -124,7 +157,27 @@
       "command": "verify_r4_bilateral_https_lab.py"
     },
     {
+      "name": "cl08_mobile_michi_link_client_gradle_425a2207",
+      "verification_mode": "live_mobile_gradle",
+      "passed": 366,
+      "failed": 0,
+      "skipped": 2,
+      "xfail": 0,
+      "external_platform_justification": "Two legacy opt-in lab probes (M71LabMicroTest, Michi06LabTlsTest) require separate M71/Michi06 env properties; all 55 unit/contract suites ran with 0 failures.",
+      "command": "./gradlew :michi-link-client:testDebugUnitTest --rerun-tasks --no-daemon (detached RO worktree at Mobile origin/master 425a2207)"
+    },
+    {
+      "name": "cl08_mobile_app_r1732_bilateral_https_gradle_425a2207",
+      "verification_mode": "live_mobile_gradle",
+      "passed": 18,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "./gradlew :app:testNormalDebugUnitTest --tests R1732HomeMembershipLabTest --tests R1732PinLabTest --tests R1732PairingViewModelLabTest --tests PairingDiagnosticsTest --tests HomePairingDecisionTest --rerun-tasks --no-daemon"
+    },
+    {
       "name": "native_macos_safari_external",
+      "verification_mode": "physical",
       "passed": 0,
       "failed": 0,
       "skipped": 1,

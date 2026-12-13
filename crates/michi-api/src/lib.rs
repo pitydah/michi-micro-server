@@ -3077,6 +3077,10 @@ fn v1_link_routes() -> Router<AppState> {
             get(routes::v1::aircat_push::admin_list_aircat_roots_handler),
         )
         .route(
+            "/api/v1/admin/aircat/push/sessions",
+            get(routes::v1::aircat_push::admin_list_aircat_push_sessions_handler),
+        )
+        .route(
             "/api/v1/admin/access/grants",
             get(routes::v1::access::admin_list_grants_handler)
                 .post(routes::v1::access::admin_upsert_grant_handler),

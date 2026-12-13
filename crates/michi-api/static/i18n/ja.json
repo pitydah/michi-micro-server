@@ -912,5 +912,18 @@
   "qh.transfers.cancel_session": "セッションをキャンセル",
   "qh.settings.saved": "変更を保存しました",
   "qh.settings.conflict": "設定が同時に変更されました。現在のサーバー構成を表示するには再読み込みしてください。",
-  "qh.settings.danger_zone": "破壊的メンテナンス"
+  "qh.settings.danger_zone": "破壊的メンテナンス",
+  "qh.transfers.refresh": "アクティビティを更新",
+  "qh.transfers.filter_status": "状態",
+  "qh.transfers.filter_all": "すべて",
+  "qh.transfers.filter_identity": "ID",
+  "qh.transfers.empty": "現在のフィルタに一致する転送セッションはありません。",
+  "qh.transfers.no_writable_root": "書き込み可能な保存先ルートが設定されていません",
+  "qh.transfers.sync_uploads": "同期アップロード",
+  "qh.transfers.state_import_pending": "インポート保留中",
+  "qh.transfers.state_published": "公開済み",
+  "qh.transfers.state_receiving": "受信中",
+  "qh.transfers.state_admitted": "受理済み",
+  "qh.transfers.state_cancelled": "キャンセル済み",
+  "qh.transfers.state_failed": "失敗"
 }
