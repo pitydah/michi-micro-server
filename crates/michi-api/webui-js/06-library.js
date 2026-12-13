@@ -30,7 +30,8 @@ function qhSelectHeroState(ctx) {
   }
   if (!d) {
     if (dashState === 'error') return { state: 'error', stateKey: 'common.error', titleKey: 'error.could_not_load_dashboard', detailKey: 'qh.ui.choose_song', ctaKey: 'common.retry', ctaMode: 'retry' };
-    return { state: 'loading', stateKey: 'common.loading', titleKey: 'common.loading', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+    if (dashState === 'loading') return { state: 'loading', stateKey: 'common.loading', titleKey: 'common.loading', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
+    return { state: 'unverified', stateKey: 'qh.service.unknown', titleKey: 'qh.service.unknown', detailKey: 'qh.ui.choose_song', ctaKey: 'qh.legacy.browse_library', ctaMode: '' };
   }
   const lib = d.library || {};
   const play = d.playback || {};
