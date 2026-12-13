@@ -175,6 +175,7 @@
                         <button type="button" class="tab" id="qh-lib-tab-albums" role="tab" aria-selected="false" tabindex="-1" data-qh-click="qh-library-mode-albums" data-i18n="qh.music.tab_albums">Albums</button>
                     </div>
                     <span id="qh-library-context" role="status" aria-live="polite"></span>
+                    <span class="qh-search-chip" id="qh-library-search-chip" hidden></span>
                     <button type="button" id="qh-library-back" class="btn btn-ghost" hidden data-qh-click="qh-return-catalog" data-i18n="qh.music.catalog">All songs</button>
                 </div>
                 <div class="pairing-banner pairing-banner--warn" id="qh-library-stale-banner" hidden role="alert">
@@ -400,6 +401,7 @@
                         <button type="button" class="btn btn-sm btn-ghost" id="qh-transfer-refresh-btn" data-qh-click="load-transfer-center" data-i18n="qh.transfers.refresh">Refresh activity</button>
                     </div>
                     <p class="qh-link-help" data-i18n="qh.transfers.help">Inspect AirCat Push receipts, AirCat Pull policy, Sync peers and local uploads without conflating staged files with published tracks.</p>
+                    <div class="qh-transfer-summary-strip" id="qh-transfer-summary-strip" aria-live="polite"></div>
                     <div class="panel-row qh-inline-form-row">
                         <label for="qh-transfer-filter-status" class="panel-label" data-i18n="qh.transfers.filter_status">Status</label>
                         <select id="qh-transfer-filter-status" class="panel-select panel-select--sm" data-qh-change="load-transfer-center">
@@ -1221,7 +1223,7 @@
             <output id="qh-player-volume-value" for="qh-player-volume">—</output>
         </div>
         <details class="qh-signal-truth" id="qh-signal-truth">
-            <summary><span class="ui-icon fluent-pulse" aria-hidden="true"></span><span data-i18n="qh.signal.title">Signal truth</span></summary>
+            <summary><span class="ui-icon fluent-pulse" aria-hidden="true"></span><span data-i18n="qh.signal.title">Signal truth</span><span class="qh-signal-summary" id="qh-sig-summary"></span></summary>
             <dl class="qh-signal-list">
                 <div><dt data-i18n="qh.signal.source">Source</dt><dd id="qh-sig-source">—</dd></div>
                 <div><dt data-i18n="qh.signal.format">Format</dt><dd id="qh-sig-format">—</dd></div>

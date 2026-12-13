@@ -673,11 +673,20 @@ fn try_hard_link_candidate(
     match std::fs::hard_link(temp_path, candidate) {
         Ok(()) => Ok(HardLinkOutcome::Linked),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if let Ok(meta) = std::fs::symlink_metadata(candidate) {
-                if !meta.file_type().is_symlink() && meta.is_file() {
-                    if let Ok((existing_sha, _)) = compute_file_sha256_and_len(candidate) {
-                        if existing_sha.eq_ignore_ascii_case(expected_sha256) {
-                            return Ok(HardLinkOutcome::IdempotentReuse);
+            // TP03 ownership guard: a pre-existing file with matching SHA-256 does NOT prove
+            // session ownership. Reuse ONLY when `candidate` is literally the exact same inode
+            // as our exclusive `O_NOFOLLOW` temp file; otherwise treat as collision and advance.
+            if let (Some(tmp_ino), Some(cand_ino)) =
+                (file_device_inode(temp_path), file_device_inode(candidate))
+            {
+                if tmp_ino == cand_ino {
+                    if let Ok(meta) = std::fs::symlink_metadata(candidate) {
+                        if !meta.file_type().is_symlink() && meta.is_file() {
+                            if let Ok((existing_sha, _)) = compute_file_sha256_and_len(candidate) {
+                                if existing_sha.eq_ignore_ascii_case(expected_sha256) {
+                                    return Ok(HardLinkOutcome::IdempotentReuse);
+                                }
+                            }
                         }
                     }
                 }
@@ -2272,7 +2281,9 @@ pub async fn execute_commit_or_retry_with_hook(
         ));
     }
 
-    // Persist `TEMP_SYNCED` durably before entering publication fence
+    // Persist `TEMP_SYNCED` + exact `(dev, ino)` of our exclusive temp file BEFORE entering
+    // the publication fence so `PUBLISH_INTENT` recovery can cryptographically/inode-verify ownership.
+    journal.device_inode = file_device_inode(&temp_path);
     journal.phase = "TEMP_SYNCED".to_string();
     michi_db::upsert_aircat_push_journal_v2(&state.db, &journal)
         .await
@@ -2927,86 +2938,89 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
                         let _ = tokio::fs::remove_file(tmp).await;
                     }
 
-                    // R4-A02 critical recovery: if `PUBLISH_INTENT` recorded a destination candidate
-                    // AND `hard_link` already succeeded before the crash, adopt & index it idempotently!
-                    // Addendum §4 hardening: when the journal recorded the temp file's `(dev, ino)`
-                    // before `hard_link`, verify `final_path` matches the exact same inode so recovery
-                    // can NEVER confuse an unrelated pre-existing file with our session's publication.
-                    if let Some(ref final_path_str) = j.final_dest_path {
-                        let final_path = PathBuf::from(final_path_str);
-                        let inode_matches = match j.device_inode.as_deref() {
-                            Some(expected_ino) => {
-                                file_device_inode(&final_path).as_deref() == Some(expected_ino)
-                            }
-                            None => true,
-                        };
-                        if inode_matches
-                            && is_verified_regular_file(
-                                &final_path,
-                                j.expected_size_bytes,
-                                &j.expected_sha256,
-                            )
-                        {
-                            let rec_opt =
-                                michi_db::get_aircat_push_session(&state.db, &j.session_id)
-                                    .await
-                                    .ok()
-                                    .flatten();
-                            let safe_filename = rec_opt
-                                .as_ref()
-                                .map(|r| r.safe_filename.clone())
-                                .or_else(|| j.candidate_rel_path.clone())
-                                .or_else(|| {
-                                    final_path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .map(ToString::to_string)
-                                })
-                                .unwrap_or_else(|| "recovered.flac".to_string());
-
-                            j.device_inode = file_device_inode(&final_path);
-                            j.phase = "FILE_VISIBLE".to_string();
-                            let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &j).await;
-
-                            let meta = michi_metadata::read_metadata_safe(&final_path);
-                            let track = build_track_from_published(
-                                &final_path,
-                                &safe_filename,
-                                &j.expected_sha256,
-                                j.expected_size_bytes,
-                                meta,
-                            );
-                            let receipt_id = format!("rcpt_rec_{}", Uuid::new_v4().simple());
-                            match michi_db::index_published_aircat_track_atomic(
-                                &state.db,
-                                &j.session_id,
-                                &track,
-                                &receipt_id,
-                            )
-                            .await
+                    // R4-A02 / TP03 critical ownership guard: ONLY in `PUBLISH_INTENT` (after
+                    // recording our exclusive temp file's exact `(dev, ino)` before `hard_link`)
+                    // may recovery adopt `final_path`. Pre-existing files with identical SHA-256
+                    // or journals lacking `device_inode` MUST NEVER be adopted or deleted.
+                    if j.phase == "PUBLISH_INTENT" {
+                        if let Some(ref final_path_str) = j.final_dest_path {
+                            let final_path = PathBuf::from(final_path_str);
+                            let inode_matches = match j.device_inode.as_deref() {
+                                Some(expected_ino) => {
+                                    file_device_inode(&final_path).as_deref() == Some(expected_ino)
+                                }
+                                None => false,
+                            };
+                            if inode_matches
+                                && is_verified_regular_file(
+                                    &final_path,
+                                    j.expected_size_bytes,
+                                    &j.expected_sha256,
+                                )
                             {
-                                Ok(_) => {
-                                    let staged = PathBuf::from(&j.staging_path);
-                                    if let Some(parent) = staged.parent() {
-                                        let _ = tokio::fs::remove_dir_all(parent).await;
+                                let rec_opt =
+                                    michi_db::get_aircat_push_session(&state.db, &j.session_id)
+                                        .await
+                                        .ok()
+                                        .flatten();
+                                let safe_filename = rec_opt
+                                    .as_ref()
+                                    .map(|r| r.safe_filename.clone())
+                                    .or_else(|| j.candidate_rel_path.clone())
+                                    .or_else(|| {
+                                        final_path
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .map(ToString::to_string)
+                                    })
+                                    .unwrap_or_else(|| "recovered.flac".to_string());
+
+                                j.device_inode = file_device_inode(&final_path);
+                                j.phase = "FILE_VISIBLE".to_string();
+                                let _ =
+                                    michi_db::upsert_aircat_push_journal_v2(&state.db, &j).await;
+
+                                let meta = michi_metadata::read_metadata_safe(&final_path);
+                                let track = build_track_from_published(
+                                    &final_path,
+                                    &safe_filename,
+                                    &j.expected_sha256,
+                                    j.expected_size_bytes,
+                                    meta,
+                                );
+                                let receipt_id = format!("rcpt_rec_{}", Uuid::new_v4().simple());
+                                match michi_db::index_published_aircat_track_atomic(
+                                    &state.db,
+                                    &j.session_id,
+                                    &track,
+                                    &receipt_id,
+                                )
+                                .await
+                                {
+                                    Ok(_) => {
+                                        let staged = PathBuf::from(&j.staging_path);
+                                        if let Some(parent) = staged.parent() {
+                                            let _ = tokio::fs::remove_dir_all(parent).await;
+                                        }
+                                        summary.published_reindexed += 1;
                                     }
-                                    summary.published_reindexed += 1;
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            session_id = %j.session_id,
+                                            error = %e,
+                                            "failed indexing recovered PUBLISH_INTENT file"
+                                        );
+                                        j.phase = "INDEX_PENDING".to_string();
+                                        j.error_code = Some("INDEX_ERROR".to_string());
+                                        j.error_message = Some(e.to_string());
+                                        let _ =
+                                            michi_db::upsert_aircat_push_journal_v2(&state.db, &j)
+                                                .await;
+                                        summary.errors += 1;
+                                    }
                                 }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        session_id = %j.session_id,
-                                        error = %e,
-                                        "failed indexing recovered PUBLISH_INTENT file"
-                                    );
-                                    j.phase = "INDEX_PENDING".to_string();
-                                    j.error_code = Some("INDEX_ERROR".to_string());
-                                    j.error_message = Some(e.to_string());
-                                    let _ = michi_db::upsert_aircat_push_journal_v2(&state.db, &j)
-                                        .await;
-                                    summary.errors += 1;
-                                }
+                                continue;
                             }
-                            continue;
                         }
                     }
 
@@ -3084,11 +3098,19 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
                         })
                         .unwrap_or_else(|| "recovered.flac".to_string());
 
-                    if is_verified_regular_file(
-                        &final_path,
-                        j.expected_size_bytes,
-                        &j.expected_sha256,
-                    ) {
+                    let visible_inode_ok = match j.device_inode.as_deref() {
+                        Some(expected_ino) => {
+                            file_device_inode(&final_path).as_deref() == Some(expected_ino)
+                        }
+                        None => true,
+                    };
+                    if visible_inode_ok
+                        && is_verified_regular_file(
+                            &final_path,
+                            j.expected_size_bytes,
+                            &j.expected_sha256,
+                        )
+                    {
                         let meta = michi_metadata::read_metadata_safe(&final_path);
                         let track = build_track_from_published(
                             &final_path,

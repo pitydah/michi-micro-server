@@ -324,6 +324,7 @@ def main() -> int:
     parser.add_argument("--server-bin", default=None)
     parser.add_argument("--samples", type=int, default=1, help="Number of repeated cold/warm samples (use 20 for CL07)")
     parser.add_argument("--scale-100k", action="store_true", help="Run 100k tracks / 5k albums + active WS stress measurement")
+    parser.add_argument("--stress-cycles", type=int, default=10, help="Number of repeated nav/search stress cycles under --scale-100k (use 50 for TP07)")
     parser.add_argument("--out", default=None, help="Override perf report output path")
     args = parser.parse_args()
 
@@ -465,9 +466,18 @@ def main() -> int:
                             warm_auth_samples.append({**wa_met, "usedJSHeapBytes": (wa_met.get("memory") or {}).get("usedJSHeapSize")})
                         warm_auth = warm_auth_samples[-1]
 
-                        # Optional CL07 100k-track / 5k-album + active WS + repeated nav + GC heap boundedness stress
+                        # Optional CL07 / TP07 100k-track / 5k-album + active WS + repeated nav + GC heap & RSS boundedness stress
                         scale_100k_report = None
                         if args.scale_100k:
+                            def read_proc_rss_kb(pid: int):
+                                try:
+                                    for line in pathlib.Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines():
+                                        if line.startswith("VmRSS:"):
+                                            return int(line.split()[1])
+                                except Exception:
+                                    pass
+                                return None
+
                             seed_info = seed_100k_catalog_sqlite(cfg / "michi.db", 100_000, 5_000)
                             cdp = cold_ctx.new_cdp_session(page)
                             page.evaluate("() => showSection('library')")
@@ -475,36 +485,72 @@ def main() -> int:
                             cdp.send("HeapProfiler.collectGarbage")
                             heap_before = int(cdp.send("Runtime.getHeapUsage")["usedSize"])
                             dom_before = cdp.send("Memory.getDOMCounters")
+                            rss_before_kb = read_proc_rss_kb(proc.pid)
+                            stress_cycles = max(1, args.stress_cycles)
+                            snap_points = {0, 10, 25, stress_cycles}
+                            periodic_snapshots = []
                             nav_latencies = []
                             search_cancel_ok = True
-                            for cyc in range(10):
+                            mid_rev_bumped = False
+                            periodic_snapshots.append({
+                                "cycle": 0,
+                                "heap_bytes": heap_before,
+                                "dom_nodes": dom_before.get("nodes"),
+                                "js_listeners": dom_before.get("jsEventListeners"),
+                                "server_rss_kb": rss_before_kb,
+                                "ws_open": page.evaluate("() => !!(State.eventWs && State.eventWs.readyState === 1)"),
+                            })
+                            for cyc in range(1, stress_cycles + 1):
                                 t_nav = time.monotonic()
                                 page.evaluate("() => showSection('library')")
-                                page.wait_for_timeout(120)
+                                page.wait_for_timeout(90)
                                 # Rapid overlapping search to exercise cancelable request scope
-                                page.fill("#search-input", f"Movement 00{cyc}")
+                                page.fill("#search-input", f"Movement 00{cyc % 10}")
                                 page.press("#search-input", "Enter")
-                                page.fill("#search-input", f"Studio Album 000{cyc}")
+                                page.fill("#search-input", f"Studio Album 000{cyc % 10}")
                                 page.press("#search-input", "Enter")
-                                page.wait_for_timeout(120)
+                                page.wait_for_timeout(90)
                                 page.evaluate("() => showSection('michilink')")
-                                page.wait_for_timeout(80)
+                                page.wait_for_timeout(60)
                                 page.evaluate("() => showSection('settings')")
-                                page.wait_for_timeout(80)
+                                page.wait_for_timeout(60)
                                 page.evaluate("() => showSection('dashboard')")
-                                page.wait_for_timeout(80)
+                                page.wait_for_timeout(60)
                                 nav_latencies.append(round((time.monotonic() - t_nav) * 1000, 1))
+                                if cyc == max(1, stress_cycles // 2) and not mid_rev_bumped:
+                                    # Mid-session real catalog revision bump via new WAV + library scan
+                                    write_synthetic_wav(music / "Atelier Nocturne" / "Quiet Sessions" / "04_TP07_Mid_Session.wav", freq=659.25, seconds=0.6)
+                                    try:
+                                        https_json(f"{base}/api/v1/library/scan", ssl_ctx, method="POST", body={}, headers=hdr)
+                                        mid_rev_bumped = True
+                                    except Exception:
+                                        pass
+                                if cyc in snap_points:
+                                    cdp.send("HeapProfiler.collectGarbage")
+                                    cur_heap = int(cdp.send("Runtime.getHeapUsage")["usedSize"])
+                                    cur_dom = cdp.send("Memory.getDOMCounters")
+                                    periodic_snapshots.append({
+                                        "cycle": cyc,
+                                        "heap_bytes": cur_heap,
+                                        "dom_nodes": cur_dom.get("nodes"),
+                                        "js_listeners": cur_dom.get("jsEventListeners"),
+                                        "server_rss_kb": read_proc_rss_kb(proc.pid),
+                                        "ws_open": page.evaluate("() => !!(State.eventWs && State.eventWs.readyState === 1)"),
+                                    })
                             page.evaluate("() => showSection('library')")
                             page.wait_for_timeout(200)
                             cdp.send("HeapProfiler.collectGarbage")
                             cdp.send("HeapProfiler.collectGarbage")
                             heap_after = int(cdp.send("Runtime.getHeapUsage")["usedSize"])
                             dom_after = cdp.send("Memory.getDOMCounters")
+                            rss_after_kb = read_proc_rss_kb(proc.pid)
                             rendered_rows = page.locator("#library-table tr[data-track-id]").count()
                             ws_open = page.evaluate("() => !!(State.eventWs && State.eventWs.readyState === 1)")
                             cdp.detach()
                             scale_100k_report = {
                                 **seed_info,
+                                "stress_cycles": stress_cycles,
+                                "mid_session_catalog_revision_bump": mid_rev_bumped,
                                 "ws_connected_during_stress": ws_open,
                                 "rendered_dom_track_rows": rendered_rows,
                                 "dom_bounded_below_500_rows": rendered_rows <= 500,
@@ -513,6 +559,10 @@ def main() -> int:
                                 "heap_used_before_bytes": heap_before,
                                 "heap_used_after_bytes": heap_after,
                                 "heap_growth_bytes": heap_after - heap_before,
+                                "server_rss_before_kb": rss_before_kb,
+                                "server_rss_after_kb": rss_after_kb,
+                                "server_rss_growth_kb": (rss_after_kb - rss_before_kb) if (rss_before_kb is not None and rss_after_kb is not None) else None,
+                                "periodic_snapshots": periodic_snapshots,
                                 "nav_cycle_ms": summarize_samples([{"ms": x} for x in nav_latencies], ("ms",))["ms"],
                                 "search_cancel_ok": search_cancel_ok,
                             }

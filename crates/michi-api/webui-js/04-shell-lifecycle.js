@@ -65,6 +65,7 @@ function qhRenderShell() {
   document.body.dataset.qhPlayer = next;
   document.body.dataset.qhHasTrack = State.currentTrack ? 'true' : 'false';
   document.body.dataset.qhMiniCompact = (!State.currentTrack && next === 'compact' && QH_ADMIN_SECTIONS.has(currentSection)) ? 'slim' : 'normal';
+  const mpEl = $('#mini-player'); if (mpEl) mpEl.classList.toggle('is-active', !!State.currentTrack);
   const canPlay = typeof qhCanTogglePlayback === 'function'
     ? qhCanTogglePlayback()
     : (AuthSession.state === 'authenticated' && (typeof ServerPlayback === 'undefined' || ServerPlayback.outputTarget !== 'server' || ServerPlayback.playing !== null) && !!State.currentTrack);
@@ -83,7 +84,10 @@ function qhResetShellPlayer() {
   qhPlayerChoice = null;
   for (const id of ['#np-title','#minibar-title']) { const el=$(id); if(el) el.textContent=t('qh.player.empty'); }
   for (const id of ['#np-artist','#minibar-artist']) { const el=$(id); if(el) el.textContent='—'; }
-  for (const id of ['#np-cover','#minibar-cover']) { const el=$(id); if(el) el.innerHTML=fluentIcon('streaming'); }
+  const npCov=$('#np-cover'); if(npCov) npCov.innerHTML='<div class="np-cover-placeholder"><span class="ui-icon fluent-streaming cover-icon" aria-hidden="true"></span></div>';
+  const miniCov=$('#minibar-cover'); if(miniCov) miniCov.innerHTML=fluentIcon('streaming');
+  const sigSum=$('#qh-sig-summary'); if(sigSum) sigSum.textContent='';
+  if(typeof qhSyncPlayingRowHighlight==='function')qhSyncPlayingRowHighlight();
   for (const id of ['#np-format-badge','#np-source-badge']) { const el=$(id); if(el) el.style.display='none'; }
   for (const id of ['#np-progress-fill','#mini-progress-fill']) { const el=$(id); if(el) el.style.width='0%'; }
   const current=$('#np-current'),duration=$('#np-duration');if(current)current.textContent='0:00';if(duration)duration.textContent='--:--';
@@ -385,6 +389,7 @@ function teardownProtected(options = {}) {
   qhRenderLibraryPagination();
   renderQueue([], 0);
   qhResetHomePresentation();
+  try { localStorage.removeItem('michi_ui_cards_hint'); } catch (_) {}
   reevaluateCurrentSectionAccess();
 }
 
@@ -399,6 +404,9 @@ function init() {
         document.documentElement.dataset.sidebarCollapsed = 'true';
         const cbtn = $('#sidebar-collapse-btn');
         if (cbtn) cbtn.setAttribute('aria-expanded', 'false');
+      }
+      if (localStorage.getItem('michi_ui_cards_hint') === '1' && typeof qhRenderDashboardSkeleton === 'function') {
+        qhRenderDashboardSkeleton($('#dashboard-cards'));
       }
       await loadI18n();
       updateServerUrlDisplay();

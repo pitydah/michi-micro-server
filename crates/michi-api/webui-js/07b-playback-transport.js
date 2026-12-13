@@ -8,13 +8,14 @@ function qhSetPlaybackActionStatus(state){
   el.style.display='inline-block';el.className='badge '+spec.cls;el.textContent=t(spec.key);
 }
 function qhRenderSignalTruth(track){
-  const src=$('#qh-sig-source'),fmt=$('#qh-sig-format'),proc=$('#qh-sig-processing'),out=$('#qh-sig-output'),ver=$('#qh-sig-verification');
+  const src=$('#qh-sig-source'),fmt=$('#qh-sig-format'),proc=$('#qh-sig-processing'),out=$('#qh-sig-output'),ver=$('#qh-sig-verification'),sum=$('#qh-sig-summary');
   if(!src||!fmt||!proc||!out||!ver)return;
   const isBrowser=ServerPlayback.outputTarget==='browser';
   if(!track){
     src.textContent='—';fmt.textContent='—';proc.textContent='—';
     out.textContent=isBrowser?t('qh.output.browser'):(qhOutputObservation.state==='selected'?qhOutputLabel(qhOutputObservation.output):t('qh.output.unknown'));
     ver.textContent=t('qh.signal.unverified');
+    if(sum)sum.textContent='';
     return;
   }
   const bits=[track.format?String(track.format).toUpperCase():null,Number.isFinite(track.sample_rate)&&track.sample_rate>0?(track.sample_rate/1000).toFixed(1)+' kHz':null,Number.isFinite(track.bit_depth)&&track.bit_depth>0?track.bit_depth+'-bit':null,Number.isFinite(track.bitrate)&&track.bitrate>0?Math.round(track.bitrate/1000)+' kbps':null].filter(Boolean);
@@ -23,6 +24,10 @@ function qhRenderSignalTruth(track){
   proc.textContent=isBrowser?t('qh.signal.browser_decode'):t('qh.signal.direct_reported');
   out.textContent=isBrowser?t('qh.output.browser'):(qhOutputObservation.state==='selected'?qhOutputLabel(qhOutputObservation.output):t('qh.output.unknown'));
   ver.textContent=t('qh.signal.unverified');
+  if(sum){
+    const shortFmt=track.format?String(track.format).toUpperCase():t('qh.service.unknown');
+    sum.textContent=shortFmt+' · '+t('qh.signal.unverified');
+  }
 }
 
 // K18 transport: relative navigation is a UI projection of the confirmed queue.
