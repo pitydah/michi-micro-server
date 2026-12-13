@@ -1,0 +1,135 @@
+{
+  "schema": "michi.k22_r4.test_inventory.v1",
+  "head_commit": "acd83b88c9712d3763dfc3ba19ec2a6af11b4bfc",
+  "head_tree": "9c35c86f1323cf4d0865007299cd671f4ae1a3a2",
+  "suites": [
+    {
+      "name": "cargo-fmt-clippy",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings"
+    },
+    {
+      "name": "k22_r4_adversarial_tests",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "cargo test -p michi-api --test k22_r4_adversarial_tests"
+    },
+    {
+      "name": "k22_r4_gate_g2_g3_tests",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests"
+    },
+    {
+      "name": "interop_r1_7_3_1_security_tests",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "cargo test -p michi-api --test interop_r1_7_3_1_security_tests"
+    },
+    {
+      "name": "k22_r3_adversarial_and_scale_and_drift",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "cargo test -p michi-api --test k22_r3_adversarial_tests --test k22_r3_catalog_scale_tests --test k22_r3_contract_drift_tests"
+    },
+    {
+      "name": "msh_hub_server_tests",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "cargo test -p michi-api --test msh_hub_server_tests"
+    },
+    {
+      "name": "static_files_etag_oncelock",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "cargo test -p michi-api precomputed_etag_returns_304_on_if_none_match"
+    },
+    {
+      "name": "webui_k19_48_gates",
+      "passed": 48,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "python3 scripts/run_webui_qh_checks.py"
+    },
+    {
+      "name": "webui_k22_r4_journeys_U01_U15",
+      "passed": 15,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "python3 scripts/test_webui_k22_r4_journeys.py"
+    },
+    {
+      "name": "webui_k22_visual_r08_12_scenes",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "python3 scripts/test_webui_k22_visual.py"
+    },
+    {
+      "name": "webui_k22_r3_adversarial",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "python3 scripts/test_webui_k22_r3_adversarial.py"
+    },
+    {
+      "name": "verify_k22_r4_certification_selftest_normal_and_O",
+      "passed": 28,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "python3 scripts/verify_k22_r4_certification.py --self-test && python3 -O scripts/verify_k22_r4_certification.py --self-test"
+    },
+    {
+      "name": "verify_webui_k22_main_provenance",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "python3 scripts/verify_webui_k22_main.py --repo ."
+    },
+    {
+      "name": "smoke_k22_r4_docker_staging_strict_tls",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "python3 scripts/smoke_k22_r4_docker_staging.py"
+    },
+    {
+      "name": "bilateral_https_spki_lab_r4",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "xfail": 0,
+      "command": "verify_r4_bilateral_https_lab.py"
+    },
+    {
+      "name": "native_macos_safari_external",
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1,
+      "xfail": 0,
+      "external_platform_justification": "NATIVE_SAFARI=NOT_RUN_EXTERNAL_PLATFORM (Linux runner / host; WebKit Linux executed in CI ci-web-ui-k19-48-gates)"
+    }
+  ]
+}

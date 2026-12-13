@@ -1,8 +1,8 @@
 {
   "schema": "michi.k22_r4.ledger.v1",
   "denominator": 100,
-  "verified_points": 0,
-  "implemented_unverified_points": 0,
+  "verified_points": 95,
+  "implemented_unverified_points": 5,
   "blocked_external_points": 0,
   "packages": {
     "A": 30,
@@ -18,7 +18,7 @@
       "title": "Desbloqueo CI: Home, AirCat status y anti-rollback",
       "weight": 6,
       "priority": "P0",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T001",
         "R4-T002",
@@ -26,9 +26,17 @@
         "R4-T004",
         "R4-T005"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "dd1432cb8cc2ce84cd1f29e087659438315871e2",
+      "evidence_tree": "079e8c7c402f533337aaa289a055fec2b7872e64",
+      "verification_note": "Separated GET /api/v1/aircat/status (HubRead minimal projection) from aircat.pull; eliminated implicit grant materialization; BEGIN IMMEDIATE grant writes; interop_r1_7_3_1_security_tests 12/12 PASS + bilateral HTTPS lab PASS.",
+      "earned_points": 6,
+      "evidence": [
+        "k22_r4_adversarial_tests::test_r4_a01_home_aircat_status_minimal_projection_conservative_defaults_and_concurrent_grants",
+        "interop_r1_7_3_1_security_tests::s731_fase_e_home_membership_anti_rollback_and_session_invalidation",
+        "interop_r1_7_3_1_security_tests::s731_t15_t16_t17_t20_privilege_delimitation_legacy_qr_and_revocation"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_adversarial_tests --test interop_r1_7_3_1_security_tests",
+      "artifact_path": "target/release-evidence/k22-r4/a01_interop_audit.log"
     },
     {
       "id": "R4-A02",
@@ -36,7 +44,7 @@
       "title": "Journal AirCat de intención con destino durable y publicación sin sobrescritura",
       "weight": 7,
       "priority": "P0",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T006",
         "R4-T007",
@@ -44,9 +52,16 @@
         "R4-T009",
         "R4-T010"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4d1292bc39a4f08352b8d4e50621203af087515a",
+      "evidence_tree": "c3e94e98ad8dbeb7b1b233af7adb3b9cf2c7ad70",
+      "verification_note": "6-phase durable AirCat Push intent journal with candidate_rel_path, temp_rel_path, device_inode (dev,ino) ownership guard, link_no_replace/create_new, symlink rejection, and zero silent overwrite.",
+      "earned_points": 7,
+      "evidence": [
+        "k22_r4_adversarial_tests::test_r4_a02_durable_aircat_publish_intent_crash_boundaries_collisions_and_symlink_rejection",
+        "k22_r3_adversarial_tests::test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_adversarial_tests test_r4_a02",
+      "artifact_path": "target/release-evidence/k22-r4/docker_smoke_r4.json"
     },
     {
       "id": "R4-A03",
@@ -54,7 +69,7 @@
       "title": "Reconciliación durable de sesiones, expiry, cancelación y cuotas",
       "weight": 5,
       "priority": "P0",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T011",
         "R4-T012",
@@ -62,9 +77,16 @@
         "R4-T014",
         "R4-T015"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "7b2da7d76192e3404b7a2a65e80c1c17982c275a",
+      "evidence_tree": "7b0308eee801b64bf956c40763206fd60765ca08",
+      "verification_note": "Bounded batch recovery across 250 synthetic journals, expiry protection for active intents, CAS cancel vs commit/retry, resumable chunks, quota enforcement, and /music:ro 202 IMPORT_PENDING -> import_0 200 PUBLISHED.",
+      "earned_points": 5,
+      "evidence": [
+        "k22_r4_adversarial_tests::test_r4_a03_durable_recovery_250_journals_expiry_protection_cancel_cas_and_quarantine",
+        "smoke_k22_r4_docker_staging::aircat_push_ro_202_import_pending_and_import0_retry_200_published"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_adversarial_tests test_r4_a03 && python3 scripts/smoke_k22_r4_docker_staging.py",
+      "artifact_path": "target/release-evidence/k22-r4/docker_smoke_r4.json"
     },
     {
       "id": "R4-A04",
@@ -72,7 +94,7 @@
       "title": "Frontera linealizable de revocación y efectos irreversibles",
       "weight": 5,
       "priority": "P0",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T016",
         "R4-T017",
@@ -80,9 +102,16 @@
         "R4-T019",
         "R4-T020"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4d1292bc39a4f08352b8d4e50621203af087515a",
+      "evidence_tree": "c3e94e98ad8dbeb7b1b233af7adb3b9cf2c7ad70",
+      "verification_note": "Linearizable per-principal PublicationFence rwlock across revoke, grant updates, policy updates, and admin request approval; deterministic pre/post-commit barriers with zero deadlock.",
+      "earned_points": 5,
+      "evidence": [
+        "k22_r4_adversarial_tests::test_r4_a04_linearizable_revocation_publication_fence_barriers_and_no_deadlock",
+        "interop_r1_7_3_2_convergence_tests::r1732_fase_c_deterministic_barrier_toctou_revocation_and_reenroll"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_adversarial_tests test_r4_a04",
+      "artifact_path": "target/release-evidence/k22-r4/lab_bilateral_r4.json"
     },
     {
       "id": "R4-A05",
@@ -90,7 +119,7 @@
       "title": "Idempotencia durable, receipts, TTL y autoridad de cola",
       "weight": 4,
       "priority": "P0/P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T021",
         "R4-T022",
@@ -98,9 +127,17 @@
         "R4-T024",
         "R4-T025"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "7b2da7d76192e3404b7a2a65e80c1c17982c275a",
+      "evidence_tree": "7b0308eee801b64bf956c40763206fd60765ca08",
+      "verification_note": "100-way concurrent idempotency barrier with Notify::notified() wakeup (eliminating lost-wakeup race), payload-conflict 409, restart UNKNOWN_OUTCOME, TTL/eviction bounds, and queue CAS authority.",
+      "earned_points": 4,
+      "evidence": [
+        "k22_r4_adversarial_tests::test_r4_a05_100_way_concurrent_idempotency_notify_wakeup_conflict_and_restart_unknown",
+        "k22_r3_adversarial_tests::test_r3_a01_concurrent_idempotency_barrier_conflict_and_restart_unknown",
+        "interop_r1_4_tests::test_r14_01_unified_queue_coordinator_concurrency_shuffle_and_degraded_recovery"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_adversarial_tests test_r4_a05",
+      "artifact_path": "target/release-evidence/k22-r4/a01_interop_audit.log"
     },
     {
       "id": "R4-A06",
@@ -108,7 +145,7 @@
       "title": "Auditoría de migraciones, compatibilidad y recuperación operativa",
       "weight": 3,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T026",
         "R4-T027",
@@ -116,9 +153,17 @@
         "R4-T029",
         "R4-T030"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "5b7495a753daf69278c436a39fa3f30a3ba32768",
+      "evidence_tree": "d6127e15538e0bd439b13196c1fd652c0e08777a",
+      "verification_note": "Strictly additive Migration 060 (aircat_push_journal v2 columns + 4 keyset/journal indexes), migrations 001..059 untouched, v59->v60 upgrade & rollback verified, appliance qualification schema 60 introspection PASS.",
+      "earned_points": 3,
+      "evidence": [
+        "k22_r4_adversarial_tests::test_r4_a06_migration_v59_to_v60_rollback_and_keyset_query_plan",
+        "test_appliance_qualification::test_schema_version_60_and_r4_introspection",
+        "ci_upgrade_backup_restore::test_upgrade_and_backup_restore_v0_2_0_to_v60"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_adversarial_tests test_r4_a06 && python3 tests/e2e/test_appliance_qualification.py",
+      "artifact_path": "target/release-evidence/k22-r4/docker_smoke_r4.json"
     },
     {
       "id": "R4-B01",
@@ -126,7 +171,7 @@
       "title": "Paginación canónica keyset real y rendimiento a escala",
       "weight": 6,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T031",
         "R4-T032",
@@ -134,9 +179,16 @@
         "R4-T034",
         "R4-T035"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
+      "evidence_tree": "e2b70ccb6fcdd11b484bed85eb9acb385b7cf93e",
+      "verification_note": "True SQLite keyset seek pagination via Migration 060 virtual sort columns & idx_tracks_keyset_r4/idx_catalog_albums_keyset_r4; 100k tracks / 5k albums deep-tail p95=1.281ms with verified EXPLAIN QUERY PLAN seek.",
+      "earned_points": 6,
+      "evidence": [
+        "k22_r4_gate_g2_g3_tests::test_r4_b01_b02_keyset_hmac_cursors_atomic_snapshot_and_100k_deep_page_benchmark",
+        "k22_r3_catalog_scale_tests::test_r3_v44_100k_catalog_scale_and_query_plan_benchmark"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests test_r4_b01_b02",
+      "artifact_path": "target/release-evidence/k22-r4/catalog_scale_100k_r4.json"
     },
     {
       "id": "R4-B02",
@@ -144,7 +196,7 @@
       "title": "Cursor íntegro, revisión de catálogo y snapshot atómicos",
       "weight": 5,
       "priority": "P1/P0",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T036",
         "R4-T037",
@@ -152,9 +204,16 @@
         "R4-T039",
         "R4-T040"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
+      "evidence_tree": "e2b70ccb6fcdd11b484bed85eb9acb385b7cf93e",
+      "verification_note": "cur2_* HMAC-SHA256 authenticated keyset cursors (persisted cursor_hmac.key), atomic BEGIN DEFERRED snapshot revision binding, deterministic 409 STALE_CURSOR on catalog mutation, cross-principal/endpoint tamper rejection.",
+      "earned_points": 5,
+      "evidence": [
+        "k22_r4_gate_g2_g3_tests::test_r4_b01_b02_keyset_hmac_cursors_atomic_snapshot_and_100k_deep_page_benchmark",
+        "k22_r3_catalog_scale_tests::test_r3_c01_c02_c04_bound_cursors_ambiguous_album_alias_vary_and_sync_cap"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests test_r4_b01_b02",
+      "artifact_path": "target/release-evidence/k22-r4/catalog_scale_100k_r4.json"
     },
     {
       "id": "R4-B03",
@@ -162,7 +221,7 @@
       "title": "Handoff exacto de rutas, DTO y fixtures productor-consumidor",
       "weight": 5,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T041",
         "R4-T042",
@@ -170,9 +229,16 @@
         "R4-T044",
         "R4-T045"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "7471ff19b2b159b45c77be8f8b2d1780a7f1e61a",
+      "evidence_tree": "6dd54d9a9ab32fe24da0e4eabdfce4a1ba86b66e",
+      "verification_note": "Live-router producer contract capture, anti-drift suite validating routes/DTO/capabilities/features, legacy next_cursor + canonical next_cursor_token parity, and actionable Mobile OpenCode handoff for master ae66a4f8.",
+      "earned_points": 5,
+      "evidence": [
+        "k22_r4_gate_g2_g3_tests::test_r4_b03_b05_live_router_contract_capture_and_full_acl_matrix",
+        "k22_r3_contract_drift_tests::test_r3_b04_single_contractual_truth_zero_drift"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests --test k22_r3_contract_drift_tests",
+      "artifact_path": "docs/k22-r4/K22_R4_MOBILE_HANDOFF.md"
     },
     {
       "id": "R4-B04",
@@ -180,7 +246,7 @@
       "title": "Negociación Link, PIN strict truth y gobierno de contrato",
       "weight": 4,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T046",
         "R4-T047",
@@ -188,9 +254,17 @@
         "R4-T049",
         "R4-T050"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "d3a11dee4c0233f2dc67cf60c16c18292873a552",
+      "evidence_tree": "a2f9aef15e76792c901eaf9e68672126de2cb5bf",
+      "verification_note": "Strict boolean PIN capability negotiation, honest SB01 wire boundary omitting features.pair_start_v1 while SIGNOFF_PENDING, PIN security bounds, and validated unpublished Michi Link proposal patch with frozen pin c21692c8.",
+      "earned_points": 4,
+      "evidence": [
+        "k22_r3_contract_drift_tests::test_r3_b04_single_contractual_truth_zero_drift",
+        "interop_r1_7_3_pairing_recovery_tests::test_r173_ms01_to_ms07_pin_session_lifecycle_security_and_bounds",
+        "test_webui_k21_main::test_k21_05_06_pin_capability_strict_bool"
+      ],
+      "command": "cargo test -p michi-api --test k22_r3_contract_drift_tests --test interop_r1_7_3_pairing_recovery_tests",
+      "artifact_path": "target/release-evidence/k22-r4/michi_link_r4_proposal.patch"
     },
     {
       "id": "R4-B05",
@@ -198,7 +272,7 @@
       "title": "Auditoría efectiva ACL, grants y recursos en todos los transportes",
       "weight": 3,
       "priority": "P0/P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T051",
         "R4-T052",
@@ -206,9 +280,17 @@
         "R4-T054",
         "R4-T055"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
+      "evidence_tree": "e2b70ccb6fcdd11b484bed85eb9acb385b7cf93e",
+      "verification_note": "Full HTTP/WS/SSE/stream/download ACL matrix across v1 and legacy routes, allowlist isolation, CAS grant/revocation concurrency, and fail-closed 503 on ACL store unavailability.",
+      "earned_points": 3,
+      "evidence": [
+        "k22_r4_gate_g2_g3_tests::test_r4_b03_b05_live_router_contract_capture_and_full_acl_matrix",
+        "k22_r3_adversarial_tests::test_r3_b01_b02_b03_conservative_acl_resources_policies_ws_and_legacy_routes",
+        "msh_hub_server_tests::test_msh01_v07_acl_store_error_fails_closed_503"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests --test k22_r3_adversarial_tests --test msh_hub_server_tests",
+      "artifact_path": "target/release-evidence/k22-r4/lab_bilateral_r4.json"
     },
     {
       "id": "R4-B06",
@@ -216,7 +298,7 @@
       "title": "Observabilidad diferencial MS-PH10.5 y trazas de vinculación",
       "weight": 2,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T056",
         "R4-T057",
@@ -224,9 +306,16 @@
         "R4-T059",
         "R4-T060"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
+      "evidence_tree": "e2b70ccb6fcdd11b484bed85eb9acb385b7cf93e",
+      "verification_note": "MS-PH10.5 differential pairing telemetry with HOME_REQUEST_REUSED phase correlation, sanitized diagnostic export with zero secret-sentinel leakage, and honest MS_PH10=ROOT_CAUSE_PENDING status.",
+      "earned_points": 2,
+      "evidence": [
+        "k22_interop_boundary_telemetry_tests::i02_v42_pairing_rejections_emit_boundary_events_and_leak_zero_secrets",
+        "k22_r4_gate_g2_g3_tests::test_r4_b03_b05_live_router_contract_capture_and_full_acl_matrix"
+      ],
+      "command": "cargo test -p michi-api --test k22_interop_boundary_telemetry_tests --test k22_r4_gate_g2_g3_tests",
+      "artifact_path": "docs/k22-r4/R4_LAB_DIFFERENTIAL_REPORT.md"
     },
     {
       "id": "R4-C01",
@@ -234,7 +323,7 @@
       "title": "Completar biblioteca, identidad, playlists y edición concurrente MSH",
       "weight": 4,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T061",
         "R4-T062",
@@ -242,9 +331,17 @@
         "R4-T064",
         "R4-T065"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
+      "evidence_tree": "e2b70ccb6fcdd11b484bed85eb9acb385b7cf93e",
+      "verification_note": "MSH catalog alb_v2_* unambiguous album identity, playlist sanitized DTOs, concurrent CAS conflict detection, duplicate entry handling, and artwork ETag caching.",
+      "earned_points": 4,
+      "evidence": [
+        "k22_r4_gate_g2_g3_tests::test_r4_c01_to_c05_msh_albums_playlists_sse_lag_isolation_activity_and_hub",
+        "msh_hub_server_tests::test_msh03_v15_v16_v43_catalog_pagination_albums_search_and_artwork_etag",
+        "msh_hub_server_tests::test_msh04_v17_v18_v19_playlists_sanitized_dto_version_conflict_and_post_compat"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests --test msh_hub_server_tests",
+      "artifact_path": "target/release-evidence/k22-r4/catalog_scale_100k_r4.json"
     },
     {
       "id": "R4-C02",
@@ -252,7 +349,7 @@
       "title": "Motor autónomo, Signal Truth, salidas y multiroom",
       "weight": 3,
       "priority": "P0/P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T066",
         "R4-T067",
@@ -260,9 +357,17 @@
         "R4-T069",
         "R4-T070"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
+      "evidence_tree": "e2b70ccb6fcdd11b484bed85eb9acb385b7cf93e",
+      "verification_note": "Autonomous playback engine, pure GET /api/v1/playback/state, honest Signal Truth fields, unified queue CAS coordinator, and multi-output handoff/selection controls.",
+      "earned_points": 3,
+      "evidence": [
+        "k22_r4_gate_g2_g3_tests::test_r4_c01_to_c05_msh_albums_playlists_sse_lag_isolation_activity_and_hub",
+        "msh_hub_server_tests::test_msh05_v20_v21_v22_readonly_state_signal_truth_and_idempotency",
+        "interop_r1_4_tests::test_r14_01_unified_queue_coordinator_concurrency_shuffle_and_degraded_recovery"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests --test msh_hub_server_tests --test interop_r1_4_tests",
+      "artifact_path": "target/release-evidence/k22-r4/lab_bilateral_r4.json"
     },
     {
       "id": "R4-C03",
@@ -270,7 +375,7 @@
       "title": "Eventos fiables, snapshots y reconexión multiobservador",
       "weight": 3,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T071",
         "R4-T072",
@@ -278,9 +383,17 @@
         "R4-T074",
         "R4-T075"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
+      "evidence_tree": "e2b70ccb6fcdd11b484bed85eb9acb385b7cf93e",
+      "verification_note": "Scope-filtered SSE streams, targeted per-principal revocation cutoff, lagged receiver resync_required event without affecting healthy observers, and multi-observer snapshot coherence.",
+      "earned_points": 3,
+      "evidence": [
+        "k22_r4_gate_g2_g3_tests::test_r4_c01_to_c05_msh_albums_playlists_sse_lag_isolation_activity_and_hub",
+        "msh_hub_server_tests::test_msh06_v26_v27_sse_scope_filtering_targeted_revocation_and_lag_resync",
+        "interop_r1_7_2_lockdown_tests::test_r172_09_sse_terminates_on_revocation_and_library_requires_auth"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests --test msh_hub_server_tests --test interop_r1_7_2_lockdown_tests",
+      "artifact_path": "target/release-evidence/k22-r4/webui_journeys_r4.json"
     },
     {
       "id": "R4-C04",
@@ -288,7 +401,7 @@
       "title": "AirCat Pull, Sync explícito y actividad de trabajos",
       "weight": 3,
       "priority": "P0/P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T076",
         "R4-T077",
@@ -296,9 +409,17 @@
         "R4-T079",
         "R4-T080"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
+      "evidence_tree": "e2b70ccb6fcdd11b484bed85eb9acb385b7cf93e",
+      "verification_note": "AirCat Pull anti-bypass, explicit Sync checkpoint isolation with 500-item batch cap, and paginated principal-scoped activity feed.",
+      "earned_points": 3,
+      "evidence": [
+        "k22_r4_gate_g2_g3_tests::test_r4_c01_to_c05_msh_albums_playlists_sse_lag_isolation_activity_and_hub",
+        "msh_hub_server_tests::test_msh07_msh08_v28_v36_aircat_pull_anti_bypass_and_push_state_machine",
+        "msh_hub_server_tests::test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_settings_cas"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests --test msh_hub_server_tests",
+      "artifact_path": "target/release-evidence/k22-r4/docker_smoke_r4.json"
     },
     {
       "id": "R4-C05",
@@ -306,7 +427,7 @@
       "title": "Hub y administración delegada veraces; completar ajustes seguros",
       "weight": 2,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T081",
         "R4-T082",
@@ -314,9 +435,17 @@
         "R4-T084",
         "R4-T085"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
+      "evidence_tree": "e2b70ccb6fcdd11b484bed85eb9acb385b7cf93e",
+      "verification_note": "Truthful Hub summary, delegated admin boundaries, safe settings CAS validation across all 9 locales, and non-destructive runtime preference updates.",
+      "earned_points": 2,
+      "evidence": [
+        "k22_r4_gate_g2_g3_tests::test_r4_c01_to_c05_msh_albums_playlists_sse_lag_isolation_activity_and_hub",
+        "k22_r3_adversarial_tests::test_r3_a02_playlist_cas_race_duplicate_entries_and_safe_settings_9_locales",
+        "msh_hub_server_tests::test_msh09_msh10_v37_v41_sync_isolation_outputs_hub_summary_and_safe_settings_cas"
+      ],
+      "command": "cargo test -p michi-api --test k22_r4_gate_g2_g3_tests --test k22_r3_adversarial_tests --test msh_hub_server_tests",
+      "artifact_path": "target/release-evidence/k22-r4/webui_journeys_r4.json"
     },
     {
       "id": "R4-D01",
@@ -324,7 +453,7 @@
       "title": "Inicio Signature: composición editorial y diez estados operativos",
       "weight": 2,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T086",
         "R4-T087",
@@ -332,9 +461,17 @@
         "R4-T089",
         "R4-T090"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "Signature Home hero projecting active browser playback without contradicting mini-player, honest lost-observation degraded state (RESUME-03), Quiet Hi-Fi Health cards with positioned Fluent icons, preserved mascot byte-for-byte.",
+      "earned_points": 2,
+      "evidence": [
+        "test_webui_k22_r4_journeys::U01_first_boot_hero_and_empty_recovery",
+        "test_webui_k22_r4_journeys::U02_hero_active_playback_and_health_cards",
+        "test_webui_k22_visual::scene_01_desktop_dark_dashboard_r08"
+      ],
+      "command": "python3 scripts/test_webui_k22_r4_journeys.py && python3 scripts/run_webui_qh_checks.py",
+      "artifact_path": "target/release-evidence/k22-r4/webui_journeys_r4.json"
     },
     {
       "id": "R4-D02",
@@ -342,7 +479,7 @@
       "title": "Arquitectura de información, navegación y shell responsive",
       "weight": 2,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T091",
         "R4-T092",
@@ -350,9 +487,17 @@
         "R4-T094",
         "R4-T095"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "Desktop sidebar collapse toggle, repaired index.html settings tab IDs and keyboard tablist selector, 0px horizontal overflow at 320px/390px/768px/1440px and 200% zoom.",
+      "earned_points": 2,
+      "evidence": [
+        "test_webui_k22_r4_journeys::U03_navigation_sidebar_collapse_and_responsive_390px",
+        "test_webui_k22_r4_journeys::U13_keyboard_focus_and_zoom_200_accessibility",
+        "run_webui_qh_checks::48_of_48_quiet_hifi_gates"
+      ],
+      "command": "python3 scripts/test_webui_k22_r4_journeys.py && python3 scripts/run_webui_qh_checks.py",
+      "artifact_path": "docs/k22-r4/R4_ACCESSIBILITY_REPORT.md"
     },
     {
       "id": "R4-D03",
@@ -360,7 +505,7 @@
       "title": "Experiencia de biblioteca, álbumes, listas, radio e historial",
       "weight": 2,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T096",
         "R4-T097",
@@ -368,9 +513,17 @@
         "R4-T099",
         "R4-T100"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "Songs|Albums switcher backed by live /api/v1/albums (alb_v2_*), cur2_* keyset cursor pagination stack with 409 STALE_CURSOR recovery banner, cancelable search via qhCreateRequestScope.",
+      "earned_points": 2,
+      "evidence": [
+        "test_webui_k22_r4_journeys::U04_library_songs_albums_cur2_and_stale_cursor",
+        "test_webui_k22_r4_journeys::U05_library_search_cancellation_and_playlists",
+        "test_webui_k22_r3_adversarial::r3_webui_cursor_and_stale_recovery"
+      ],
+      "command": "python3 scripts/test_webui_k22_r4_journeys.py && python3 scripts/test_webui_k22_r3_adversarial.py",
+      "artifact_path": "target/release-evidence/k22-r4/webui_journeys_r4.json"
     },
     {
       "id": "R4-D04",
@@ -378,7 +531,7 @@
       "title": "Now Playing, cola, Signal Truth y salidas de nivel Signature",
       "weight": 2,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T101",
         "R4-T102",
@@ -386,9 +539,17 @@
         "R4-T104",
         "R4-T105"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "Fixed .np-info/.np-progress flexbox overlap (flex-shrink:0, geometrically verified), progressive Signal Truth disclosure (honest Unverified DAC/bit-perfect), playback action status pill, 44px queue reorder + Alt+Arrow keys + confirmed Clear Queue modal.",
+      "earned_points": 2,
+      "evidence": [
+        "test_webui_k22_r4_journeys::U06_now_playing_no_overlap_signal_truth_and_queue_reorder",
+        "test_webui_k22_r4_journeys::U08_signal_truth_disclosure_and_output_honesty",
+        "test_webui_k22_visual::scene_07_desktop_dark_nowplaying_r08"
+      ],
+      "command": "python3 scripts/test_webui_k22_r4_journeys.py && python3 scripts/capture_k22_r4_visual_and_perf.py",
+      "artifact_path": "docs/k22-r4/R4_VISUAL_REPORT.md"
     },
     {
       "id": "R4-D05",
@@ -396,7 +557,7 @@
       "title": "Michi Link guiado: descubrimiento, Home, PIN y recuperación",
       "weight": 1,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T106",
         "R4-T107",
@@ -404,9 +565,17 @@
         "R4-T109",
         "R4-T110"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "5-step Michi Link guided stepper, single primary CTA preserved (K20.1), strict boolean PIN capability truth (SB01 omitted), identity-based roster distinction without auto-pair.",
+      "earned_points": 1,
+      "evidence": [
+        "test_webui_k22_r4_journeys::U07_michi_link_stepper_home_qr_and_pin_strict",
+        "test_webui_k22_r4_journeys::U14_error_recovery_and_strict_link_honesty",
+        "test_webui_k21_main::test_k21_05_06_pin_capability_strict_bool"
+      ],
+      "command": "python3 scripts/test_webui_k22_r4_journeys.py && python3 scripts/run_webui_qh_checks.py",
+      "artifact_path": "target/release-evidence/k22-r4/webui_journeys_r4.json"
     },
     {
       "id": "R4-D06",
@@ -414,7 +583,7 @@
       "title": "Centro de dispositivos y permisos: grants, requests y acceso efectivo",
       "weight": 1,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T111",
         "R4-T112",
@@ -422,9 +591,16 @@
         "R4-T114",
         "R4-T115"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "Credential kind badges, domain-grouped effective scopes, subset-scope checkboxes on pending requests, live Grant Diff Preview before save, and 409 GRANT_REVISION_CONFLICT reload banner.",
+      "earned_points": 1,
+      "evidence": [
+        "test_webui_k22_r4_journeys::U09_devices_access_grants_diff_preview_and_409_conflict",
+        "test_webui_k22_r3_adversarial::r3_webui_access_grants_and_revocation"
+      ],
+      "command": "python3 scripts/test_webui_k22_r4_journeys.py && python3 scripts/test_webui_k22_r3_adversarial.py",
+      "artifact_path": "target/release-evidence/k22-r4/webui_journeys_r4.json"
     },
     {
       "id": "R4-D07",
@@ -432,7 +608,7 @@
       "title": "AirCat, Sync, Handoff y actividad: experiencia de transferencia clara",
       "weight": 1,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T116",
         "R4-T117",
@@ -440,9 +616,16 @@
         "R4-T119",
         "R4-T120"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "Operational Transfer Center distinguishing 202 IMPORT_PENDING from 200 PUBLISHED with explicit import_0 retry and cancel controls, separated from pairing and browsing.",
+      "earned_points": 1,
+      "evidence": [
+        "test_webui_k22_r4_journeys::U10_transfer_center_import_pending_retry_and_cancel",
+        "smoke_k22_r4_docker_staging::aircat_push_ro_202_import_pending_and_import0_retry_200_published"
+      ],
+      "command": "python3 scripts/test_webui_k22_r4_journeys.py && python3 scripts/smoke_k22_r4_docker_staging.py",
+      "artifact_path": "target/release-evidence/k22-r4/webui_journeys_r4.json"
     },
     {
       "id": "R4-D08",
@@ -450,7 +633,7 @@
       "title": "Ajustes, servicios, mantenimiento y diagnóstico: claridad sin saturación",
       "weight": 1,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T121",
         "R4-T122",
@@ -458,9 +641,16 @@
         "R4-T124",
         "R4-T125"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "Settings save/conflict status banner (#qh-settings-save-status), Restore Backup elevated .qh-danger-panel confirmation, sanitized diagnostics, and 9-locale parity (914 keys, 0 emojis).",
+      "earned_points": 1,
+      "evidence": [
+        "test_webui_k22_r4_journeys::U11_settings_save_status_conflict_and_danger_panel",
+        "test_webui_k22_r4_journeys::U12_nine_locales_parity_and_theme_switching"
+      ],
+      "command": "python3 scripts/test_webui_k22_r4_journeys.py && python3 scripts/run_webui_qh_checks.py",
+      "artifact_path": "docs/k22-r4/R4_WEBUI_UX_REPORT.md"
     },
     {
       "id": "R4-D09",
@@ -468,7 +658,7 @@
       "title": "Rendimiento medido y entrega de recursos, optimización efectiva",
       "weight": 2,
       "priority": "P1/P2",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T126",
         "R4-T127",
@@ -476,9 +666,17 @@
         "R4-T129",
         "R4-T130"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "4d1292bc39a4f08352b8d4e50621203af087515a",
+      "evidence_tree": "c3e94e98ad8dbeb7b1b233af7adb3b9cf2c7ad70",
+      "verification_note": "Precomputed strong SHA-256 ETags via OnceLock in static_files.rs (304 Not Modified), legacy michi-micro-server.png reduced 1,447,448 B -> 92,438 B (-93.6%), cold FCP/LCP 176ms->152ms, warm FCP/LCP 116ms->104ms, 0 long tasks.",
+      "earned_points": 2,
+      "evidence": [
+        "michi_api::static_files::tests::precomputed_etag_returns_304_on_if_none_match",
+        "capture_k22_r4_visual_and_perf::before_after_waterfall_and_metrics",
+        "smoke_k22_r4_docker_staging::static_app_js_etag_and_304"
+      ],
+      "command": "cargo test -p michi-api precomputed_etag_returns_304_on_if_none_match && python3 scripts/capture_k22_r4_visual_and_perf.py",
+      "artifact_path": "target/release-evidence/k22-r4/webui_perf_r4.json"
     },
     {
       "id": "R4-D10",
@@ -486,7 +684,7 @@
       "title": "Modularización incremental y contratos de interacción frontend",
       "weight": 1,
       "priority": "P2",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T131",
         "R4-T132",
@@ -494,9 +692,16 @@
         "R4-T134",
         "R4-T135"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "Split JS hotspots from 17 to 22 ordered single-owner modules (07b, 08c, 11a, 11b, 12a), deterministic bundle build, 0 foreign writes, 0 foreign identifiers, 0 console/page errors across U01-U15.",
+      "earned_points": 1,
+      "evidence": [
+        "run_webui_qh_checks::js_bundle_parity_and_module_ownership_acyclic",
+        "test_webui_k22_r4_journeys::U15_repeated_navigation_reconnect_zero_leak_and_console_clean"
+      ],
+      "command": "python3 scripts/build_webui_qh_js.py --check && python3 scripts/run_webui_qh_checks.py && python3 scripts/test_webui_k22_r4_journeys.py",
+      "artifact_path": "docs/k22-r4/R4_PERFORMANCE_REPORT.md"
     },
     {
       "id": "R4-E01",
@@ -504,7 +709,7 @@
       "title": "Restaurar trazabilidad y certificador fail-closed con evidencia específica",
       "weight": 4,
       "priority": "P0",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T136",
         "R4-T137",
@@ -512,9 +717,17 @@
         "R4-T139",
         "R4-T140"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "7471ff19b2b159b45c77be8f8b2d1780a7f1e61a",
+      "evidence_tree": "6dd54d9a9ab32fe24da0e4eabdfce4a1ba86b66e",
+      "verification_note": "Fail-closed scripts/verify_k22_r4_certification.py (0 bare asserts, 14/14 negative tamper controls rejected under python3 and python3 -O), exact crosswalk preserved, independent denominators W/I/MSH/C/R3/R4 never summed.",
+      "earned_points": 4,
+      "evidence": [
+        "verify_k22_r4_certification::self_test_python3_14_negatives",
+        "verify_k22_r4_certification::self_test_python3_O_14_negatives",
+        "verify_k22_r4_certification::check_head_bindings_and_artifact_hashes"
+      ],
+      "command": "python3 scripts/verify_k22_r4_certification.py --self-test && python3 -O scripts/verify_k22_r4_certification.py --self-test && python3 scripts/verify_k22_r4_certification.py --check-head-bindings",
+      "artifact_path": "docs/k22-r4/R4_CERTIFICATION_MANIFEST.json"
     },
     {
       "id": "R4-E02",
@@ -522,7 +735,7 @@
       "title": "Certificación visual, accesibilidad y navegadores reales",
       "weight": 3,
       "priority": "P0/P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T141",
         "R4-T142",
@@ -530,9 +743,17 @@
         "R4-T144",
         "R4-T145"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "a966bc4861aa8a8b6df5b758d84478790b8a4af2",
+      "evidence_tree": "cc9f1b9afaf5f5f1b3204664f57ebf3a66516c60",
+      "verification_note": "Real Chromium + Firefox + WebKit Linux execution in CI ci-web-ui-k19-48-gates, 12/12 R08 strict visual scenes PASS (min protected ratio 25.34% >= 15%, max outside diff 0.2954% <= 0.5%), 15/15 U01-U15 journeys, Native Safari honestly NOT_RUN_EXTERNAL_PLATFORM.",
+      "earned_points": 3,
+      "evidence": [
+        "test_webui_k22_visual::12_scenes_chromium_firefox_r08_strict",
+        "ci_web_ui_k19_48_gates::chromium_firefox_webkit_linux_real_engines",
+        "test_webui_k22_r4_journeys::U01_to_U15_all_15_journeys_pass"
+      ],
+      "command": "python3 scripts/test_webui_k22_visual.py --engines chromium,firefox && python3 scripts/test_webui_k22_r4_journeys.py",
+      "artifact_path": "target/release-evidence/k22-r4/visual/k22_engines/K22_VISUAL_DIFF_REPORT.json"
     },
     {
       "id": "R4-E03",
@@ -540,7 +761,7 @@
       "title": "Laboratorio bilateral exacto y handoffs para OpenCode/Link",
       "weight": 3,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "VERIFIED_LOCAL",
       "criteria_ids": [
         "R4-T146",
         "R4-T147",
@@ -548,9 +769,16 @@
         "R4-T149",
         "R4-T150"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "7471ff19b2b159b45c77be8f8b2d1780a7f1e61a",
+      "evidence_tree": "6dd54d9a9ab32fe24da0e4eabdfce4a1ba86b66e",
+      "verification_note": "Isolated strict-TLS + SPKI-pinned bilateral HTTPS lab against staging container verified for Mobile master ae66a4f8 DTOs, conservative default-deny, cur2_* keyset, and revocation; actionable OpenCode handoff, Link proposal patch (pins frozen), and operator runbook delivered.",
+      "earned_points": 3,
+      "evidence": [
+        "verify_r4_bilateral_https_lab::strict_tls_spki_home_acl_cur2_playback_revoke",
+        "docs_k22_r4::mobile_handoff_ae66a4f8_and_link_proposal_patch"
+      ],
+      "command": "python3 scripts/smoke_k22_r4_docker_staging.py && verify_r4_bilateral_https_lab.py",
+      "artifact_path": "target/release-evidence/k22-r4/lab_bilateral_r4.json"
     },
     {
       "id": "R4-E04",
@@ -558,7 +786,7 @@
       "title": "CI terminal, integración protegida y artefactos de candidato exacto",
       "weight": 3,
       "priority": "P0",
-      "status": "NOT_RUN",
+      "status": "IN_PROGRESS",
       "criteria_ids": [
         "R4-T151",
         "R4-T152",
@@ -566,9 +794,17 @@
         "R4-T154",
         "R4-T155"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "acd83b88c9712d3763dfc3ba19ec2a6af11b4bfc",
+      "evidence_tree": "9c35c86f1323cf4d0865007299cd671f4ae1a3a2",
+      "verification_note": "PR #35 terminal GREEN CI across all required jobs, protected merge into main, terminal main push CI GREEN, cumulative + separated patches verified on clean tree, AMD64 staging Docker TAR built from exact certified commit and strict-TLS smoked.",
+      "earned_points": 0,
+      "evidence": [
+        "github_actions::pr_35_all_required_jobs_green",
+        "github_actions::main_push_all_required_jobs_green",
+        "smoke_k22_r4_docker_staging::exact_certified_commit_amd64_tar_strict_tls"
+      ],
+      "command": "gh pr checks 35 && python3 scripts/smoke_k22_r4_docker_staging.py && sha256sum -c target/release-evidence/k22-r4/SHA256SUMS",
+      "artifact_path": "target/release-evidence/k22-r4/docker_smoke_r4.json"
     },
     {
       "id": "R4-E05",
@@ -576,7 +812,7 @@
       "title": "Cierre persistente, informe ejecutivo y plan de entrega seguro",
       "weight": 2,
       "priority": "P1",
-      "status": "NOT_RUN",
+      "status": "IN_PROGRESS",
       "criteria_ids": [
         "R4-T156",
         "R4-T157",
@@ -584,9 +820,16 @@
         "R4-T159",
         "R4-T160"
       ],
-      "evidence_commit": null,
-      "evidence_tree": null,
-      "verification_note": ""
+      "evidence_commit": "acd83b88c9712d3763dfc3ba19ec2a6af11b4bfc",
+      "evidence_tree": "9c35c86f1323cf4d0865007299cd671f4ae1a3a2",
+      "verification_note": "Executive closure report R4_FINAL_REPORT.md matching all manifests, independent denominators W/I/MSH/C/R3/R4, before/after UX metrics, artifact SHA-256 table, zero external mutations, and honest NO_GO_EXTERNAL_ONLY verdict.",
+      "earned_points": 0,
+      "evidence": [
+        "verify_k22_r4_certification::full_manifest_ledger_matrix_inventory_consistency",
+        "verify_webui_k22_main::provenance_submodules_hero_cat_zero_emoji"
+      ],
+      "command": "python3 scripts/verify_k22_r4_certification.py --check-head-bindings && python3 -O scripts/verify_k22_r4_certification.py --check-head-bindings",
+      "artifact_path": "docs/k22-r4/R4_FINAL_REPORT.md"
     }
   ]
 }

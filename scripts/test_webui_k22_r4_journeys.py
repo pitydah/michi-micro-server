@@ -231,7 +231,10 @@ def main() -> int:
                 page.fill("#auth-password", "r4_journey_password")
                 page.click("#auth-submit-btn")
                 page.wait_for_function("() => window.AuthSession && window.AuthSession.state === 'authenticated'", timeout=15000)
-                page.wait_for_timeout(400)
+                page.wait_for_function(
+                    "() => document.querySelector('.hero-dashboard')?.getAttribute('data-qh-hero-state') === 'empty_library'",
+                    timeout=15000,
+                )
                 results["U01"] = {"status": "PASS", "detail": "Login, reload persistence, logout and fail-closed teardown verified"}
 
                 # ── U02: Empty library setup guide -> live scan -> catalog populated ──
@@ -246,6 +249,10 @@ def main() -> int:
                     write_wav(music / art / alb / name, freq=freq, seconds=0.7)
                 page.click("#qh-dashboard-setup .qh-scan-action")
                 page.wait_for_function("() => window.State && window.State.allTracks && window.State.allTracks.length === 4", timeout=15000)
+                page.wait_for_function(
+                    "() => document.querySelector('.hero-dashboard')?.getAttribute('data-qh-hero-state') === 'ready_idle'",
+                    timeout=15000,
+                )
                 assert not page.locator("#qh-dashboard-setup").is_visible()
                 assert page.locator(".hero-dashboard").get_attribute("data-qh-hero-state") == "ready_idle"
                 results["U02"] = {"status": "PASS", "tracks_indexed": 4}
@@ -257,7 +264,7 @@ def main() -> int:
                 page.wait_for_timeout(400)
                 assert page.locator("#qh-albums-grid").is_visible()
                 page.click("#qh-lib-tab-songs")
-                page.wait_for_timeout(250)
+                page.wait_for_function("() => document.querySelectorAll('#library-table tr[data-track-id]').length === 4", timeout=10000)
                 assert page.locator("#library-table tr[data-track-id]").count() == 4
                 # Search cancellation / live query
                 page.fill("#search-input", "Harbor")
@@ -288,7 +295,10 @@ def main() -> int:
                 page.fill("#qh-playlist-name", "R4 Reference Mix")
                 page.fill("#qh-playlist-description", "Verified playlist CRUD")
                 page.click("#qh-playlist-create-submit")
-                page.wait_for_timeout(450)
+                page.wait_for_function(
+                    "() => (document.getElementById('playlists-list')?.innerText || '').includes('R4 Reference Mix')",
+                    timeout=10000,
+                )
                 assert "R4 Reference Mix" in page.locator("#playlists-list").inner_text()
                 results["U04"] = {"status": "PASS", "playlist_created": "R4 Reference Mix"}
 
@@ -296,7 +306,11 @@ def main() -> int:
                 page.evaluate("() => showSection('library')")
                 page.wait_for_timeout(250)
                 page.locator('#library-table button[data-qh-track-action="play"]').first.click()
-                page.wait_for_timeout(450)
+                page.locator("#qh-now-playing").wait_for(state="visible", timeout=10000)
+                page.wait_for_function(
+                    "() => document.querySelectorAll('#queue-content .qh-queue-name').length >= 2",
+                    timeout=10000,
+                )
                 assert page.locator("#qh-now-playing").is_visible()
                 # Check ZERO overlap between .np-info and .np-progress!
                 boxes = page.evaluate("""() => {
@@ -318,7 +332,10 @@ def main() -> int:
                 assert first_after != first_before, "Queue reorder did not move first track down"
                 # Check Dashboard Hero reflects active browser track (never contradicting Mini-Player!)
                 page.evaluate("() => showSection('dashboard')")
-                page.wait_for_timeout(300)
+                page.wait_for_function(
+                    "() => ['playing', 'paused'].includes(document.querySelector('.hero-dashboard')?.getAttribute('data-qh-hero-state'))",
+                    timeout=10000,
+                )
                 hero_state_playing = page.locator(".hero-dashboard").get_attribute("data-qh-hero-state")
                 assert hero_state_playing in ("playing", "paused"), f"Expected hero playing/paused, got {hero_state_playing}"
                 # Check Clear Queue modal confirmation
@@ -359,7 +376,10 @@ def main() -> int:
                 )
                 assert st_ps == 200 and "pin" not in ps_body
                 page.click("#btn-pin-sessions-refresh")
-                page.wait_for_timeout(400)
+                page.wait_for_function(
+                    "() => /\\b\\d{6}\\b/.test(document.getElementById('pin-sessions-list')?.innerText || '')",
+                    timeout=10000,
+                )
                 assert re.search(r"\b\d{6}\b", page.locator("#pin-sessions-list").inner_text())
                 st_can, _, _ = https_req(f"{base}/api/v1/pair/sessions/{ps_body['session_id']}/cancel", ssl_ctx, method="POST", body={}, headers=admin_hdr)
                 assert st_can == 200
@@ -433,7 +453,10 @@ def main() -> int:
                 page.click('.settings-rail-item[data-stab="general"]')
                 page.wait_for_timeout(200)
                 page.select_option("#settings-cover-art", "false")
-                page.wait_for_timeout(450)
+                page.wait_for_function(
+                    "() => !document.getElementById('qh-settings-save-status')?.classList.contains('hidden')",
+                    timeout=10000,
+                )
                 assert not page.locator("#qh-settings-save-status").evaluate("e => e.classList.contains('hidden')")
                 page.click('.settings-rail-item[data-stab="maintenance"]')
                 page.wait_for_timeout(200)
