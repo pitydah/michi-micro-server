@@ -394,6 +394,17 @@ const MichiAPI = {
     });
   },
   aircatStatus() { return this.request('/api/v1/aircat/status', { cache: 'no-store' }); },
+  adminAircatRoots() { return this.request('/api/v1/admin/aircat/roots', { cache: 'no-store' }); },
+  adminAircatPushSessions(params = {}) {
+    const q = new URLSearchParams();
+    if (params.status) q.set('status', String(params.status));
+    if (params.principal_id) q.set('principal_id', String(params.principal_id));
+    if (Number.isInteger(params.limit)) q.set('limit', String(params.limit));
+    if (Number.isInteger(params.offset)) q.set('offset', String(params.offset));
+    const qs = q.toString();
+    return this.request('/api/v1/admin/aircat/push/sessions' + (qs ? '?' + qs : ''), { cache: 'no-store' });
+  },
+  activityMy() { return this.request('/api/v1/activity/my', { cache: 'no-store' }); },
   aircatPushStatus(sessionId) { return this.request('/api/v1/aircat/push/' + encodeURIComponent(sessionId), { cache: 'no-store' }); },
   aircatPushRetry(sessionId, body) {
     return this.request('/api/v1/aircat/push/' + encodeURIComponent(sessionId) + '/retry', {

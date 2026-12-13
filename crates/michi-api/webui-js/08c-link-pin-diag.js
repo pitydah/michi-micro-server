@@ -598,7 +598,7 @@ function qhResetLinkReads(){
 
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhResetLinkPresentation(){
-  for(const id of ['#ecosystem-devices','#michilink-self-test-results','#qh-link-test-summary','#aircat-status-panel','#qh-aircat-summary','#qh-transfer-session-result']){const el=$(id);if(el)qhLocaleValue(el,'');}
+  for(const id of ['#ecosystem-devices','#michilink-self-test-results','#qh-link-test-summary','#aircat-status-panel','#qh-aircat-summary','#qh-transfer-session-result','#qh-transfer-sessions-list','#qh-transfer-sync-list']){const el=$(id);if(el)qhLocaleValue(el,'');}
   const devices=$('#ecosystem-devices');if(devices){qhLinkDeviceViews.delete(devices);devices.removeAttribute('aria-busy');}
   const linkTest=$('#page-michilink button[data-qh-click="test-michi-link"]');if(linkTest)linkTest.disabled=false;
 }
@@ -607,6 +607,7 @@ function qhResetLinkPresentation(){
 function qhResetHomePresentation(){
   qhClearPinExpiryTracking();
   _qhLinkPendingCounts.home = 0; _qhLinkPendingCounts.pin = 0;
+  if (typeof qhUpdateLinkStepper === 'function') qhUpdateLinkStepper({ activeCount: 0 });
   qhUpdateLinkPendingSummary();
   if (typeof closeHomeEnrollmentQr === 'function') {
     closeHomeEnrollmentQr();qhHomeMutations.clear();setHomePairingDiagnostic(null,'');setHomeEnrollmentFeedback(null,'');

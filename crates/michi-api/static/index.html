@@ -397,9 +397,26 @@
                 <div class="panel qh-mt-4" id="qh-transfer-center-panel">
                     <div class="pairing-subpanel-header">
                         <div class="panel-header" data-i18n="qh.transfers.title">Transfers &amp; activity</div>
+                        <button type="button" class="btn btn-sm btn-ghost" id="qh-transfer-refresh-btn" data-qh-click="load-transfer-center" data-i18n="qh.transfers.refresh">Refresh activity</button>
                     </div>
                     <p class="qh-link-help" data-i18n="qh.transfers.help">Inspect AirCat Push receipts, AirCat Pull policy, Sync peers and local uploads without conflating staged files with published tracks.</p>
                     <div class="panel-row qh-inline-form-row">
+                        <label for="qh-transfer-filter-status" class="panel-label" data-i18n="qh.transfers.filter_status">Status</label>
+                        <select id="qh-transfer-filter-status" class="panel-select panel-select--sm" data-qh-change="load-transfer-center">
+                            <option value="" data-i18n="qh.transfers.filter_all">All</option>
+                            <option value="IMPORT_PENDING" data-i18n="qh.transfers.state_import_pending">Import pending</option>
+                            <option value="PUBLISHED" data-i18n="qh.transfers.state_published">Published</option>
+                            <option value="RECEIVING" data-i18n="qh.transfers.state_receiving">Receiving</option>
+                            <option value="ADMITTED" data-i18n="qh.transfers.state_admitted">Admitted</option>
+                            <option value="CANCELLED" data-i18n="qh.transfers.state_cancelled">Cancelled</option>
+                            <option value="FAILED" data-i18n="qh.transfers.state_failed">Failed</option>
+                        </select>
+                        <label for="qh-transfer-filter-principal" class="panel-label" data-i18n="qh.transfers.filter_identity">Identity</label>
+                        <input type="text" id="qh-transfer-filter-principal" class="panel-input qh-control-sm" placeholder="Identity" data-i18n="qh.transfers.filter_identity" autocomplete="off">
+                    </div>
+                    <div id="qh-transfer-sessions-list" class="panel-result" aria-live="polite"></div>
+                    <div id="qh-transfer-sync-list" class="panel-result"></div>
+                    <div class="panel-row qh-inline-form-row qh-mt-2">
                         <label for="qh-transfer-session-id" class="panel-label" data-i18n="qh.transfers.session_id">Transfer session ID</label>
                         <input type="text" id="qh-transfer-session-id" class="panel-input qh-control-lg" placeholder="Transfer session ID" data-i18n="qh.transfers.session_id" autocomplete="off">
                         <button type="button" class="btn btn-sm btn-ghost" id="qh-transfer-inspect-btn" data-qh-click="inspect-aircat-push-session" data-i18n="qh.transfers.inspect">Inspect session</button>

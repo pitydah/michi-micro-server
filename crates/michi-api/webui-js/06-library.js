@@ -210,7 +210,7 @@ function qhRenderAlbumsGrid(){
     card.dataset.albumId=String(alb.id||'');
     const art=document.createElement('div');art.className='qh-album-art';
     if(typeof alb.artwork_id==='string'&&alb.artwork_id){
-      const img=document.createElement('img');img.className='michi-artwork';img.alt='';img.loading='lazy';
+      const img=document.createElement('img');img.className='michi-artwork';img.alt='';img.loading='lazy';img.decoding='async';
       img.setAttribute('src','/api/v1/artwork/'+encodeURIComponent(alb.artwork_id));
       art.append(img);
     }else{
@@ -420,7 +420,7 @@ function renderTracks(tracks,tableId,view={kind:'catalog',state:'idle'},queueTra
   for(const track of snapshot){
     const tr=template.content.firstElementChild.cloneNode(true);tr.dataset.trackId=track.id;
     const [song,duration,actions]=tr.children,details=song.firstElementChild,copy=details.lastElementChild;
-    if(typeof track.artwork_id==='string'&&track.artwork_id){const img=document.createElement('img');img.className='michi-artwork qh-song-art';img.alt='';img.loading='lazy';img.setAttribute('src','/api/v1/artwork/'+encodeURIComponent(track.artwork_id));details.firstElementChild.replaceWith(img);}
+    if(typeof track.artwork_id==='string'&&track.artwork_id){const img=document.createElement('img');img.className='michi-artwork qh-song-art';img.alt='';img.loading='lazy';img.decoding='async';img.setAttribute('src','/api/v1/artwork/'+encodeURIComponent(track.artwork_id));details.firstElementChild.replaceWith(img);}
     copy.children[0].textContent=track.title||'—';copy.children[1].textContent=[track.artist,track.album,track.format].filter(Boolean).join(' · ')||'—';
     duration.textContent=Number.isFinite(track.duration_ms)?fmtDur(track.duration_ms):'—';copy.children[2].textContent=duration.textContent;
     rowTracks.set(tr,track);

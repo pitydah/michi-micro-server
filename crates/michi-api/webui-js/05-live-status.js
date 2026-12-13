@@ -171,7 +171,16 @@ function setupLiveEvents() {
     const wsUrl = protocol + '//' + window.location.host + '/api/v1/events';
     const socket=new WebSocket(wsUrl);State.eventWs=socket;
     const current=()=>active()&&State.eventWs===socket;
-    socket.onopen=()=>{const linkPage=$('#page-michilink');if(current()&&(State.eventWsEverDisconnected||(linkPage&&!linkPage.classList.contains('hidden'))))scheduleLivePairingRefresh('all');};
+    socket.onopen=()=>{
+      if(!current())return;
+      if(State.eventWsEverDisconnected){
+        loadStatus();
+        loadCanonicalPlaybackState();
+        loadCanonicalQueue();
+      }
+      const linkPage=$('#page-michilink');
+      if(State.eventWsEverDisconnected||(linkPage&&!linkPage.classList.contains('hidden')))scheduleLivePairingRefresh('all');
+    };
     socket.onmessage = function (ev) {
       if(!current())return;
       try {
@@ -188,7 +197,11 @@ function setupLiveEvents() {
           scheduleLivePairingRefresh('pairing');
         } else if (data.type === 'home_enrollments_updated' || data.event === 'home_enrollment') {
           scheduleLivePairingRefresh('home_enrollment');
-        } else if (data.type === 'events_lagged') {
+        } else if (data.type === 'events_lagged' || data.type === 'resync_required') {
+          loadStatus();
+          loadCanonicalPlaybackState();
+          loadCanonicalQueue();
+          qhRefreshCatalog();
           scheduleLivePairingRefresh('all');
         }
       } catch (e) {
@@ -423,6 +436,24 @@ function qhDisconnectLiveSocket(){
   clearTimeout(qhEventReconnect); qhEventReconnect=null;
   const oldSocket=State.eventWs;State.eventWs=null;
   if(oldSocket){oldSocket.onopen=null;oldSocket.onmessage=null;oldSocket.onclose=null;oldSocket.onerror=null;try{oldSocket.close();}catch(_){}}
+}
+
+function qhHandleNetworkOffline() {
+  State.status = null;
+  qhStatusAt = null;
+  ConnectionStatus.setOffline();
+  renderOfflineStatus();
+  renderStatusPage();
+}
+function qhHandleNetworkOnline() {
+  loadStatus();
+  loadServerInfo();
+  if (AuthSession.state === 'authenticated') {
+    if (!State.eventWs) setupLiveEvents();
+    loadCanonicalPlaybackState();
+    loadCanonicalQueue();
+    scheduleLivePairingRefresh('all');
+  }
 }
 
 function qhInvalidateLiveAuth(){++_authEpoch;}

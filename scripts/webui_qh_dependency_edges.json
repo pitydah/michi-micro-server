@@ -159,6 +159,7 @@
     "15-startup-actions.js -> 02-session-locale.js",
     "15-startup-actions.js -> 03-state-ui.js",
     "15-startup-actions.js -> 04-shell-lifecycle.js",
+    "15-startup-actions.js -> 05-live-status.js",
     "15-startup-actions.js -> 06-library.js",
     "15-startup-actions.js -> 07-playback.js",
     "15-startup-actions.js -> 08-link.js",
@@ -213,7 +214,8 @@
     "11-sync-handoff.js setTimeout": 2,
     "11b-discovery-receivers.js document.addEventListener": 1,
     "14-chains.js setTimeout": 1,
-    "15-startup-actions.js document.addEventListener": 2
+    "15-startup-actions.js document.addEventListener": 2,
+    "15-startup-actions.js window.addEventListener": 2
   },
   "windowWrites": [
     {
@@ -504,6 +506,11 @@
     {
       "file": "15-startup-actions.js",
       "name": "rateTrack",
+      "operator": "="
+    },
+    {
+      "file": "08b-link-msh-access.js",
+      "name": "loadTransferCenter",
       "operator": "="
     }
   ]

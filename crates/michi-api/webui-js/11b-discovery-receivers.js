@@ -253,6 +253,8 @@ async function refreshHomeRoster() {
     const serverMid=(typeof State!=='undefined'&&State?.serverInfo?.michi_id)?State.serverInfo.michi_id:null;
     const isLocalServer=d=>Boolean(d&&((serverMid&&d.device_michi_id===serverMid)||d.device_type==='server'));
     const externalDevices=devices.filter(d=>!isLocalServer(d));
+    const activeExternalCount=externalDevices.filter(d=>d&&d.revoked===false&&!revokedIds.has(d.device_michi_id)&&(d.authenticated===true||d.membership_status==='enrolled')).length;
+    if(typeof qhUpdateLinkStepper==='function')qhUpdateLinkStepper({activeCount:activeExternalCount});
     if(listEl.dataset){listEl.dataset.qhTotalCount=String(devices.length);listEl.dataset.qhExternalCount=String(externalDevices.length);}
     if(outbox===null)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.outbox_unknown')));
     if(!devices.length)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.roster_empty')));

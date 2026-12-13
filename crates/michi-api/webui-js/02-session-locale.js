@@ -170,7 +170,7 @@ const qhLocaleReads=(()=>{
 })();
 function qhCancelLocaleRead(){qhLocaleReads.cancel();}
 // Generated from the canonical English catalog schema; inventory gate verifies all locales.
-const QH_LOCALE_SCHEMA_SHA256='c5eb9e13e29cea42cf0e579f13d351d8d0f79ec78aec49e5fe670f010e5957b5';
+const QH_LOCALE_SCHEMA_SHA256='91cabfe2f0f92f006983390cb7ead9bdc7d8d09168bf76b067c6db38d67ee0d9';
 function qhValidLocaleCatalog(data){
   if(!data||typeof data!=='object'||Array.isArray(data)||Object.values(data).some(v=>typeof v!=='string'||!v.trim()))return false;
   const schema=Object.keys(data).sort().map(k=>[k,(data[k].match(/\{\w+\}/g)||[]).sort()]);

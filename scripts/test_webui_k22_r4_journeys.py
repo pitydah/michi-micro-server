@@ -133,6 +133,117 @@ def make_ed25519():
     return priv, pub_b64, mid
 
 
+def b64u(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def aircat_manifest_sha256(manifest: dict) -> str:
+    def _wlf(buf: bytearray, text: str) -> None:
+        raw = text.encode("utf-8")
+        buf.extend(struct.pack(">I", len(raw)))
+        buf.extend(raw)
+
+    buf = bytearray()
+    _wlf(buf, "MICHI-AIRCAT-MANIFEST-V1")
+    buf.extend(struct.pack(">i", manifest["manifestVersion"]))
+    _wlf(buf, manifest["transferId"])
+    _wlf(buf, manifest["sourceDeviceId"])
+    buf.extend(struct.pack(">i", manifest["totalTracks"]))
+    buf.extend(struct.pack(">q", manifest["totalBytes"]))
+    buf.extend(struct.pack(">i", len(manifest["items"])))
+    for item in manifest["items"]:
+        for key in ("logicalTrackId", "remoteTrackId", "title", "artist", "album", "format"):
+            _wlf(buf, item[key])
+        buf.extend(struct.pack(">q", item["size"]))
+        _wlf(buf, item["sha256"].lower())
+    return hashlib.sha256(buf).hexdigest()
+
+
+def submit_home_enrollment_request(base: str, ssl_ctx, server_mid: str, home_id: str, device_name: str, roles=None):
+    priv, pub_b64, client_mid = make_ed25519()
+    roles = roles or ["mobile_player", "remote_controller", "sync_client"]
+    st_ch, ch, _ = https_req(
+        f"{base}/api/v1/home/enrollment/challenge",
+        ssl_ctx,
+        method="POST",
+        body={
+            "home_id": home_id,
+            "client_michi_id": client_mid,
+            "client_public_key": pub_b64,
+            "purpose": "home_enrollment",
+        },
+    )
+    assert st_ch == 200, f"enrollment challenge failed: {st_ch} {ch}"
+    pop = (
+        b"michi-link-home-enrollment-pop-v1"
+        + home_id.encode()
+        + server_mid.encode()
+        + client_mid.encode()
+        + pub_b64.encode()
+        + ch["challenge_id"].encode()
+        + ch["challenge_nonce"].encode()
+    )
+    st_req, ereq, _ = https_req(
+        f"{base}/api/v1/home/enrollment/request",
+        ssl_ctx,
+        method="POST",
+        body={
+            "home_id": home_id,
+            "challenge_id": ch["challenge_id"],
+            "client_michi_id": client_mid,
+            "client_public_key": pub_b64,
+            "device_name": device_name,
+            "device_type": "mobile",
+            "requested_roles": roles,
+            "client_signature": b64u(priv.sign(pop)),
+        },
+    )
+    assert st_req == 202, f"enrollment request failed: {st_req} {ereq}"
+    return {
+        "priv": priv,
+        "pub_b64": pub_b64,
+        "client_mid": client_mid,
+        "request_id": ereq["request_id"],
+        "claim_token": ereq.get("claim_token") or ereq.get("status_token"),
+        "roles": roles,
+    }
+
+
+def authenticate_home_member(base: str, ssl_ctx, server_mid: str, home_id: str, client_info: dict, membership: dict) -> str:
+    st_c, ach, _ = https_req(
+        f"{base}/api/v1/auth/challenge",
+        ssl_ctx,
+        method="POST",
+        body={
+            "home_id": home_id,
+            "client_michi_id": client_info["client_mid"],
+            "client_public_key": client_info["pub_b64"],
+        },
+    )
+    assert st_c == 200, f"auth challenge failed: {st_c} {ach}"
+    payload = (
+        b"michi-link-device-auth-v1"
+        + home_id.encode()
+        + server_mid.encode()
+        + client_info["client_mid"].encode()
+        + ach["challenge_id"].encode()
+        + ach["challenge_nonce"].encode()
+    )
+    st_s, sess, _ = https_req(
+        f"{base}/api/v1/auth/session",
+        ssl_ctx,
+        method="POST",
+        body={
+            "client_michi_id": client_info["client_mid"],
+            "challenge_id": ach["challenge_id"],
+            "membership": membership,
+            "client_signature": b64u(client_info["priv"].sign(payload)),
+        },
+    )
+    assert st_s == 200 and sess.get("session_token"), f"auth session failed: {st_s} {sess}"
+    return sess["session_token"]
+
+
 def start_michi_server(bin_path: pathlib.Path, tmp: pathlib.Path, server_name="Michi Lab Server", extra_env=None):
     cfg, music, cache, imp = tmp / "config", tmp / "music", tmp / "cache", tmp / "import_root"
     for d in (cfg, music, cache, imp):
@@ -349,28 +460,90 @@ def main() -> int:
                 assert page.locator("#queue-content .qh-queue-row").count() == 0
                 results["U05"] = {"status": "PASS", "np_geometry": boxes, "hero_synced_state": hero_state_playing, "reordered_from": first_before, "reordered_to": first_after}
 
-                # ── U06: Michi Home Guided Stepper + QR over HTTPS + Enrollment Approval ──
+                # ── U06 (CL02 REAL): Full Michi Home QR -> Signed Client Request -> WebUI Approve/Reject -> Auth -> Conservative Default-Deny ──
+                st_info0, srv_info, _ = https_req(f"{base}/api/v1/server/info", ssl_ctx)
+                assert st_info0 == 200 and srv_info.get("michi_id") and srv_info.get("michi_home_id")
+                server_mid, home_id = srv_info["michi_id"], srv_info["michi_home_id"]
+
                 page.evaluate("() => showSection('michilink')")
-                page.wait_for_timeout(400)
-                assert page.locator("#qh-link-stepper .qh-step").count() == 5
+                page.wait_for_function("() => document.querySelectorAll('#qh-link-stepper .qh-step').length === 5", timeout=10000)
                 page.click("#btn-home-qr-generate")
                 page.wait_for_function("() => !document.getElementById('home-qr-container').classList.contains('hidden')", timeout=10000)
                 spki_txt = page.locator("#home-qr-spki").inner_text()
                 assert len(spki_txt) > 10 and spki_txt != "--"
-                results["U06"] = {"status": "PASS", "stepper_steps": 5, "spki_preview": spki_txt[:18]}
+                # Anchor QR alone must NOT show Step 5 (Active/Linked)
+                step5_before = page.locator("#qh-link-stepper .qh-step").nth(4).evaluate("e => e.classList.contains('active')")
+                assert not step5_before, "QR anchor alone must not display Step 5 as linked"
 
-                # ── U07: PIN strict capability (SB01 honest unknown) + real signed pair/start & admin cancel ──
+                # Signed reference client A submits real Home enrollment request; Admin approves via WebUI
+                dev_a = submit_home_enrollment_request(base, ssl_ctx, server_mid, home_id, "Atelier Phone A")
+                page.click("#btn-home-pending-refresh")
+                page.locator(f'[data-home-enroll-approve="{dev_a["request_id"]}"]').wait_for(state="visible", timeout=10000)
+                page.click(f'[data-home-enroll-approve="{dev_a["request_id"]}"]')
+                page.wait_for_function(
+                    f"() => !document.querySelector('[data-home-enroll-approve=\"{dev_a['request_id']}\"]')",
+                    timeout=10000,
+                )
+                # Reference client polls status with claim token and authenticates real Home session
+                st_estat, estat_body, _ = https_req(
+                    f"{base}/api/v1/home/enrollment/{dev_a['request_id']}/status",
+                    ssl_ctx,
+                    headers={"X-Michi-Enrollment-Claim": dev_a["claim_token"]},
+                )
+                assert st_estat == 200 and estat_body.get("status") == "approved" and estat_body.get("membership"), f"U06 status failed: {st_estat} {estat_body}"
+                dev_a_tok = authenticate_home_member(base, ssl_ctx, server_mid, home_id, dev_a, estat_body["membership"])
+                dev_a_hdr = {"Authorization": f"Bearer {dev_a_tok}"}
+                # Verify access/me & minimal AirCat status (200), conservative default-deny on manifest & playback control (403)
+                st_me, me_body, _ = https_req(f"{base}/api/v1/access/me", ssl_ctx, headers=dev_a_hdr)
+                st_ast, _, _ = https_req(f"{base}/api/v1/aircat/status", ssl_ctx, headers=dev_a_hdr)
+                st_man_deny, _, _ = https_req(f"{base}/api/v1/aircat/manifest", ssl_ctx, headers=dev_a_hdr)
+                st_ctl_deny, _, _ = https_req(f"{base}/api/v1/playback/control", ssl_ctx, method="POST", body={"action": "next"}, headers=dev_a_hdr)
+                assert st_me == 200 and st_ast == 200 and st_man_deny == 403 and st_ctl_deny == 403, (
+                    f"U06 conservative ACL failed: me={st_me} ast={st_ast} man={st_man_deny} ctl={st_ctl_deny}"
+                )
+
+                # Signed reference client rejected via WebUI must NOT appear linked
+                dev_rej = submit_home_enrollment_request(base, ssl_ctx, server_mid, home_id, "Rejected Phone")
+                page.click("#btn-home-pending-refresh")
+                page.locator(f'[data-home-enroll-reject="{dev_rej["request_id"]}"]').wait_for(state="visible", timeout=10000)
+                page.click(f'[data-home-enroll-reject="{dev_rej["request_id"]}"]')
+                page.wait_for_function(
+                    f"() => !document.querySelector('[data-home-enroll-reject=\"{dev_rej['request_id']}\"]')",
+                    timeout=10000,
+                )
+                st_rstat, rstat_body, _ = https_req(
+                    f"{base}/api/v1/home/enrollment/{dev_rej['request_id']}/status",
+                    ssl_ctx,
+                    headers={"X-Michi-Enrollment-Claim": dev_rej["claim_token"]},
+                )
+                assert st_rstat == 200 and rstat_body.get("status") == "rejected"
+                # Stepper now reaches Step 5 because real active enrolled device A exists in roster
+                page.wait_for_function(
+                    "() => document.querySelectorAll('#qh-link-stepper .qh-step')[4]?.classList.contains('active')",
+                    timeout=10000,
+                )
+                results["U06"] = {
+                    "status": "PASS",
+                    "verification_mode": "live_browser_e2e",
+                    "stepper_steps": 5,
+                    "spki_preview": spki_txt[:18],
+                    "device_a_principal": me_body.get("principal_id"),
+                    "conservative_deny": {"manifest": st_man_deny, "playback_control": st_ctl_deny},
+                    "rejected_status": rstat_body.get("status"),
+                }
+
+                # ── U07 (CL02 REAL): PIN strict unknown (SB01) + signed pair/start + wrong PIN rejected + valid PIN confirm + WebUI cancel ──
                 page.click("#qh-link-method-pin")
-                page.wait_for_timeout(250)
+                page.wait_for_timeout(150)
                 assert page.locator("#qh-pin-capability-note").get_attribute("data-qh-pin-capability") == "unknown"
                 priv_p, pub_p, mid_p = make_ed25519()
                 nonce_bytes = os.urandom(24)
-                nonce = base64.urlsafe_b64encode(nonce_bytes).rstrip(b"=").decode("ascii")
-                sig = base64.urlsafe_b64encode(priv_p.sign(nonce_bytes)).rstrip(b"=").decode("ascii")
+                nonce = b64u(nonce_bytes)
+                sig = b64u(priv_p.sign(nonce_bytes))
                 st_ps, ps_body, _ = https_req(
                     f"{base}/api/v1/pair/start", ssl_ctx, method="POST",
                     body={
-                        "device_name": "R4 Journey Phone", "device_type": "mobile",
+                        "device_name": "R4 PIN Phone Confirm", "device_type": "mobile",
                         "roles": ["mobile_player"], "auth_strategy": "SERVER_CODE",
                         "michi_id": mid_p, "public_key": pub_p,
                         "challenge_nonce": nonce, "challenge_signature": sig,
@@ -379,75 +552,367 @@ def main() -> int:
                 assert st_ps == 200 and "pin" not in ps_body
                 page.click("#btn-pin-sessions-refresh")
                 page.wait_for_function(
-                    "() => /\\b\\d{6}\\b/.test(document.getElementById('pin-sessions-list')?.innerText || '')",
+                    f"() => /\\b\\d{{6}}\\b/.test(document.querySelector('[data-pin-session-id=\"{ps_body['session_id']}\"] .pin-code-display')?.textContent || '')",
                     timeout=10000,
                 )
-                assert re.search(r"\b\d{6}\b", page.locator("#pin-sessions-list").inner_text())
-                st_can, _, _ = https_req(f"{base}/api/v1/pair/sessions/{ps_body['session_id']}/cancel", ssl_ctx, method="POST", body={}, headers=admin_hdr)
-                assert st_can == 200
-                results["U07"] = {"status": "PASS", "pin_capability": "unknown", "session_cancelled": True}
+                real_pin = page.locator(f'[data-pin-session-id="{ps_body["session_id"]}"] .pin-code-display').inner_text().strip()
+                wrong_pin = "000000" if real_pin != "000000" else "999999"
+                st_bad_pin, _, _ = https_req(
+                    f"{base}/api/v1/pair/confirm", ssl_ctx, method="POST",
+                    body={"session_id": ps_body["session_id"], "pin": wrong_pin, "michi_id": mid_p, "public_key": pub_p},
+                )
+                assert st_bad_pin in (400, 401, 403), f"Wrong PIN expected rejection, got {st_bad_pin}"
+                st_ok_pin, ok_pin_body, _ = https_req(
+                    f"{base}/api/v1/pair/confirm", ssl_ctx, method="POST",
+                    body={"session_id": ps_body["session_id"], "pin": real_pin, "michi_id": mid_p, "public_key": pub_p},
+                )
+                assert st_ok_pin == 200 and ok_pin_body.get("token"), f"Valid PIN confirm failed: {st_ok_pin} {ok_pin_body}"
 
-                # ── U08: Devices & Grants Center (grouped scopes, subset approval, diff preview & 409 CAS recovery) ──
-                u08 = page.evaluate("""async () => {
-                    const orig = { list: MichiAPI.listAccessGrants, reqs: MichiAPI.listAccessRequests, pols: MichiAPI.getAccessPolicies, upd: MichiAPI.updateAccessGrant };
-                    MichiAPI.listAccessGrants = async () => ({ grants: [{ principal_id: 'home:dev-u08', device_name: 'Studio Phone', preset_profile: 'library_only', grant_revision: 4, scopes: ['library.read', 'playback.read'] }] });
-                    MichiAPI.listAccessRequests = async () => ({ requests: [{ request_id: 'req-u08', principal_id: 'pin:guest-1', requested_scopes: ['library.read', 'playback.control'], reason: 'Remote deck', status: 'pending' }] });
-                    MichiAPI.getAccessPolicies = async () => ({ policies: { remote_control_enabled: true, remote_catalog_enabled: true, aircat_pull_enabled: true, aircat_push_enabled: true, sync_delegation_enabled: false, safe_settings_delegation_enabled: false } });
-                    MichiAPI.updateAccessGrant = async () => { const e = new Error('Revision conflict'); e.status = 409; e.code = 'GRANT_REVISION_CONFLICT'; throw e; };
-                    try {
-                        document.getElementById('msh-access-grants-panel').open = true;
-                        await new Promise(r => setTimeout(r, 80));
-                        await loadMshAccessGrants();
-                        const sel = document.querySelector('#msh-access-grants-list select');
-                        sel.value = 'music_control';
-                        sel.dispatchEvent(new Event('change'));
-                        const diffText = document.querySelector('.qh-grant-diff')?.textContent || '';
-                        const checkboxes = document.querySelectorAll('.qh-scope-checklist input[type="checkbox"]').length;
-                        const credBadge = document.querySelector('.qh-cred-badge')?.textContent || '';
-                        document.querySelector('[data-qh-msh-focus^="grant-save:"]').click();
-                        await new Promise(r => setTimeout(r, 100));
-                        const conflictVisible = !document.getElementById('qh-msh-conflict-banner').classList.contains('hidden');
-                        return { diffText, checkboxes, credBadge, conflictVisible };
-                    } finally {
-                        MichiAPI.listAccessGrants = orig.list; MichiAPI.listAccessRequests = orig.reqs;
-                        MichiAPI.getAccessPolicies = orig.pols; MichiAPI.updateAccessGrant = orig.upd;
-                    }
-                }""")
-                assert "+playback.control" in u08["diffText"] and u08["checkboxes"] == 2 and u08["conflictVisible"], f"U08 failed: {u08}"
-                results["U08"] = {"status": "PASS", **u08}
+                # Second PIN session cancelled via real WebUI cancel button
+                priv_p2, pub_p2, mid_p2 = make_ed25519()
+                nb2 = os.urandom(24)
+                st_ps2, ps2_body, _ = https_req(
+                    f"{base}/api/v1/pair/start", ssl_ctx, method="POST",
+                    body={
+                        "device_name": "R4 PIN Phone Cancel", "device_type": "mobile",
+                        "roles": ["mobile_player"], "auth_strategy": "SERVER_CODE",
+                        "michi_id": mid_p2, "public_key": pub_p2,
+                        "challenge_nonce": b64u(nb2), "challenge_signature": b64u(priv_p2.sign(nb2)),
+                    },
+                )
+                assert st_ps2 == 200 and "pin" not in ps2_body
+                page.click("#btn-pin-sessions-refresh")
+                cancel_sel = f'[data-pin-cancel-session="{ps2_body["session_id"]}"]'
+                page.locator(cancel_sel).wait_for(state="visible", timeout=10000)
+                page.click(cancel_sel)
+                page.wait_for_function(f"() => !document.querySelector('{cancel_sel}')", timeout=10000)
+                results["U07"] = {
+                    "status": "PASS",
+                    "verification_mode": "live_browser_e2e",
+                    "pin_capability": "unknown",
+                    "wrong_pin_http": st_bad_pin,
+                    "valid_pin_http": st_ok_pin,
+                    "ui_cancel_verified": True,
+                }
 
-                # ── U09: AirCat Push + /music:ro 202 IMPORT_PENDING + explicit retry to import_0 -> 200 PUBLISHED ──
-                u09 = page.evaluate("""async () => {
-                    const origS = MichiAPI.aircatPushStatus, origR = MichiAPI.aircatPushRetry;
-                    let retriedRoot = null;
-                    let state = 'IMPORT_PENDING';
-                    MichiAPI.aircatPushStatus = async (sid) => ({ session_id: sid, status: state, filename: '01_Studio.flac', root_alias: state === 'PUBLISHED' ? 'import_0' : 'music_0', total_bytes: 123456 });
-                    MichiAPI.aircatPushRetry = async (sid, body) => { retriedRoot = body.target_root_alias; state = 'PUBLISHED'; return { status: 'PUBLISHED' }; };
-                    try {
-                        document.getElementById('qh-transfer-session-id').value = 'aircat_push_u09';
-                        await inspectAirCatPushSession();
-                        const pendingText = document.getElementById('qh-transfer-session-result').textContent;
-                        const hasRetry = !!document.getElementById('qh-transfer-retry-btn');
-                        document.getElementById('qh-transfer-retry-btn').click();
-                        await new Promise(r => setTimeout(r, 80));
-                        const pubText = document.getElementById('qh-transfer-session-result').textContent;
-                        return { pendingText, hasRetry, retriedRoot, pubText };
-                    } finally {
-                        MichiAPI.aircatPushStatus = origS; MichiAPI.aircatPushRetry = origR;
-                    }
-                }""")
-                assert u09["hasRetry"] and u09["retriedRoot"] == "import_0" and "IMPORT_PENDING" in u09["pendingText"] and "PUBLISHED" in u09["pubText"]
-                results["U09"] = {"status": "PASS", "retried_root": u09["retriedRoot"]}
+                # ── U08 (CL03 REAL): Two Real Home Identities, Real Access Request Subset Approval, Real CAS 409 Conflict & Real UI Revocation (ZERO Mocks!) ──
+                # Enroll second Home identity B via API so we verify strict cross-identity isolation
+                dev_b = submit_home_enrollment_request(base, ssl_ctx, server_mid, home_id, "Atelier Phone B")
+                st_apb, apb_body, _ = https_req(
+                    f"{base}/api/v1/home/enrollment/{dev_b['request_id']}/approve",
+                    ssl_ctx, method="POST", body={"approved_roles": dev_b["roles"]}, headers=admin_hdr,
+                )
+                assert st_apb == 200
+                dev_b_tok = authenticate_home_member(base, ssl_ctx, server_mid, home_id, dev_b, apb_body["membership"])
+                dev_b_hdr = {"Authorization": f"Bearer {dev_b_tok}"}
+                pid_a = f"home:{dev_a['client_mid']}"
+                pid_b = f"home:{dev_b['client_mid']}"
 
-                # ── U10: AirCat Pull & Sync status inspection ──
+                # Seed baseline grant for Device B (transfers) so we verify revoking Device A leaves B untouched
+                st_gb0, _, _ = https_req(
+                    f"{base}/api/v1/admin/access/grants/{pid_b}",
+                    ssl_ctx, method="PUT",
+                    body={"preset_profile": "transfers", "expected_revision": 0},
+                    headers=admin_hdr,
+                )
+                assert st_gb0 == 200
+
+                # Device A submits REAL access request for 4 scopes; Device B submits a second request to test UI Reject
+                st_ra, ra_body, _ = https_req(
+                    f"{base}/api/v1/access/requests", ssl_ctx, method="POST",
+                    body={"scopes": ["catalog.read", "playback.read", "playback.control", "aircat.pull"], "reason": "Studio deck"},
+                    headers=dev_a_hdr,
+                )
+                assert st_ra in (200, 201, 202), f"Device A access request failed: {st_ra} {ra_body}"
+                req_a_id = (ra_body.get("request") or ra_body)["request_id"]
+
+                st_rb, rb_body, _ = https_req(
+                    f"{base}/api/v1/access/requests", ssl_ctx, method="POST",
+                    body={"scopes": ["settings.read", "settings.write.safe"], "reason": "Should reject"},
+                    headers=dev_b_hdr,
+                )
+                assert st_rb in (200, 201, 202)
+                req_b_id = (rb_body.get("request") or rb_body)["request_id"]
+
+                # Open Grants panel in WebUI (real backend APIs, ZERO monkeypatching!)
+                page.evaluate("() => { const d = document.getElementById('msh-access-grants-panel'); d.open = true; loadMshAccessGrants(); }")
+                page.locator(f'.qh-request-row[data-request-id="{req_a_id}"]').wait_for(state="visible", timeout=10000)
+
+                # Uncheck `aircat.pull` in Device A's request card -> subset approval via UI!
+                page.locator(f'.qh-request-row[data-request-id="{req_a_id}"] input[value="aircat.pull"]').uncheck()
+                page.click(f'[data-qh-msh-focus="req-approve:{req_a_id}"]')
+                page.wait_for_function(
+                    f"() => !document.querySelector('.qh-request-row[data-request-id=\"{req_a_id}\"]') && !!document.querySelector('.qh-grant-row[data-principal-id=\"{pid_a}\"]')",
+                    timeout=10000,
+                )
+                # Verify real subset effect on Device A: access/me includes playback.control, excludes aircat.pull (manifest=403)
+                st_me_sub, me_sub, _ = https_req(f"{base}/api/v1/access/me", ssl_ctx, headers=dev_a_hdr)
+                sub_scopes = set(me_sub.get("effective_scopes") or me_sub.get("scopes") or [])
+                st_man_still_deny, _, _ = https_req(f"{base}/api/v1/aircat/manifest", ssl_ctx, headers=dev_a_hdr)
+                assert st_me_sub == 200 and "playback.control" in sub_scopes and "aircat.pull" not in sub_scopes and st_man_still_deny == 403, (
+                    f"U08 subset mismatch: scopes={sub_scopes} man={st_man_still_deny}"
+                )
+
+                # Reject Device B's request via real UI Reject button
+                page.click(f'[data-qh-msh-focus="req-reject:{req_b_id}"]')
+                page.wait_for_function(f"() => !document.querySelector('.qh-request-row[data-request-id=\"{req_b_id}\"]')", timeout=10000)
+
+                # Real CAS 409 conflict: Admin selects `transfers` in UI (canonical diff preview with catalog.read/aircat.pull),
+                # second admin session bumps revision first via real API -> UI Save gets REAL 409 -> banner -> Reload preserves draft -> Save succeeds!
+                sel_a = f'[data-qh-msh-focus="grant-select:{pid_a}"]'
+                page.select_option(sel_a, "transfers")
+                diff_txt = page.locator(f'.qh-grant-row[data-principal-id="{pid_a}"] .qh-grant-diff').inner_text()
+                assert "+aircat.pull" in diff_txt and "+aircat.push" in diff_txt and "library.read" not in diff_txt, f"Canonical diff mismatch: {diff_txt}"
+
+                # Concurrent second admin bumps Device A's revision from 1 -> 2
+                st_ga_cur, ga_cur, _ = https_req(f"{base}/api/v1/admin/access/grants/{pid_a}", ssl_ctx, headers=admin_hdr)
+                cur_rev_a = (ga_cur.get("grant") or ga_cur)["grant_revision"]
+                st_bump, _, _ = https_req(
+                    f"{base}/api/v1/admin/access/grants/{pid_a}", ssl_ctx, method="PUT",
+                    body={"preset_profile": "music_control", "expected_revision": cur_rev_a},
+                    headers=admin_hdr,
+                )
+                assert st_bump == 200
+
+                # First admin clicks Save in UI with stale revision -> REAL HTTP 409 GRANT_REVISION_CONFLICT!
+                page.click(f'[data-qh-msh-focus="grant-save:{pid_a}"]')
+                page.locator("#qh-msh-conflict-reload-btn").wait_for(state="visible", timeout=10000)
+                # Click Reload latest -> draft 'transfers' preserved! -> Save succeeds cleanly!
+                page.click("#qh-msh-conflict-reload-btn")
+                page.wait_for_function(
+                    f"() => document.querySelector('{sel_a}')?.value === 'transfers' && document.getElementById('qh-msh-conflict-banner')?.classList.contains('hidden')",
+                    timeout=10000,
+                )
+                page.click(f'[data-qh-msh-focus="grant-save:{pid_a}"]')
+                page.wait_for_function(
+                    f"() => (document.querySelector('.qh-grant-row[data-principal-id=\"{pid_a}\"]')?.innerText || '').includes('[transfers]')",
+                    timeout=10000,
+                )
+
+                # Enable aircat_pull policy and verify Device A now has manifest=200 before revoking A via UI
+                st_pol_pull, _, _ = https_req(
+                    f"{base}/api/v1/admin/access/policies", ssl_ctx, method="PUT",
+                    body={"aircat_pull_enabled": True, "aircat_push_enabled": True},
+                    headers=admin_hdr,
+                )
+                assert st_pol_pull == 200
+                st_man_a_ok, _, _ = https_req(f"{base}/api/v1/aircat/manifest", ssl_ctx, headers=dev_a_hdr)
+                assert st_man_a_ok == 200
+
+                # Revoke Device A's grant via REAL UI Revoke button -> A denied (403), Device B completely unaffected (200)!
+                page.click(f'[data-qh-msh-focus="grant-revoke:{pid_a}"]')
+                page.wait_for_function(
+                    f"() => (document.querySelector('.qh-grant-row[data-principal-id=\"{pid_a}\"]')?.innerText || '').includes('revoked')",
+                    timeout=10000,
+                )
+                st_man_a_rev, _, _ = https_req(f"{base}/api/v1/aircat/manifest", ssl_ctx, headers=dev_a_hdr)
+                st_man_b_ok, _, _ = https_req(f"{base}/api/v1/aircat/manifest", ssl_ctx, headers=dev_b_hdr)
+                assert st_man_a_rev == 403 and st_man_b_ok == 200, f"Isolation failure: A={st_man_a_rev} B={st_man_b_ok}"
+                results["U08"] = {
+                    "status": "PASS",
+                    "verification_mode": "live_browser_e2e",
+                    "subset_approved_scopes": sorted(sub_scopes),
+                    "real_cas_409_recovered_with_draft": True,
+                    "revoked_a_manifest_http": st_man_a_rev,
+                    "unaffected_b_manifest_http": st_man_b_ok,
+                }
+
+                # ── U09 (CL04 REAL): Real Chunked AirCat Push into /music:ro -> 202 IMPORT_PENDING -> WebUI Transfer Center List & Server Roots -> UI Retry -> 200 PUBLISHED + Real Cancel (ZERO Mocks!) ──
+                push_wav_path = tmp / "push_cl04.wav"
+                write_wav(push_wav_path, freq=523.25, seconds=0.5)
+                push_bytes = push_wav_path.read_bytes()
+                push_sha = hashlib.sha256(push_bytes).hexdigest()
+
+                # Make music_0 temporarily read-only to prove real 202 IMPORT_PENDING without mocks
+                os.chmod(music, 0o555)
+                try:
+                    st_pr, pr_body, _ = https_req(
+                        f"{base}/api/v1/aircat/push/propose", ssl_ctx, method="POST",
+                        body={
+                            "filename": "01_CL04_Real_Studio.wav",
+                            "size_bytes": len(push_bytes),
+                            "expected_sha256": push_sha,
+                            "destination_root_id": "music_0",
+                        },
+                        headers=dev_b_hdr,
+                    )
+                    assert st_pr == 201, f"U09 propose failed: {st_pr} {pr_body}"
+                    push_sid = pr_body["session"]["session_id"]
+
+                    # Resumable chunked upload: chunk 0 -> idempotent repeat chunk 0 -> chunk 1
+                    mid_off = len(push_bytes) // 2
+                    c0, c1 = push_bytes[:mid_off], push_bytes[mid_off:]
+                    st_c0, _, _ = https_req(
+                        f"{base}/api/v1/aircat/push/{push_sid}/chunks/0", ssl_ctx, method="PUT",
+                        raw_bytes=c0, headers={**dev_b_hdr, "Content-Type": "application/octet-stream"},
+                    )
+                    st_c0_dup, _, _ = https_req(
+                        f"{base}/api/v1/aircat/push/{push_sid}/chunks/0", ssl_ctx, method="PUT",
+                        raw_bytes=c0, headers={**dev_b_hdr, "Content-Type": "application/octet-stream"},
+                    )
+                    st_c1, _, _ = https_req(
+                        f"{base}/api/v1/aircat/push/{push_sid}/chunks/{mid_off}", ssl_ctx, method="PUT",
+                        raw_bytes=c1, headers={**dev_b_hdr, "Content-Type": "application/octet-stream"},
+                    )
+                    assert st_c0 == 200 and st_c0_dup == 200 and st_c1 == 200, f"Chunks failed: {st_c0}/{st_c0_dup}/{st_c1}"
+
+                    st_com, com_body, _ = https_req(
+                        f"{base}/api/v1/aircat/push/{push_sid}/commit", ssl_ctx, method="POST",
+                        body={}, headers=dev_b_hdr,
+                    )
+                    assert st_com == 202 and com_body["session"]["state"] == "IMPORT_PENDING", f"Expected 202 IMPORT_PENDING, got {st_com} {com_body}"
+
+                    # Admin opens Transfer Center in WebUI -> filters IMPORT_PENDING -> clicks real session row (no manual ID typing!)
+                    page.select_option("#qh-transfer-filter-status", "IMPORT_PENDING")
+                    page.click("#qh-transfer-refresh-btn")
+                    sel_btn = f'[data-qh-transfer-select="{push_sid}"]'
+                    page.locator(sel_btn).wait_for(state="visible", timeout=10000)
+                    page.click(sel_btn)
+                    page.locator("#qh-transfer-retry-root").wait_for(state="visible", timeout=10000)
+
+                    # Verify dynamic server roots dropdown: music_0 disabled (read-only), import_0 enabled (writable)
+                    roots_info = page.evaluate("""() => Array.from(document.querySelectorAll('#qh-transfer-retry-root option')).map(o => ({ value: o.value, disabled: o.disabled, selected: o.selected }))""")
+                    assert any(r["value"] == "import_0" and not r["disabled"] for r in roots_info), f"Server roots missing writable import_0: {roots_info}"
+                    assert any(r["value"] == "music_0" and r["disabled"] for r in roots_info), f"Read-only music_0 not marked disabled: {roots_info}"
+
+                    # Click Retry in WebUI -> REAL HTTP 200 PUBLISHED -> track indexed in real catalog!
+                    page.click("#qh-transfer-retry-btn")
+                    page.wait_for_function(
+                        f"() => document.querySelector('#qh-transfer-session-result .qh-transfer-card')?.dataset?.transferState === 'PUBLISHED'",
+                        timeout=15000,
+                    )
+                    st_after_tr, after_tr_body, _ = https_req(f"{base}/api/v1/tracks?limit=20", ssl_ctx, headers=admin_hdr)
+                    assert st_after_tr == 200 and len(after_tr_body.get("tracks") or []) == 5, f"Expected 5 tracks after publish, got {len(after_tr_body.get('tracks') or [])}"
+
+                    # Also verify real Cancel via WebUI on a second distinct proposed session
+                    cancel_wav_path = tmp / "push_cl04_cancel.wav"
+                    write_wav(cancel_wav_path, freq=587.33, seconds=0.45)
+                    cancel_bytes = cancel_wav_path.read_bytes()
+                    cancel_sha = hashlib.sha256(cancel_bytes).hexdigest()
+                    st_pr2, pr2_body, _ = https_req(
+                        f"{base}/api/v1/aircat/push/propose", ssl_ctx, method="POST",
+                        body={
+                            "filename": "02_CL04_Cancel_Me.wav",
+                            "size_bytes": len(cancel_bytes),
+                            "expected_sha256": cancel_sha,
+                            "destination_root_id": "import_0",
+                        },
+                        headers=dev_b_hdr,
+                    )
+                    assert st_pr2 == 201, f"Cancel propose failed: {st_pr2} {pr2_body}"
+                    cancel_sid = pr2_body["session"]["session_id"]
+                    page.select_option("#qh-transfer-filter-status", "")
+                    page.click("#qh-transfer-refresh-btn")
+                    page.locator(f'[data-qh-transfer-select="{cancel_sid}"]').wait_for(state="visible", timeout=10000)
+                    page.click(f'[data-qh-transfer-select="{cancel_sid}"]')
+                    page.locator("#qh-transfer-cancel-btn").wait_for(state="visible", timeout=10000)
+                    page.click("#qh-transfer-cancel-btn")
+                    page.wait_for_function(
+                        "() => document.querySelector('#qh-transfer-session-result .qh-transfer-card')?.dataset?.transferState === 'CANCELLED'",
+                        timeout=10000,
+                    )
+                finally:
+                    os.chmod(music, 0o755)
+                results["U09"] = {
+                    "status": "PASS",
+                    "verification_mode": "live_browser_e2e",
+                    "push_session_id": push_sid,
+                    "ro_commit_http": st_com,
+                    "server_roots": roots_info,
+                    "published_tracks_total": 5,
+                    "ui_cancel_session_id": cancel_sid,
+                }
+
+                # ── U10 (CL04 REAL): AirCat Pull ACL/Range/Hash + Real Sync Upload in WebUI + Real Handoff ──
                 page.click('button[data-qh-click="load-air-cat-status"]')
-                page.wait_for_timeout(350)
-                assert len(page.locator("#qh-aircat-summary").inner_text().strip()) > 0
-                st_tr, tr_list, _ = https_req(f"{base}/api/v1/tracks?limit=1", ssl_ctx, headers=admin_hdr)
-                tid = tr_list["tracks"][0]["id"]
-                st_rng, _, rng_hdrs = https_req(f"{base}/api/v1/stream/{tid}", ssl_ctx, headers={**admin_hdr, "Range": "bytes=0-63"})
-                assert st_rng in (200, 206)
-                results["U10"] = {"status": "PASS", "stream_range_status": st_rng}
+                page.wait_for_function("() => (document.getElementById('qh-aircat-summary')?.innerText || '').trim().length > 0", timeout=10000)
+                # Device B (with aircat.pull) authorizes signed transfer manifest & downloads real original with Range 206 + full SHA-256 verification
+                st_man_b, man_b_body, _ = https_req(f"{base}/api/v1/aircat/manifest", ssl_ctx, headers=dev_b_hdr)
+                assert st_man_b == 200 and len(man_b_body.get("tracks") or []) >= 1
+                pull_t = man_b_body["tracks"][0]
+                remote_id = pull_t.get("remote_track_id") or pull_t["track_id"]
+                tid_pull = str(uuid.uuid4())
+                pull_size = int(pull_t.get("size") or pull_t.get("file_size") or pull_t.get("size_bytes"))
+                pull_sha = str(pull_t["checksum"]).lower()
+                pull_manifest = {
+                    "manifestVersion": 1,
+                    "transferId": tid_pull,
+                    "sourceDeviceId": man_b_body["device_id"],
+                    "totalTracks": 1,
+                    "totalBytes": pull_size,
+                    "items": [{
+                        "logicalTrackId": pull_t.get("logical_track_id") or remote_id,
+                        "remoteTrackId": remote_id,
+                        "title": pull_t["title"],
+                        "artist": pull_t["artist"],
+                        "album": pull_t["album"],
+                        "format": pull_t["format"],
+                        "size": pull_size,
+                        "sha256": pull_sha,
+                    }],
+                }
+                authz_req = {
+                    "intent": {
+                        "transferId": tid_pull,
+                        "sourceMichiId": man_b_body["device_id"],
+                        "destinationMichiId": dev_b["client_mid"],
+                        "sourceLibraryId": "default",
+                        "destinationLibraryId": "mobile",
+                        "selectionScope": "TRACKS",
+                        "manifestVersion": 1,
+                        "requiredScopes": ["content:read", "content:transfer"],
+                        "expiresAt": int(time.time() * 1000) + 120_000,
+                        "signedGrant": None,
+                        "authorizationNonceBase64Url": "",
+                    },
+                    "manifest": pull_manifest,
+                    "manifestSha256": aircat_manifest_sha256(pull_manifest),
+                    "clientNonceBase64Url": b64u(os.urandom(24)),
+                }
+                st_authz, authz_body, _ = https_req(
+                    f"{base}/api/v1/aircat/authorize", ssl_ctx, method="POST",
+                    body=authz_req, headers=dev_b_hdr,
+                )
+                assert st_authz == 200 and authz_body.get("signatureBase64Url"), f"AirCat authorize failed: {st_authz} {authz_body}"
+                grant_b64 = b64u(json.dumps(authz_body, separators=(",", ":")).encode("utf-8"))
+                st_dl_rng, rng_raw, _ = https_req(
+                    f"{base}/api/v1/aircat/download/{remote_id}", ssl_ctx,
+                    headers={**dev_b_hdr, "X-Michi-AirCat-Grant": grant_b64, "Range": "bytes=0-63"},
+                )
+                st_dl_full, full_raw, _ = https_req(
+                    f"{base}/api/v1/aircat/download/{remote_id}", ssl_ctx,
+                    headers={**dev_b_hdr, "X-Michi-AirCat-Grant": grant_b64},
+                )
+                assert st_dl_rng == 206 and len(rng_raw) == 64 and st_dl_full == 200
+                assert hashlib.sha256(full_raw).hexdigest().lower() == pull_sha
+
+                # Real Sync upload (explicit) appears distinctly under #qh-transfer-sync-list in WebUI
+                sync_bytes = b"RIFF" + b"\x00" * 60
+                sync_sha = hashlib.sha256(sync_bytes).hexdigest()
+                st_sinit, sinit_body, _ = https_req(
+                    f"{base}/api/v1/sync/upload/init", ssl_ctx, method="POST",
+                    body={"filename": "sync_cl04_check.wav", "original_path": "sync_cl04_check.wav", "file_size": len(sync_bytes), "expected_hash": sync_sha, "uploaded_by": "web-ui"},
+                    headers=admin_hdr,
+                )
+                assert st_sinit in (200, 201), f"Sync init failed: {st_sinit} {sinit_body}"
+                page.click("#qh-transfer-refresh-btn")
+                page.locator("#qh-transfer-sync-list .qh-sync-upload-row").first.wait_for(state="visible", timeout=10000)
+
+                # Real Handoff command (playback authority only, no file copy; 409 OUTPUT_REQUIRED when no output selected)
+                st_ho, ho_body, _ = https_req(
+                    f"{base}/api/v1/playback/handoff", ssl_ctx, method="POST",
+                    body={"track_id": remote_id, "position_ms": 0, "playing": True, "from_device": "cl04-ref"},
+                    headers=admin_hdr,
+                )
+                assert st_ho in (200, 409), f"Unexpected handoff status: {st_ho} {ho_body}"
+                results["U10"] = {
+                    "status": "PASS",
+                    "verification_mode": "live_browser_e2e",
+                    "aircat_pull_range_http": st_dl_rng,
+                    "aircat_pull_sha256_verified": True,
+                    "sync_upload_visible_in_ui": True,
+                    "handoff_http": st_ho,
+                }
 
                 # ── U11: Settings CAS, Save status banner, Danger Zone & Sanitized Diagnostics ──
                 page.evaluate("() => showSection('settings')")
@@ -469,19 +934,27 @@ def main() -> int:
                 page.wait_for_timeout(350)
                 diag_text = page.locator("#stab-advanced").inner_text()
                 assert "r4_journey_password" not in diag_text
-                results["U11"] = {"status": "PASS", "save_banner_visible": True, "danger_panel_visible": True}
+                results["U11"] = {"status": "PASS", "verification_mode": "live_browser_e2e", "save_banner_visible": True, "danger_panel_visible": True}
 
-                # ── U12: Offline / reconnect recovery ──
-                u12 = page.evaluate("""() => {
-                    ConnectionStatus.setOffline();
-                    const offState = ConnectionStatus.state;
-                    ConnectionStatus.update({ status: 'ok', database: 'connected' });
-                    return { offState, onState: ConnectionStatus.state };
-                }""")
-                assert u12 == {"offState": "offline", "onState": "online"}
-                results["U12"] = {"status": "PASS", **u12}
+                # ── U12 (CL05 REAL): Real Browser Transport Offline (Playwright ctx.set_offline) & Real Snapshot Recovery (ZERO direct ConnectionStatus.setOffline!) ──
+                ctx.set_offline(True)
+                page.evaluate("() => loadStatus()")
+                page.wait_for_function("() => ConnectionStatus.state === 'offline'", timeout=10000)
+                off_state = page.evaluate("() => ConnectionStatus.state")
+                ctx.set_offline(False)
+                page.evaluate("() => loadStatus()")
+                page.wait_for_function("() => ConnectionStatus.state === 'online'", timeout=10000)
+                on_state = page.evaluate("() => ConnectionStatus.state")
+                assert off_state == "offline" and on_state == "online"
+                results["U12"] = {
+                    "status": "PASS",
+                    "verification_mode": "live_browser_e2e",
+                    "transport_offline_mechanism": "playwright_context_set_offline",
+                    "offState": off_state,
+                    "onState": on_state,
+                }
 
-                # ── U13: Responsive (320-1920), Sidebar collapse, Keyboard nav, 200% zoom, 9 locales, Dark/Light, 0 emojis ──
+                # ── U13 (CL06 REAL): Responsive (320-1920), Sidebar collapse, Keyboard nav, Reflow 640x450 + REAL CDP 2x Browser Zoom, 9 locales, Dark/Light, 0 emojis ──
                 page.evaluate("() => showSection('dashboard')")
                 page.set_viewport_size({"width": 1440, "height": 900})
                 page.wait_for_timeout(200)
@@ -502,11 +975,19 @@ def main() -> int:
                     page.wait_for_timeout(120)
                     overflows[f"{w}x{h}"] = page.evaluate("() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)")
                 assert max(overflows.values()) == 0, f"Overflow detected: {overflows}"
-                # 200% zoom simulation (640x450 css viewport)
+                # Reflow at 640x450 + REAL Chromium CDP Emulation.setPageScaleFactor(2.0) browser zoom
                 page.set_viewport_size({"width": 640, "height": 450})
                 page.wait_for_timeout(120)
-                zoom_overflow = page.evaluate("() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)")
-                assert zoom_overflow == 0
+                reflow_640_overflow = page.evaluate("() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)")
+                assert reflow_640_overflow == 0
+                cdp = ctx.new_cdp_session(page)
+                page.set_viewport_size({"width": 1280, "height": 800})
+                cdp.send("Emulation.setPageScaleFactor", {"pageScaleFactor": 2.0})
+                page.wait_for_timeout(120)
+                real_zoom_scale = page.evaluate("() => window.visualViewport ? window.visualViewport.scale : 1")
+                assert real_zoom_scale >= 1.99, f"Expected real 2x visualViewport scale, got {real_zoom_scale}"
+                cdp.send("Emulation.setPageScaleFactor", {"pageScaleFactor": 1.0})
+                cdp.detach()
                 # 9 locales + Dark/Light + zero emojis
                 for loc in ("en", "es", "pt", "de", "fr", "it", "ru", "zh", "ja"):
                     ok = page.evaluate(f"async () => await loadI18n('{loc}')")
@@ -516,27 +997,82 @@ def main() -> int:
                 page.evaluate("() => setTheme('dark', false)")
                 body_text = page.locator("body").inner_text()
                 assert not EMOJI_RE.search(body_text), "Emoji leaked into rendered WebUI"
-                results["U13"] = {"status": "PASS", "overflows": overflows, "zoom_200_overflow": zoom_overflow, "locales": 9}
+                results["U13"] = {
+                    "status": "PASS",
+                    "verification_mode": "live_browser_e2e",
+                    "overflows": overflows,
+                    "reflow_640x450_overflow": reflow_640_overflow,
+                    "cdp_page_scale_2x_verified": real_zoom_scale,
+                    "locales": 9,
+                }
 
-                # ── U14: Live revocation / 401 fail-closed teardown ──
-                u14 = page.evaluate("""async () => {
-                    AuthSession.setUnauthenticated();
-                    teardownProtected();
-                    return {
-                        authState: AuthSession.state,
-                        tracksLen: State.tracks.length,
-                        heroState: document.querySelector('.hero-dashboard')?.dataset?.qhHeroState,
-                    };
-                }""")
+                # ── U14 (CL03 REAL): Real Server-Side Session Invalidation -> Live HTTP 401 -> Automatic WebUI Fail-Closed Teardown (ZERO manual teardownProtected!) ──
+                cookies = ctx.cookies()
+                cookie_hdr = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
+                assert cookie_hdr, "Expected active HttpOnly session cookie for real server-side logout test"
+                st_out, _, _ = https_req(f"{base}/api/auth/logout", ssl_ctx, method="POST", body={}, headers={"Cookie": cookie_hdr})
+                assert st_out in (200, 204), f"Server-side logout failed: {st_out}"
+                # Trigger real protected API call from browser -> server returns REAL 401 -> 01-api.js auto-tears down!
+                page.evaluate("() => MichiAPI.tracks(10).catch(() => null)")
+                page.wait_for_function(
+                    "() => AuthSession.state === 'anonymous' && State.tracks.length === 0 && document.querySelector('.hero-dashboard')?.dataset?.qhHeroState === 'anonymous'",
+                    timeout=10000,
+                )
+                u14 = page.evaluate("""() => ({
+                    authState: AuthSession.state,
+                    tracksLen: State.tracks.length,
+                    heroState: document.querySelector('.hero-dashboard')?.dataset?.qhHeroState,
+                })""")
                 assert u14["authState"] == "anonymous" and u14["tracksLen"] == 0 and u14["heroState"] == "anonymous"
-                results["U14"] = {"status": "PASS", **u14}
+                results["U14"] = {
+                    "status": "PASS",
+                    "verification_mode": "live_browser_e2e",
+                    "server_invalidation_http": st_out,
+                    "auto_teardown_on_real_401": True,
+                    **u14,
+                }
 
-                # ── U15: Dual same-name server isolation ──
-                proc2, lf2, base2, ssl_ctx2, _, _, _, _ = start_michi_server(bin_path, tmp / "srv2", server_name="Atelier Home")
+                # ── U15 (CL05 REAL): Dual Same-Name HTTPS Servers — Distinct Identity/SPKI/Catalog/Grants & Fault Isolation ──
+                proc2, lf2, base2, ssl_ctx2, _, music2, _, _ = start_michi_server(bin_path, tmp / "srv2", server_name="Michi Lab Server")
                 _, info1, _ = https_req(f"{base}/api/v1/server/info", ssl_ctx)
                 _, info2, _ = https_req(f"{base2}/api/v1/server/info", ssl_ctx2)
-                assert info1["server_id"] != info2["server_id"], "Dual same-name servers must have distinct server_id"
-                results["U15"] = {"status": "PASS", "server1_id": info1["server_id"], "server2_id": info2["server_id"]}
+                assert info1["server_id"] != info2["server_id"]
+                assert info1["michi_id"] != info2["michi_id"]
+                assert info1["michi_home_id"] != info2["michi_home_id"]
+                # Seed exclusive track on Server 2 and verify Server 1 & Server 2 catalogs, SPKIs, and tokens never cross-contaminate
+                write_wav(music2 / "ServerTwoBand" / "Solo" / "01_Srv2Only.wav", freq=659.25, seconds=0.5)
+                st_l2, l2_body, _ = https_req(f"{base2}/api/auth/login", ssl_ctx2, method="POST", body={"username": "admin", "password": "r4_journey_password"})
+                assert st_l2 == 200
+                hdr2 = {"Authorization": f"Bearer {l2_body['token']}"}
+                st_as1, as1, _ = https_req(f"{base}/api/v1/aircat/status", ssl_ctx, headers=admin_hdr)
+                st_as2, as2, _ = https_req(f"{base2}/api/v1/aircat/status", ssl_ctx2, headers=hdr2)
+                assert st_as1 == 200 and st_as2 == 200 and as1.get("tls_spki_sha256") and as2.get("tls_spki_sha256")
+                assert as1["tls_spki_sha256"] != as2["tls_spki_sha256"]
+                https_req(f"{base2}/api/v1/library/scan", ssl_ctx2, method="POST", body={}, headers=hdr2)
+                for _ in range(30):
+                    st_t2, t2_body, _ = https_req(f"{base2}/api/v1/tracks?limit=10", ssl_ctx2, headers=hdr2)
+                    if st_t2 == 200 and len(t2_body.get("tracks") or []) == 1:
+                        break
+                    time.sleep(0.25)
+                assert len(t2_body.get("tracks") or []) == 1
+                # Cross-server credential isolation: Server 1 admin bearer MUST be rejected (401) by Server 2!
+                st_cross, _, _ = https_req(f"{base2}/api/v1/tracks?limit=10", ssl_ctx2, headers=admin_hdr)
+                assert st_cross == 401, f"Server 1 token must fail on Server 2, got {st_cross}"
+                # Fault isolation: stop Server 2 completely -> Server 1 stays 100% healthy & serving its 5 tracks!
+                proc2.terminate()
+                proc2.wait(timeout=5)
+                proc2 = None
+                st_t1_after, t1_after, _ = https_req(f"{base}/api/v1/tracks?limit=20", ssl_ctx, headers=admin_hdr)
+                assert st_t1_after == 200 and len(t1_after.get("tracks") or []) == 5
+                results["U15"] = {
+                    "status": "PASS",
+                    "verification_mode": "live_browser_e2e",
+                    "server1_id": info1["server_id"],
+                    "server2_id": info2["server_id"],
+                    "distinct_spki": True,
+                    "cross_server_token_http": st_cross,
+                    "server1_tracks_after_server2_shutdown": len(t1_after.get("tracks") or []),
+                }
 
                 assert len(console_errors) == 0, f"Unhandled page errors: {console_errors}"
                 ctx.close()

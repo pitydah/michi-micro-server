@@ -912,5 +912,18 @@
   "qh.transfers.cancel_session": "取消会话",
   "qh.settings.saved": "更改已保存",
   "qh.settings.conflict": "设置已被并发修改。请重新加载以查看当前服务器配置。",
-  "qh.settings.danger_zone": "破坏性维护"
+  "qh.settings.danger_zone": "破坏性维护",
+  "qh.transfers.refresh": "刷新活动",
+  "qh.transfers.filter_status": "状态",
+  "qh.transfers.filter_all": "全部",
+  "qh.transfers.filter_identity": "身份",
+  "qh.transfers.empty": "当前筛选条件下没有传输会话。",
+  "qh.transfers.no_writable_root": "未配置可写入的目标根目录",
+  "qh.transfers.sync_uploads": "同步上传",
+  "qh.transfers.state_import_pending": "待导入",
+  "qh.transfers.state_published": "已发布",
+  "qh.transfers.state_receiving": "接收中",
+  "qh.transfers.state_admitted": "已接收",
+  "qh.transfers.state_cancelled": "已取消",
+  "qh.transfers.state_failed": "失败"
 }

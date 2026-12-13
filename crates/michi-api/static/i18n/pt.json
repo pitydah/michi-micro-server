@@ -912,5 +912,18 @@
   "qh.transfers.cancel_session": "Cancelar sessão",
   "qh.settings.saved": "Alterações salvas",
   "qh.settings.conflict": "As configurações foram alteradas simultaneamente. Recarregue para ver a configuração atual.",
-  "qh.settings.danger_zone": "Manutenção destrutiva"
+  "qh.settings.danger_zone": "Manutenção destrutiva",
+  "qh.transfers.refresh": "Atualizar atividade",
+  "qh.transfers.filter_status": "Estado",
+  "qh.transfers.filter_all": "Todos",
+  "qh.transfers.filter_identity": "Identidade",
+  "qh.transfers.empty": "Nenhuma sessão de transferência corresponde ao filtro atual.",
+  "qh.transfers.no_writable_root": "Nenhuma raiz de destino gravável configurada",
+  "qh.transfers.sync_uploads": "Envios de sincronização",
+  "qh.transfers.state_import_pending": "Importação pendente",
+  "qh.transfers.state_published": "Publicado",
+  "qh.transfers.state_receiving": "Recebendo",
+  "qh.transfers.state_admitted": "Admitido",
+  "qh.transfers.state_cancelled": "Cancelado",
+  "qh.transfers.state_failed": "Falhou"
 }

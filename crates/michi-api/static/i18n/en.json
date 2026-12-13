@@ -912,5 +912,18 @@
   "qh.transfers.cancel_session": "Cancel session",
   "qh.settings.saved": "Changes saved",
   "qh.settings.conflict": "Settings changed concurrently. Reload to see the current server configuration.",
-  "qh.settings.danger_zone": "Destructive maintenance"
+  "qh.settings.danger_zone": "Destructive maintenance",
+  "qh.transfers.refresh": "Refresh activity",
+  "qh.transfers.filter_status": "Status",
+  "qh.transfers.filter_all": "All",
+  "qh.transfers.filter_identity": "Identity",
+  "qh.transfers.empty": "No transfer sessions match the current filter.",
+  "qh.transfers.no_writable_root": "No writable destination root configured",
+  "qh.transfers.sync_uploads": "Sync uploads",
+  "qh.transfers.state_import_pending": "Import pending",
+  "qh.transfers.state_published": "Published",
+  "qh.transfers.state_receiving": "Receiving",
+  "qh.transfers.state_admitted": "Admitted",
+  "qh.transfers.state_cancelled": "Cancelled",
+  "qh.transfers.state_failed": "Failed"
 }

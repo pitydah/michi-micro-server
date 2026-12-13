@@ -912,5 +912,18 @@
   "qh.transfers.cancel_session": "Отменить сессию",
   "qh.settings.saved": "Изменения сохранены",
   "qh.settings.conflict": "Настройки были изменены одновременно. Перезагрузите, чтобы увидеть текущую конфигурацию.",
-  "qh.settings.danger_zone": "Опасное обслуживание"
+  "qh.settings.danger_zone": "Опасное обслуживание",
+  "qh.transfers.refresh": "Обновить активность",
+  "qh.transfers.filter_status": "Статус",
+  "qh.transfers.filter_all": "Все",
+  "qh.transfers.filter_identity": "Идентификатор",
+  "qh.transfers.empty": "Нет сеансов передачи для текущего фильтра.",
+  "qh.transfers.no_writable_root": "Не настроен доступный для записи каталог назначения",
+  "qh.transfers.sync_uploads": "Загрузки Sync",
+  "qh.transfers.state_import_pending": "Ожидает импорта",
+  "qh.transfers.state_published": "Опубликовано",
+  "qh.transfers.state_receiving": "Получение",
+  "qh.transfers.state_admitted": "Принято",
+  "qh.transfers.state_cancelled": "Отменено",
+  "qh.transfers.state_failed": "Ошибка"
 }

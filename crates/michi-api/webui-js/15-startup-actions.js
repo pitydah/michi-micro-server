@@ -90,6 +90,7 @@ const QH_STATIC_ACTIONS=Object.freeze({
   'qh-reload-stale-catalog': function(event) { qhReloadStaleCatalog(); },
   'qh-clear-queue': function(event) { qhClearQueue(); },
   'inspect-aircat-push-session': function(event) { if (typeof inspectAirCatPushSession === 'function') inspectAirCatPushSession(); },
+  'load-transfer-center': function(event) { if (typeof loadTransferCenter === 'function') loadTransferCenter(); },
   'toggle-theme': function(event) { toggleTheme(); },
   'handle-scan': function(event) { handleScan(); },
   'discover-devices-false': function(event) { discoverDevices(false); },
@@ -238,3 +239,9 @@ function qhBindStaticActions(){
   }
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',qhBindStaticActions,{once:true});else qhBindStaticActions();
+let _qhNetListenersBound=false;
+if(typeof window!=='undefined'&&!_qhNetListenersBound){
+  _qhNetListenersBound=true;
+  window.addEventListener('offline',function(){if(typeof qhHandleNetworkOffline==='function')qhHandleNetworkOffline();});
+  window.addEventListener('online',function(){if(typeof qhHandleNetworkOnline==='function')qhHandleNetworkOnline();});
+}

@@ -912,5 +912,18 @@
   "qh.transfers.cancel_session": "Cancelar sesión",
   "qh.settings.saved": "Cambios guardados",
   "qh.settings.conflict": "Los ajustes cambiaron de forma concurrente. Recarga para ver la configuración actual del servidor.",
-  "qh.settings.danger_zone": "Mantenimiento destructivo"
+  "qh.settings.danger_zone": "Mantenimiento destructivo",
+  "qh.transfers.refresh": "Actualizar actividad",
+  "qh.transfers.filter_status": "Estado",
+  "qh.transfers.filter_all": "Todos",
+  "qh.transfers.filter_identity": "Identidad",
+  "qh.transfers.empty": "No hay sesiones de transferencia para el filtro actual.",
+  "qh.transfers.no_writable_root": "No hay ninguna raíz de destino escribible configurada",
+  "qh.transfers.sync_uploads": "Subidas de sincronización",
+  "qh.transfers.state_import_pending": "Importación pendiente",
+  "qh.transfers.state_published": "Publicado",
+  "qh.transfers.state_receiving": "Recibiendo",
+  "qh.transfers.state_admitted": "Admitido",
+  "qh.transfers.state_cancelled": "Cancelado",
+  "qh.transfers.state_failed": "Fallido"
 }
