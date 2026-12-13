@@ -4,7 +4,7 @@ All routes, methods, scopes, and JSON payloads below are derived directly from t
 
 This document explicitly resolves all K22-R3 contract drift findings (`R3-DEF-06` and `R3-DEF-07`):
 - `next_cursor` is a legacy numeric `i64 | null` offset; the canonical HMAC-SHA256 authenticated keyset cursor is **`next_cursor_token`** (`cur2_<base64url_payload>.<base64url_mac>` | `null`).
-- Strict PIN capability flag is **`features.pair_start_v1`** (boolean, `GET /api/v1/server/info`), NEVER `pair_start_strict`.
+- Strict PIN capability flag (`features.pair_start_v1`) remains **omitted** from `GET /api/v1/server/info` while `SB01 = SIGNOFF_PENDING` (never emitted unilaterally, never `null` or `false` by omission). Consumers distinguish `absent -> UNKNOWN` (explicit user action allowed per policy), `false -> UNSUPPORTED`, `true -> SUPPORTED`, and non-boolean -> `CONTRACT_MISMATCH`. `POST /api/v1/pair/start` remains operational.
 - Playlist write scope is singular **`playlist.write`** (requiring `playlist.read`).
 - Canonical playback/home paths are `/api/v1/playback/state`, `/api/v1/playback/control`, `/api/v1/queue`, `/api/v1/queue/items`, `/api/v1/home/enrollment/:request_id/status`, `/api/v1/aircat/status`.
 - `GET /api/v1/playback/state` always serializes `queue_id` as a `string` (empty `""` when no active queue exists, preserving Mobile Kotlinx `PlaybackStateDto.queueId: String = ""` without mutating SQLite on GET).
@@ -13,7 +13,7 @@ This document explicitly resolves all K22-R3 contract drift findings (`R3-DEF-06
 
 | Route | Method | Auth / Scope | Pagination / Concurrency | Live Fixture |
 |---|---|---|---|---|
-| `/api/v1/server/info` | `GET` | Public | `features.pair_start_v1: bool` | `server_info.fixture.json` |
+| `/api/v1/server/info` | `GET` | Public | `auth.strategy = "SERVER_CODE"`; `features.pair_start_v1` omitted while `SB01 = SIGNOFF_PENDING` | `server_info.fixture.json` |
 | `/api/v1/tracks` | `GET` | `catalog.read` | `cur2_*` HMAC keyset seek (`next_cursor_token`), single-snapshot `catalog_revision`, legacy numeric `next_cursor`, `X-Michi-Pagination-Truncated` | `tracks_page.fixture.json` |
 | `/api/v1/albums` | `GET` | `catalog.read` | `cur2_*` HMAC keyset seek over `catalog_albums`, dual `items`/`albums` keys | `albums_page.fixture.json` |
 | `/api/v1/albums/:id` | `GET` | `catalog.read` | `alb_v2_*` canonical ID; `409 AMBIGUOUS_ALBUM_ALIAS` on ambiguous legacy alias | Verified in `test_r4_c01_to_c05` |

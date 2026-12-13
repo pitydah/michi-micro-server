@@ -8,8 +8,9 @@
 
 Delivered as an unpublished, reviewable patch at `target/release-evidence/k22-r4/michi_link_r4_proposal.patch`:
 
-1. **Strict PIN Capability Documentation Alignment**:
-   - Explicitly standardize `features.pair_start_v1` boolean semantics (strict `=== true`, never truthy/string/integer coercion) in `michi-link` protocol specification and golden test vectors, matching both Michi Micro Server (`crates/michi-api/src/routes/v1/server.rs`), WebUI JS (`08-link.js`), and Michi Music Mobile (`master 0b0c3b70`).
+1. **Strict PIN Capability Flag (`features.pair_start_v1`) — NOT Yet Emitted on Live Wire**:
+   - While `SB01 = SIGNOFF_PENDING`, `GET /api/v1/server/info` intentionally omits `features.pair_start_v1` (verified by `test_gph02_mandatory_schema_and_honest_sb01_wire_boundary` and `test_k21_17_real_https_backend_pin_eco_directplay_and_sanitized_logs`).
+   - Once approved via `SB01`, `michi-link` will standardize boolean `features.pair_start_v1` semantics (strict `=== true`, absent -> `UNKNOWN`, `false` -> `UNSUPPORTED`, non-boolean -> `CONTRACT_MISMATCH`) matching WebUI JS (`05-live-status.js`) and Michi Music Mobile.
 2. **Home Status vs Transfer Separation (`R4-A01`)**:
    - Document `GET /api/v1/aircat/status` minimal Home projection (`projection: "home_member_minimal"`, `effective_aircat_pull_allowed`, `effective_aircat_push_allowed`) distinct from `aircat.pull` transfer authorization and admin full stats.
 3. **Authenticated Keyset Pagination (`cur2_*`, `R4-B01`/`R4-B02`)**:

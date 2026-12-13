@@ -5,7 +5,7 @@
     "strategy": "SERVER_CODE",
     "token_refresh": true
   },
-  "commit": "7b2da7d76192e3404b7a2a65e80c1c17982c275a",
+  "commit": "4751c8a73d28eb219a5bd3f3b036b187295b2664",
   "deployment_platform": "test",
   "device_type": "server",
   "discovery": {
@@ -28,7 +28,6 @@
     "import": true,
     "library": true,
     "multiroom": true,
-    "pair_start_v1": true,
     "playback": true,
     "playlists": true,
     "queue": true,
@@ -42,18 +41,18 @@
     "transcoding": true
   },
   "identity_scheme": "ed25519-blake3-v1",
-  "michi_home_id": "6GV_d-_bmHwEMWuvwxjCtzowj-pGnBn64A-BmWzC0cA",
-  "michi_id": "k2-wzcU_rL-Ujh67OW8kF6YR_2Xdx5yYZWPSnw9MT_Q",
+  "michi_home_id": "aBMnXCrtj3_44EJWP65VfkG6h992TzS8z9-ZvfhInJ8",
+  "michi_id": "CHExHb0xFaAKJhCMpgH67bh0nTfMGTPkYJ5zuwBBQSc",
   "name": "Michi Micro Server",
-  "public_key": "rpQetq2MzOScsZpjJ7koanFRoTZaSdrbMqacaOQMFkQ",
+  "public_key": "yJmfbPQ6phUoFHdFrzv8j_hTanQ5znb6fd4Zsu0qX-0",
   "ready": true,
   "roles": [
     "music_server",
     "library_host",
     "playback_host"
   ],
-  "server_boot_id": "8fcafffd-293a-45c0-84ed-f2c793ea08f8",
-  "server_id": "3e0623d7-65fb-4209-9387-427b5a4db6ab",
+  "server_boot_id": "94545eb0-74ab-4b9b-a6d1-c10e8b132aba",
+  "server_id": "09584665-6833-4d44-a16e-6b5b5406d115",
   "service": "michi-micro-server",
   "tls_port": 9443,
   "tls_ready": true,

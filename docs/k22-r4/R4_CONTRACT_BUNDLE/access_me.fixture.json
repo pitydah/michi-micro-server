@@ -45,10 +45,10 @@
   },
   "grant_revision": 0,
   "grant_status": "default_minimal",
-  "home_id": "6GV_d-_bmHwEMWuvwxjCtzowj-pGnBn64A-BmWzC0cA",
+  "home_id": "aBMnXCrtj3_44EJWP65VfkG6h992TzS8z9-ZvfhInJ8",
   "is_admin": false,
   "preset_profile": null,
-  "principal_id": "home:oIcdMggertpjF1JOCcKttYbAy8CtihLKHwpIbwjrbfc",
+  "principal_id": "home:lw1fk54bL010roeuQ5PBjeJ4iylsS68WfFY1MSh7NzM",
   "resources": {},
   "schema": "michi.hub.access.me.v1",
   "scopes": [
@@ -57,7 +57,7 @@
     "playback.read",
     "hub.read"
   ],
-  "server_identity": "k2-wzcU_rL-Ujh67OW8kF6YR_2Xdx5yYZWPSnw9MT_Q",
+  "server_identity": "CHExHb0xFaAKJhCMpgH67bh0nTfMGTPkYJ5zuwBBQSc",
   "services": {
     "aircat": true,
     "playback": true,

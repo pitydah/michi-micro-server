@@ -2,7 +2,7 @@
   "albums": [
     {
       "artist": "Contract Artist",
-      "cover_id": "7fab0489-9209-40e9-8eb1-51729e78be43",
+      "cover_id": "87e00205-ee46-45e4-8d40-c5db4864bacf",
       "duration_ms": 120000,
       "genre": "Hi-Fi",
       "id": "alb_v2_f0661b16d7f766cb72a8d2b9",
@@ -19,7 +19,7 @@
   "items": [
     {
       "artist": "Contract Artist",
-      "cover_id": "7fab0489-9209-40e9-8eb1-51729e78be43",
+      "cover_id": "87e00205-ee46-45e4-8d40-c5db4864bacf",
       "duration_ms": 120000,
       "genre": "Hi-Fi",
       "id": "alb_v2_f0661b16d7f766cb72a8d2b9",

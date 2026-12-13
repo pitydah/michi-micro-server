@@ -698,7 +698,12 @@ async fn test_r4_b03_b05_live_router_contract_capture_and_full_acl_matrix() {
     )
     .await;
     assert_eq!(st_info, StatusCode::OK);
-    assert!(info_body["features"]["pair_start_v1"].is_boolean());
+    // SB01 = SIGNOFF_PENDING: features.pair_start_v1 MUST remain absent until inter-repo sign-off
+    assert!(
+        info_body["features"].get("pair_start_v1").is_none(),
+        "SB01 wire boundary violation: features.pair_start_v1 emitted without sign-off: {info_body}"
+    );
+    assert_eq!(info_body["auth"]["strategy"], "SERVER_CODE");
 
     let (st_tracks, _, tracks_body) = send_req_hdrs(
         &h.app,

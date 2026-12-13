@@ -1,5 +1,5 @@
 {
-  "caller_principal_id": "home:oIcdMggertpjF1JOCcKttYbAy8CtihLKHwpIbwjrbfc",
+  "caller_principal_id": "home:lw1fk54bL010roeuQ5PBjeJ4iylsS68WfFY1MSh7NzM",
   "library": {
     "catalog_revision": "cat-seq-3-n-1",
     "total_playlists": 0,
@@ -12,7 +12,7 @@
     "playing": false
   },
   "schema": "michi.hub.summary.v1",
-  "server_identity": "k2-wzcU_rL-Ujh67OW8kF6YR_2Xdx5yYZWPSnw9MT_Q",
+  "server_identity": "CHExHb0xFaAKJhCMpgH67bh0nTfMGTPkYJ5zuwBBQSc",
   "service": "michi-micro-server",
   "services": {
     "aircat": true,
