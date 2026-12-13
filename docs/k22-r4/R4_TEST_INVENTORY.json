@@ -1,7 +1,7 @@
 {
   "schema": "michi.k22_r4.test_inventory.v1",
-  "head_commit": "acd83b88c9712d3763dfc3ba19ec2a6af11b4bfc",
-  "head_tree": "9c35c86f1323cf4d0865007299cd671f4ae1a3a2",
+  "head_commit": "84a45b44610085e4fde72c9d0e99c2079051ae9f",
+  "head_tree": "c7c7e8a6cd4a1de6f32f66f71ad69cc7ad63c671",
   "suites": [
     {
       "name": "cargo-fmt-clippy",

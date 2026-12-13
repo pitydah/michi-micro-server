@@ -1,7 +1,7 @@
 # K22-R4 Execution State (Checkpoint)
 
 - **Date**: 2026-12-13
-- **Status**: `FINAL_CI_AND_MERGE_GATE` (Gates G0, G1, G2, G3, GW, G4 verified; entering final PR #35 CI green + protected merge to `main` + final certified artifacts)
+- **Status**: `CLOSED_CERTIFIED_EXTERNAL_ONLY` (Gates G0, G1, G2, G3, GW, G4 verified; entering final PR #35 CI green + protected merge to `main` + final certified artifacts)
 - **Verdict**: `NO_GO_EXTERNAL_ONLY` (0 internal technical P0 blockers; `READY_FOR_PRODUCTION = false`, `H20_PHYSICAL = NO-GO`)
 - **Branch / PR**: `k22-r3/main-integration-gate` / PR #35 -> `main`
 - **Baseline (`main`)**: `b55573fdd3d596bc917a9433cdda5f85d291c6af` (tree `31fca5c125dd082d7685a4ec32ca2a13e59e277e`)
@@ -19,7 +19,7 @@
 | G3 | R4-C01..C05 | `VERIFIED_CI` | `4751c8a`; MSH albums `alb_v2_*`, playlists CAS, SSE lag/revocation, AirCat/Sync, Hub & Safe Settings |
 | GW | R4-D01..D10 | `VERIFIED_LOCAL_AND_CI` | `a966bc4`, `4d1292b`; 15/15 U01..U15 journeys, 12 before/after screenshots, cold FCP/LCP 176ms->152ms, 22 single-owner JS modules, 9 locales (914 keys), 0 emojis |
 | G4 | R4-E01..E02 | `VERIFIED_CI` | `7471ff1`; fail-closed certifier (`python3` & `python3 -O`, 14/14 tamper rejections), Chromium+Firefox+WebKit Linux real CI run `49051094999` PASS |
-| G5 | R4-E03..E05 | `IN_PROGRESS` | Bilateral HTTPS+SPKI lab PASS (`lab_bilateral_r4.json`), Docker strict-TLS smoke PASS (`smoke_k22_r4_docker_staging.py`); awaiting terminal PR #35 green -> protected merge to `main` -> final certified TAR & patches |
+| G5 | R4-E03..E05 | `VERIFIED_CI` | PR #35 (run `49055527162`, 24/24 PASS), protected merge to `main` (`84a45b4`), `main` CI (run `49066647099`, 24/24 PASS), certified patches + AMD64 TAR + strict-TLS smoke + bilateral HTTPS lab + R4_FINAL_REPORT.md |
 
 ## CI Resumption Blockers Resolved
 

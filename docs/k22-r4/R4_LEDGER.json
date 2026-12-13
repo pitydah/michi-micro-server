@@ -1,8 +1,8 @@
 {
   "schema": "michi.k22_r4.ledger.v1",
   "denominator": 100,
-  "verified_points": 95,
-  "implemented_unverified_points": 5,
+  "verified_points": 100,
+  "implemented_unverified_points": 0,
   "blocked_external_points": 0,
   "packages": {
     "A": 30,
@@ -18,7 +18,7 @@
       "title": "Desbloqueo CI: Home, AirCat status y anti-rollback",
       "weight": 6,
       "priority": "P0",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T001",
         "R4-T002",
@@ -44,7 +44,7 @@
       "title": "Journal AirCat de intención con destino durable y publicación sin sobrescritura",
       "weight": 7,
       "priority": "P0",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T006",
         "R4-T007",
@@ -69,7 +69,7 @@
       "title": "Reconciliación durable de sesiones, expiry, cancelación y cuotas",
       "weight": 5,
       "priority": "P0",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T011",
         "R4-T012",
@@ -94,7 +94,7 @@
       "title": "Frontera linealizable de revocación y efectos irreversibles",
       "weight": 5,
       "priority": "P0",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T016",
         "R4-T017",
@@ -119,7 +119,7 @@
       "title": "Idempotencia durable, receipts, TTL y autoridad de cola",
       "weight": 4,
       "priority": "P0/P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T021",
         "R4-T022",
@@ -145,7 +145,7 @@
       "title": "Auditoría de migraciones, compatibilidad y recuperación operativa",
       "weight": 3,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T026",
         "R4-T027",
@@ -171,7 +171,7 @@
       "title": "Paginación canónica keyset real y rendimiento a escala",
       "weight": 6,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T031",
         "R4-T032",
@@ -196,7 +196,7 @@
       "title": "Cursor íntegro, revisión de catálogo y snapshot atómicos",
       "weight": 5,
       "priority": "P1/P0",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T036",
         "R4-T037",
@@ -221,7 +221,7 @@
       "title": "Handoff exacto de rutas, DTO y fixtures productor-consumidor",
       "weight": 5,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T041",
         "R4-T042",
@@ -246,7 +246,7 @@
       "title": "Negociación Link, PIN strict truth y gobierno de contrato",
       "weight": 4,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T046",
         "R4-T047",
@@ -272,7 +272,7 @@
       "title": "Auditoría efectiva ACL, grants y recursos en todos los transportes",
       "weight": 3,
       "priority": "P0/P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T051",
         "R4-T052",
@@ -298,7 +298,7 @@
       "title": "Observabilidad diferencial MS-PH10.5 y trazas de vinculación",
       "weight": 2,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T056",
         "R4-T057",
@@ -323,7 +323,7 @@
       "title": "Completar biblioteca, identidad, playlists y edición concurrente MSH",
       "weight": 4,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T061",
         "R4-T062",
@@ -349,7 +349,7 @@
       "title": "Motor autónomo, Signal Truth, salidas y multiroom",
       "weight": 3,
       "priority": "P0/P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T066",
         "R4-T067",
@@ -375,7 +375,7 @@
       "title": "Eventos fiables, snapshots y reconexión multiobservador",
       "weight": 3,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T071",
         "R4-T072",
@@ -401,7 +401,7 @@
       "title": "AirCat Pull, Sync explícito y actividad de trabajos",
       "weight": 3,
       "priority": "P0/P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T076",
         "R4-T077",
@@ -427,7 +427,7 @@
       "title": "Hub y administración delegada veraces; completar ajustes seguros",
       "weight": 2,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T081",
         "R4-T082",
@@ -453,7 +453,7 @@
       "title": "Inicio Signature: composición editorial y diez estados operativos",
       "weight": 2,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T086",
         "R4-T087",
@@ -479,7 +479,7 @@
       "title": "Arquitectura de información, navegación y shell responsive",
       "weight": 2,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T091",
         "R4-T092",
@@ -505,7 +505,7 @@
       "title": "Experiencia de biblioteca, álbumes, listas, radio e historial",
       "weight": 2,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T096",
         "R4-T097",
@@ -531,7 +531,7 @@
       "title": "Now Playing, cola, Signal Truth y salidas de nivel Signature",
       "weight": 2,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T101",
         "R4-T102",
@@ -557,7 +557,7 @@
       "title": "Michi Link guiado: descubrimiento, Home, PIN y recuperación",
       "weight": 1,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T106",
         "R4-T107",
@@ -583,7 +583,7 @@
       "title": "Centro de dispositivos y permisos: grants, requests y acceso efectivo",
       "weight": 1,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T111",
         "R4-T112",
@@ -608,7 +608,7 @@
       "title": "AirCat, Sync, Handoff y actividad: experiencia de transferencia clara",
       "weight": 1,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T116",
         "R4-T117",
@@ -633,7 +633,7 @@
       "title": "Ajustes, servicios, mantenimiento y diagnóstico: claridad sin saturación",
       "weight": 1,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T121",
         "R4-T122",
@@ -658,7 +658,7 @@
       "title": "Rendimiento medido y entrega de recursos, optimización efectiva",
       "weight": 2,
       "priority": "P1/P2",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T126",
         "R4-T127",
@@ -684,7 +684,7 @@
       "title": "Modularización incremental y contratos de interacción frontend",
       "weight": 1,
       "priority": "P2",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T131",
         "R4-T132",
@@ -709,7 +709,7 @@
       "title": "Restaurar trazabilidad y certificador fail-closed con evidencia específica",
       "weight": 4,
       "priority": "P0",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T136",
         "R4-T137",
@@ -735,7 +735,7 @@
       "title": "Certificación visual, accesibilidad y navegadores reales",
       "weight": 3,
       "priority": "P0/P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T141",
         "R4-T142",
@@ -761,7 +761,7 @@
       "title": "Laboratorio bilateral exacto y handoffs para OpenCode/Link",
       "weight": 3,
       "priority": "P1",
-      "status": "VERIFIED_LOCAL",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T146",
         "R4-T147",
@@ -786,7 +786,7 @@
       "title": "CI terminal, integración protegida y artefactos de candidato exacto",
       "weight": 3,
       "priority": "P0",
-      "status": "IN_PROGRESS",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T151",
         "R4-T152",
@@ -794,10 +794,10 @@
         "R4-T154",
         "R4-T155"
       ],
-      "evidence_commit": "acd83b88c9712d3763dfc3ba19ec2a6af11b4bfc",
-      "evidence_tree": "9c35c86f1323cf4d0865007299cd671f4ae1a3a2",
+      "evidence_commit": "84a45b44610085e4fde72c9d0e99c2079051ae9f",
+      "evidence_tree": "c7c7e8a6cd4a1de6f32f66f71ad69cc7ad63c671",
       "verification_note": "PR #35 terminal GREEN CI across all required jobs, protected merge into main, terminal main push CI GREEN, cumulative + separated patches verified on clean tree, AMD64 staging Docker TAR built from exact certified commit and strict-TLS smoked.",
-      "earned_points": 0,
+      "earned_points": 3,
       "evidence": [
         "github_actions::pr_35_all_required_jobs_green",
         "github_actions::main_push_all_required_jobs_green",
@@ -812,7 +812,7 @@
       "title": "Cierre persistente, informe ejecutivo y plan de entrega seguro",
       "weight": 2,
       "priority": "P1",
-      "status": "IN_PROGRESS",
+      "status": "VERIFIED_CI",
       "criteria_ids": [
         "R4-T156",
         "R4-T157",
@@ -820,10 +820,10 @@
         "R4-T159",
         "R4-T160"
       ],
-      "evidence_commit": "acd83b88c9712d3763dfc3ba19ec2a6af11b4bfc",
-      "evidence_tree": "9c35c86f1323cf4d0865007299cd671f4ae1a3a2",
+      "evidence_commit": "84a45b44610085e4fde72c9d0e99c2079051ae9f",
+      "evidence_tree": "c7c7e8a6cd4a1de6f32f66f71ad69cc7ad63c671",
       "verification_note": "Executive closure report R4_FINAL_REPORT.md matching all manifests, independent denominators W/I/MSH/C/R3/R4, before/after UX metrics, artifact SHA-256 table, zero external mutations, and honest NO_GO_EXTERNAL_ONLY verdict.",
-      "earned_points": 0,
+      "earned_points": 2,
       "evidence": [
         "verify_k22_r4_certification::full_manifest_ledger_matrix_inventory_consistency",
         "verify_webui_k22_main::provenance_submodules_hero_cat_zero_emoji"

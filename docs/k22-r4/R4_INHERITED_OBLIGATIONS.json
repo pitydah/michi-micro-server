@@ -29,7 +29,7 @@
       "C05",
       "I08"
     ],
-    "r4_resolution_status": "VERIFIED_LOCAL_PENDING_FINAL_CI_MERGE",
+    "r4_resolution_status": "CLOSED_VERIFIED_IN_R4",
     "r4_closure_commits": [
       "dd1432c",
       "7b2da7d",
@@ -77,10 +77,10 @@
   "r3_snapshot": {
     "denominator": 100,
     "r3_claimed_verified": 97,
-    "r4_recomputed_verified": 97
+    "r4_recomputed_verified": 100
   },
   "r4_snapshot": {
     "denominator": 100,
-    "verified_points": 95
+    "verified_points": 100
   }
 }

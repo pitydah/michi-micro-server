@@ -1,0 +1,75 @@
+{
+  "schema": "michi.k22_r4.certification_manifest.v1",
+  "ready_for_production": false,
+  "verdict": "NO_GO_EXTERNAL_ONLY",
+  "certified_commit": "84a45b44610085e4fde72c9d0e99c2079051ae9f",
+  "certified_tree": "c7c7e8a6cd4a1de6f32f66f71ad69cc7ad63c671",
+  "pr_number": 35,
+  "pr_ci_run_id": "49055527162",
+  "main_ci_run_id": "49066647099",
+  "external_blockers": {
+    "H20_PHYSICAL": "NO-GO",
+    "SB01": "SIGNOFF_PENDING",
+    "MS_PH10": "ROOT_CAUSE_PENDING",
+    "MOBILE_MSH": "BLOCKED_CLIENT",
+    "NATIVE_SAFARI": "NOT_RUN_EXTERNAL_PLATFORM"
+  },
+  "denominators": {
+    "W": {
+      "max_points": 100,
+      "earned_points": 100
+    },
+    "I": {
+      "max_points": 100,
+      "earned_points": 94
+    },
+    "MSH": {
+      "max_points": 100,
+      "earned_points": 100
+    },
+    "C": {
+      "max_points": 100,
+      "earned_points": 92
+    },
+    "R3": {
+      "max_points": 100,
+      "earned_points": 100
+    },
+    "R4": {
+      "max_points": 100,
+      "earned_points": 100
+    }
+  },
+  "artifacts": {
+    "target/release-evidence/k22-r4/a01_interop_audit.log": "6822c95ab437a6301fbed55834252cda94804d4358f7b225674c870f94d10790",
+    "target/release-evidence/k22-r4/catalog_scale_100k_r4.json": "b7e4dfc7b88479c18b28f13d2004e8032815ea1b7d055fef184d7774db040d41",
+    "target/release-evidence/k22-r4/michi_link_r4_proposal.patch": "7a5534ae3d09ab3ed1334537e0b17219f762f1b7ae17c50f49c6b5e9e5496bfa",
+    "target/release-evidence/k22-r4/webui_perf_before_r4.json": "4d014cfc389af99b92822ab786dc119d79eb886c25c775ff30d66be3d645713a",
+    "target/release-evidence/k22-r4/webui_perf_r4.json": "93e815e2dcf5471eb4244c9d59e71b782459509571d498abd301575bc2ca260c",
+    "target/release-evidence/k22-r4/webui_journeys_r4.json": "e144f7c112150db0961ae4e3edcd97e8debb00716c440bb28543eb82a638038d",
+    "target/release-evidence/k22-r4/visual/k22_engines/K22_VISUAL_DIFF_REPORT.json": "57741a0567daed788a71608b8e85495864df774097f69c183fcc684bfb7f7bea",
+    "target/release-evidence/k22-r4/docker_smoke_r4.json": "b8d74412bc8f4359bea871339888723978dc13411fad0aaa41871799c8c2577b",
+    "target/release-evidence/k22-r4/lab_bilateral_r4.json": "965eb3dffae5483d941739574c68ce024974c07d5e25c9c3b3e4db6408147456",
+    "target/release-evidence/k22-r4/k22_r4_cumulative.patch": "a0e9e44a5a23354cad5e1c0f3edbe71dd6a75897da289fbdff6f7e27dd1d0825",
+    "target/release-evidence/k22-r4/k22_r4_webui.patch": "ca23b9c4a2500cf972dd0648a9e797c31294fc8330cc2e3ceba520fd45c1d2b5",
+    "target/release-evidence/k22-r4/k22_r4_backend_interop_msh.patch": "11de1005758e319660021576b5f20b57d85cd3356540025117470dfd1d1a522d",
+    "target/release-evidence/k22-r4/k22_r4_certification.patch": "232b82e280bbb19344d67d0ce0d521384180f456dcfa70792e74b1355e36cc4a",
+    "target/release-evidence/k22-r4/michi-micro-server-k22-r4-staging.tar": "fff9a1bfbc2506044a747d14bc681c03def64caad5bc8a183b92fc119eb2d34d"
+  },
+  "ci": {
+    "pr_35_run_id": "49055527162",
+    "main_run_id": "49066647099",
+    "jobs": {
+      "ci-rust": "PASS",
+      "ci-generic-linux-appliance": "PASS",
+      "ci-web-ui-browser-e2e": "PASS",
+      "ci-web-ui-k19-48-gates": "PASS",
+      "ci-web-ui-functional-integrity": "PASS",
+      "ci-web-ui-action-manifest": "PASS",
+      "ci-upgrade-backup-restore": "PASS",
+      "ci-docker-amd64": "PASS",
+      "ci-arm64-qemu": "PASS",
+      "ci-release-gate": "PASS"
+    }
+  }
+}
