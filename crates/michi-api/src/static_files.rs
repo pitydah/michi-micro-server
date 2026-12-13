@@ -160,7 +160,11 @@ pub async fn favicon_png(headers: HeaderMap) -> impl IntoResponse {
     )
 }
 
-fn png_response(headers: &HeaderMap, bytes: &'static [u8], cell: &'static OnceLock<String>) -> Response {
+fn png_response(
+    headers: &HeaderMap,
+    bytes: &'static [u8],
+    cell: &'static OnceLock<String>,
+) -> Response {
     static_asset_response(
         headers,
         "image/png",
@@ -256,16 +260,55 @@ fn fluent_icon_source(name: &str) -> Option<&'static str> {
 }
 
 const FLUENT_ICON_NAMES: [&str; 49] = [
-    "overview.svg", "general.svg", "library.svg", "streaming.svg", "devices.svg",
-    "integrations.svg", "maintenance.svg", "advanced.svg", "empty.svg", "warning.svg",
-    "lock.svg", "star.svg", "history.svg", "phone.svg", "desktop.svg",
-    "server.svg", "play.svg", "stop.svg", "shuffle.svg", "repeat.svg",
-    "list.svg", "mic.svg", "question.svg", "moon.svg", "community.svg",
-    "check.svg", "open.svg", "cast.svg", "add.svg", "album.svg",
-    "arrow-down.svg", "back.svg", "clock.svg", "delete.svg", "dismiss.svg",
-    "error.svg", "flow.svg", "folder.svg", "info.svg", "link.svg",
-    "menu.svg", "pause.svg", "person.svg", "pulse.svg", "refresh.svg",
-    "scan.svg", "search.svg", "star-filled.svg", "sun.svg",
+    "overview.svg",
+    "general.svg",
+    "library.svg",
+    "streaming.svg",
+    "devices.svg",
+    "integrations.svg",
+    "maintenance.svg",
+    "advanced.svg",
+    "empty.svg",
+    "warning.svg",
+    "lock.svg",
+    "star.svg",
+    "history.svg",
+    "phone.svg",
+    "desktop.svg",
+    "server.svg",
+    "play.svg",
+    "stop.svg",
+    "shuffle.svg",
+    "repeat.svg",
+    "list.svg",
+    "mic.svg",
+    "question.svg",
+    "moon.svg",
+    "community.svg",
+    "check.svg",
+    "open.svg",
+    "cast.svg",
+    "add.svg",
+    "album.svg",
+    "arrow-down.svg",
+    "back.svg",
+    "clock.svg",
+    "delete.svg",
+    "dismiss.svg",
+    "error.svg",
+    "flow.svg",
+    "folder.svg",
+    "info.svg",
+    "link.svg",
+    "menu.svg",
+    "pause.svg",
+    "person.svg",
+    "pulse.svg",
+    "refresh.svg",
+    "scan.svg",
+    "search.svg",
+    "star-filled.svg",
+    "sun.svg",
 ];
 
 fn fluent_icon_table() -> &'static HashMap<&'static str, (&'static [u8], String)> {
