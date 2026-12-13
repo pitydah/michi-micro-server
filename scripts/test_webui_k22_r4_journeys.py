@@ -875,43 +875,110 @@ def main() -> int:
                 )
                 assert st_authz == 200 and authz_body.get("signatureBase64Url"), f"AirCat authorize failed: {st_authz} {authz_body}"
                 grant_b64 = b64u(json.dumps(authz_body, separators=(",", ":")).encode("utf-8"))
-                st_dl_rng, rng_raw, _ = https_req(
+                st_dl_rng, rng_raw, rng_hdrs = https_req(
                     f"{base}/api/v1/aircat/download/{remote_id}", ssl_ctx,
                     headers={**dev_b_hdr, "X-Michi-AirCat-Grant": grant_b64, "Range": "bytes=0-63"},
+                )
+                etag_val = rng_hdrs.get("ETag") or rng_hdrs.get("etag")
+                assert etag_val, f"Expected ETag on AirCat Pull download, got headers={rng_hdrs}"
+                st_if_match, if_match_raw, _ = https_req(
+                    f"{base}/api/v1/aircat/download/{remote_id}", ssl_ctx,
+                    headers={**dev_b_hdr, "X-Michi-AirCat-Grant": grant_b64, "Range": "bytes=0-63", "If-Range": etag_val},
+                )
+                st_if_mismatch, if_mismatch_raw, _ = https_req(
+                    f"{base}/api/v1/aircat/download/{remote_id}", ssl_ctx,
+                    headers={**dev_b_hdr, "X-Michi-AirCat-Grant": grant_b64, "Range": "bytes=0-63", "If-Range": '"stale-etag-tp03"'},
+                )
+                tampered_grant = dict(authz_body)
+                tampered_grant["signatureBase64Url"] = b64u(b"\x00" * 64)
+                tampered_b64 = b64u(json.dumps(tampered_grant, separators=(",", ":")).encode("utf-8"))
+                st_bad_grant, _, _ = https_req(
+                    f"{base}/api/v1/aircat/download/{remote_id}", ssl_ctx,
+                    headers={**dev_b_hdr, "X-Michi-AirCat-Grant": tampered_b64},
                 )
                 st_dl_full, full_raw, _ = https_req(
                     f"{base}/api/v1/aircat/download/{remote_id}", ssl_ctx,
                     headers={**dev_b_hdr, "X-Michi-AirCat-Grant": grant_b64},
                 )
                 assert st_dl_rng == 206 and len(rng_raw) == 64 and st_dl_full == 200
+                assert st_if_match == 206 and len(if_match_raw) == 64
+                assert st_if_mismatch == 200 and len(if_mismatch_raw) == pull_size
+                assert st_bad_grant in (401, 403), f"Tampered AirCat grant must be rejected with 401/403, got {st_bad_grant}"
                 assert hashlib.sha256(full_raw).hexdigest().lower() == pull_sha
 
-                # Real Sync upload (explicit) appears distinctly under #qh-transfer-sync-list in WebUI
-                sync_bytes = b"RIFF" + b"\x00" * 60
+                # Full real 2-chunk (>1 MiB) Sync upload (init -> chunk 0 -> chunk 1 -> completed) visible in WebUI
+                chunk_size = 1024 * 1024
+                sync_bytes = b"RIFF" + (b"SYNC" * ((chunk_size + 4096) // 4))
                 sync_sha = hashlib.sha256(sync_bytes).hexdigest()
                 st_sinit, sinit_body, _ = https_req(
                     f"{base}/api/v1/sync/upload/init", ssl_ctx, method="POST",
-                    body={"filename": "sync_cl04_check.wav", "original_path": "sync_cl04_check.wav", "file_size": len(sync_bytes), "expected_hash": sync_sha, "uploaded_by": "web-ui"},
+                    body={"filename": "sync_tp03_full.wav", "original_path": "sync_tp03_full.wav", "file_size": len(sync_bytes), "expected_hash": sync_sha, "uploaded_by": "web-ui"},
                     headers=admin_hdr,
                 )
                 assert st_sinit in (200, 201), f"Sync init failed: {st_sinit} {sinit_body}"
-                page.click("#qh-transfer-refresh-btn")
-                page.locator("#qh-transfer-sync-list .qh-sync-upload-row").first.wait_for(state="visible", timeout=10000)
-
-                # Real Handoff command (playback authority only, no file copy; 409 OUTPUT_REQUIRED when no output selected)
-                st_ho, ho_body, _ = https_req(
-                    f"{base}/api/v1/playback/handoff", ssl_ctx, method="POST",
-                    body={"track_id": remote_id, "position_ms": 0, "playing": True, "from_device": "cl04-ref"},
+                sync_fid = sinit_body["file_id"]
+                c0_bytes = sync_bytes[:chunk_size]
+                c1_bytes = sync_bytes[chunk_size:]
+                st_sc0, sc0_body, _ = https_req(
+                    f"{base}/api/v1/sync/upload/{sync_fid}/chunk", ssl_ctx, method="POST",
+                    body={
+                        "file_id": sync_fid,
+                        "chunk_index": 0,
+                        "total_chunks": 2,
+                        "data": list(c0_bytes),
+                        "chunk_hash": hashlib.sha256(c0_bytes).hexdigest(),
+                    },
                     headers=admin_hdr,
                 )
-                assert st_ho in (200, 409), f"Unexpected handoff status: {st_ho} {ho_body}"
+                assert st_sc0 == 200, f"Sync chunk 0 failed: {st_sc0} {sc0_body}"
+                st_sc1, sc1_body, _ = https_req(
+                    f"{base}/api/v1/sync/upload/{sync_fid}/chunk", ssl_ctx, method="POST",
+                    body={
+                        "file_id": sync_fid,
+                        "chunk_index": 1,
+                        "total_chunks": 2,
+                        "data": list(c1_bytes),
+                        "chunk_hash": hashlib.sha256(c1_bytes).hexdigest(),
+                    },
+                    headers=admin_hdr,
+                )
+                assert st_sc1 == 200 and sc1_body.get("status") == "completed", f"Sync chunk 1 failed: {st_sc1} {sc1_body}"
+                finalized_sync_path = (tmp / "srv1" / "cache") / "uploads" / sync_fid
+                assert finalized_sync_path.is_file() and hashlib.sha256(finalized_sync_path.read_bytes()).hexdigest() == sync_sha
+                page.click("#qh-transfer-refresh-btn")
+                page.wait_for_function(
+                    "() => (document.getElementById('qh-transfer-sync-list')?.innerText || '').includes('sync_tp03_full.wav') && (document.getElementById('qh-transfer-sync-list')?.innerText || '').toLowerCase().includes('completed')",
+                    timeout=10000,
+                )
+
+                # Real Handoff negative (playing=True, no output -> 409 OUTPUT_REQUIRED) + positive paused (playing=False -> 200 + readback)
+                st_ho_neg, ho_neg_body, _ = https_req(
+                    f"{base}/api/v1/playback/handoff", ssl_ctx, method="POST",
+                    body={"track_id": remote_id, "position_ms": 0, "playing": True, "from_device": "tp03-ref"},
+                    headers=admin_hdr,
+                )
+                assert st_ho_neg == 409, f"Expected 409 OUTPUT_REQUIRED for playing handoff without output, got {st_ho_neg} {ho_neg_body}"
+                st_ho_pos, ho_pos_body, _ = https_req(
+                    f"{base}/api/v1/playback/handoff", ssl_ctx, method="POST",
+                    body={"track_id": remote_id, "position_ms": 250, "playing": False, "from_device": "tp03-ref"},
+                    headers=admin_hdr,
+                )
+                assert st_ho_pos == 200 and ho_pos_body.get("status") == "handoff_accepted", f"Paused handoff failed: {st_ho_pos} {ho_pos_body}"
+                st_pb_rb, pb_rb, _ = https_req(f"{base}/api/v1/playback/state", ssl_ctx, headers=admin_hdr)
+                assert st_pb_rb == 200 and pb_rb.get("track_id") == remote_id and pb_rb.get("position_ms") == 250 and pb_rb.get("playing") is False
                 results["U10"] = {
                     "status": "PASS",
                     "verification_mode": "live_browser_e2e",
                     "aircat_pull_range_http": st_dl_rng,
+                    "aircat_pull_if_range_match_http": st_if_match,
+                    "aircat_pull_if_range_mismatch_http": st_if_mismatch,
+                    "aircat_pull_invalid_grant_http": st_bad_grant,
                     "aircat_pull_sha256_verified": True,
+                    "sync_upload_full_2chunk_completed": True,
                     "sync_upload_visible_in_ui": True,
-                    "handoff_http": st_ho,
+                    "handoff_negative_http": st_ho_neg,
+                    "handoff_positive_paused_http": st_ho_pos,
+                    "handoff_state_readback_verified": True,
                 }
 
                 # ── U11: Settings CAS, Save status banner, Danger Zone & Sanitized Diagnostics ──
@@ -942,9 +1009,10 @@ def main() -> int:
                 page.wait_for_function("() => ConnectionStatus.state === 'offline'", timeout=10000)
                 off_state = page.evaluate("() => ConnectionStatus.state")
                 ctx.set_offline(False)
-                page.evaluate("() => loadStatus()")
-                page.wait_for_function("() => ConnectionStatus.state === 'online'", timeout=10000)
+                page.evaluate("() => { loadStatus(); loadDashboard(); }")
+                page.wait_for_function("() => ConnectionStatus.state === 'online' && State.dashboard && State.dashboard.library && State.dashboard.library.tracks >= 5", timeout=10000)
                 on_state = page.evaluate("() => ConnectionStatus.state")
+                ws_single_state = page.evaluate("() => ({ hasWs: !!State.eventWs, readyState: State.eventWs ? State.eventWs.readyState : -1 })")
                 assert off_state == "offline" and on_state == "online"
                 results["U12"] = {
                     "status": "PASS",
@@ -952,6 +1020,8 @@ def main() -> int:
                     "transport_offline_mechanism": "playwright_context_set_offline",
                     "offState": off_state,
                     "onState": on_state,
+                    "snapshot_recovered": True,
+                    "ws_state_after_recovery": ws_single_state,
                 }
 
                 # ── U13 (CL06 REAL): Responsive (320-1920), Sidebar collapse, Keyboard nav, Reflow 640x450 + REAL CDP 2x Browser Zoom, 9 locales, Dark/Light, 0 emojis ──
@@ -988,6 +1058,12 @@ def main() -> int:
                 assert real_zoom_scale >= 1.99, f"Expected real 2x visualViewport scale, got {real_zoom_scale}"
                 cdp.send("Emulation.setPageScaleFactor", {"pageScaleFactor": 1.0})
                 cdp.detach()
+                # Real 200% browser text zoom reflow on desktop 1280x800 (distinct from viewport resize & pinch scale)
+                page.evaluate("() => { document.documentElement.style.fontSize = '200%'; }")
+                page.wait_for_timeout(120)
+                text_zoom_200_overflow = page.evaluate("() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)")
+                page.evaluate("() => { document.documentElement.style.fontSize = ''; }")
+                assert text_zoom_200_overflow == 0, f"200% text zoom overflow: {text_zoom_200_overflow}"
                 # 9 locales + Dark/Light + zero emojis
                 for loc in ("en", "es", "pt", "de", "fr", "it", "ru", "zh", "ja"):
                     ok = page.evaluate(f"async () => await loadI18n('{loc}')")
@@ -1003,6 +1079,7 @@ def main() -> int:
                     "overflows": overflows,
                     "reflow_640x450_overflow": reflow_640_overflow,
                     "cdp_page_scale_2x_verified": real_zoom_scale,
+                    "text_zoom_200pct_overflow": text_zoom_200_overflow,
                     "locales": 9,
                 }
 
@@ -1024,11 +1101,16 @@ def main() -> int:
                     heroState: document.querySelector('.hero-dashboard')?.dataset?.qhHeroState,
                 })""")
                 assert u14["authState"] == "anonymous" and u14["tracksLen"] == 0 and u14["heroState"] == "anonymous"
+                # Confirm revoked Home principal A remains denied on protected AirCat & playback control endpoints
+                st_a_man_final, _, _ = https_req(f"{base}/api/v1/aircat/manifest", ssl_ctx, headers=dev_a_hdr)
+                st_a_ctl_final, _, _ = https_req(f"{base}/api/v1/playback/control", ssl_ctx, method="POST", body={"command": "toggle"}, headers=dev_a_hdr)
+                assert st_a_man_final == 403 and st_a_ctl_final == 403
                 results["U14"] = {
                     "status": "PASS",
                     "verification_mode": "live_browser_e2e",
                     "server_invalidation_http": st_out,
                     "auto_teardown_on_real_401": True,
+                    "revoked_home_principal_denied": {"manifest": st_a_man_final, "playback_control": st_a_ctl_final},
                     **u14,
                 }
 
@@ -1058,6 +1140,11 @@ def main() -> int:
                 # Cross-server credential isolation: Server 1 admin bearer MUST be rejected (401) by Server 2!
                 st_cross, _, _ = https_req(f"{base2}/api/v1/tracks?limit=10", ssl_ctx2, headers=admin_hdr)
                 assert st_cross == 401, f"Server 1 token must fail on Server 2, got {st_cross}"
+                # Independent mutation isolation: playlist created on Server 2 never leaks into Server 1!
+                st_pl2, _, _ = https_req(f"{base2}/api/v1/playlists", ssl_ctx2, method="POST", body={"name": "Srv2 Exclusive Mix"}, headers=hdr2)
+                assert st_pl2 in (200, 201), f"Server 2 playlist create failed: {st_pl2}"
+                st_pl1_list, pl1_body, _ = https_req(f"{base}/api/v1/playlists", ssl_ctx, headers=admin_hdr)
+                assert st_pl1_list == 200 and not any(p.get("name") == "Srv2 Exclusive Mix" for p in (pl1_body.get("playlists") or []))
                 # Fault isolation: stop Server 2 completely -> Server 1 stays 100% healthy & serving its 5 tracks!
                 proc2.terminate()
                 proc2.wait(timeout=5)

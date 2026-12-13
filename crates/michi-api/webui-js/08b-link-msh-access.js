@@ -30,10 +30,64 @@ const QH_MSH_POLICY_KEYS = [
   'safe_settings_delegation_enabled',
 ];
 
-// Preserves operator draft preset selections across 409 GRANT_REVISION_CONFLICT reloads
+// Preserves operator draft preset selections across 409 GRANT_REVISION_CONFLICT reloads, scoped by AuthSession.generation
 const _qhGrantDrafts = new Map();
 let _qhCachedTransferRoots = [];
 let _qhSelectedTransferId = null;
+
+function qhGrantDraftKey(pid) {
+  return String(typeof AuthSession !== 'undefined' && AuthSession ? AuthSession.generation : 0) + ':' + String(pid || '');
+}
+
+function qhPruneStaleGrantDrafts() {
+  var prefix = String(typeof AuthSession !== 'undefined' && AuthSession ? AuthSession.generation : 0) + ':';
+  Array.from(_qhGrantDrafts.keys()).forEach(function (k) {
+    if (!k.startsWith(prefix)) _qhGrantDrafts.delete(k);
+  });
+}
+
+function qhScopePolicyKey(scope) {
+  var s = String(scope || '');
+  if (s === 'catalog.read' || s === 'playlist.read' || s === 'playlist.write') return 'remote_catalog_enabled';
+  if (s === 'playback.control' || s === 'queue.write' || s === 'output.control' || s === 'rooms.manage') return 'remote_control_enabled';
+  if (s === 'aircat.pull') return 'aircat_pull_enabled';
+  if (s === 'aircat.push') return 'aircat_push_enabled';
+  if (s === 'sync.read' || s === 'sync.write') return 'sync_delegation_enabled';
+  if (s === 'settings.write.safe') return 'safe_settings_delegation_enabled';
+  return null;
+}
+
+function qhTransferProgressEl(s) {
+  var wrap = document.createElement('div');
+  wrap.className = 'qh-transfer-progress';
+  wrap.setAttribute('role', 'progressbar');
+  var pct = 0;
+  var mod = '';
+  if (s.is_published) {
+    pct = 100;
+    mod = 'qh-transfer-progress__fill--ok';
+  } else if (s.upper === 'FAILED' || s.upper === 'CANCELLED') {
+    pct = s.declared_size_bytes > 0 && s.received_bytes !== null
+      ? Math.max(4, Math.min(100, Math.round((s.received_bytes / s.declared_size_bytes) * 100)))
+      : 100;
+    mod = 'qh-transfer-progress__fill--err';
+  } else if (s.can_retry || s.upper === 'IMPORT_PENDING' || s.upper === 'VERIFIED') {
+    pct = 92;
+    mod = 'qh-transfer-progress__fill--warn';
+  } else if (s.declared_size_bytes > 0 && s.received_bytes !== null) {
+    pct = Math.max(4, Math.min(92, Math.round((s.received_bytes / s.declared_size_bytes) * 100)));
+  } else if (s.upper === 'ADMITTED' || s.upper === 'PROPOSED') {
+    pct = 10;
+  }
+  wrap.setAttribute('aria-valuemin', '0');
+  wrap.setAttribute('aria-valuemax', '100');
+  wrap.setAttribute('aria-valuenow', String(pct));
+  var fill = document.createElement('div');
+  fill.className = 'qh-transfer-progress__fill' + (mod ? ' ' + mod : '');
+  fill.style.width = pct + '%';
+  wrap.appendChild(fill);
+  return wrap;
+}
 
 function qhInferCredentialKindKey(g) {
   var kind = String(g && (g.credential_kind || g.auth_kind) || '').toLowerCase();
@@ -120,6 +174,7 @@ async function loadMshAccessGrants() {
     var polResp = results[2].status === 'fulfilled' ? results[2].value : null;
 
     var grants = Array.isArray(grantsResp && grantsResp.grants) ? grantsResp.grants : [];
+    qhPruneStaleGrantDrafts();
     var requests = Array.isArray(reqResp && reqResp.requests)
       ? reqResp.requests.filter(function (r) { return r && r.status === 'pending'; })
       : [];
@@ -330,9 +385,17 @@ async function loadMshAccessGrants() {
         };
         Object.keys(grouped).forEach(function (dom) {
           if (!grouped[dom].length) return;
+          var blockedBy = [];
+          if (policies) {
+            grouped[dom].forEach(function (sc) {
+              var pk = qhScopePolicyKey(sc);
+              if (pk && policies[pk] === false && !blockedBy.includes(pk)) blockedBy.push(pk);
+            });
+          }
           var chip = document.createElement('span');
-          chip.className = 'qh-scope-domain-chip';
-          chip.textContent = t(domainLabels[dom] || 'qh.access.domain_admin') + ': ' + grouped[dom].join(', ');
+          chip.className = 'qh-scope-domain-chip' + (blockedBy.length ? ' qh-scope-domain-chip--blocked' : '');
+          chip.textContent = t(domainLabels[dom] || 'qh.access.domain_admin') + ': ' + grouped[dom].join(', ') + (blockedBy.length ? ' [' + t('qh.ui.disabled') + ']' : '');
+          if (blockedBy.length) chip.title = blockedBy.join(', ') + ' = false';
           scopeWrap.appendChild(chip);
         });
         if (scopeWrap.children.length) info.appendChild(scopeWrap);
@@ -348,7 +411,8 @@ async function loadMshAccessGrants() {
         select.className = 'panel-select panel-select--sm';
         select.setAttribute('aria-label', pid || 'preset');
         select.dataset.qhMshFocus = 'grant-select:' + pid;
-        var savedDraft = _qhGrantDrafts.get(pid);
+        var draftKey = qhGrantDraftKey(pid);
+        var savedDraft = _qhGrantDrafts.get(draftKey);
         var initialPreset = savedDraft && QH_MSH_CANONICAL_PRESETS.includes(savedDraft) ? savedDraft : (g.preset_profile || QH_MSH_CANONICAL_PRESETS[0]);
         QH_MSH_CANONICAL_PRESETS.forEach(function (preset) {
           var opt = document.createElement('option');
@@ -365,9 +429,9 @@ async function loadMshAccessGrants() {
 
         select.addEventListener('change', function () {
           if (select.value === g.preset_profile) {
-            _qhGrantDrafts.delete(pid);
+            _qhGrantDrafts.delete(draftKey);
           } else {
-            _qhGrantDrafts.set(pid, select.value);
+            _qhGrantDrafts.set(draftKey, select.value);
           }
           qhRenderGrantDiff(diffBox, g.preset_profile, select.value, g.scopes);
         });
@@ -385,11 +449,11 @@ async function loadMshAccessGrants() {
               preset_profile: chosenPreset,
               expected_revision: revNum,
             });
-            _qhGrantDrafts.delete(pid);
+            _qhGrantDrafts.delete(draftKey);
             loadMshAccessGrants();
           } catch (err) {
             if (err && (err.status === 409 || err.code === 'GRANT_REVISION_CONFLICT')) {
-              _qhGrantDrafts.set(pid, chosenPreset);
+              _qhGrantDrafts.set(draftKey, chosenPreset);
               showConflictBanner('grant-save:' + pid);
             }
             showToast(qhCompatDetail(err), true);
@@ -406,7 +470,7 @@ async function loadMshAccessGrants() {
           if (!canPerformProtectedAction()) return;
           try {
             await MichiAPI.revokeAccessGrant(pid, revNum);
-            _qhGrantDrafts.delete(pid);
+            _qhGrantDrafts.delete(draftKey);
             loadMshAccessGrants();
           } catch (err) {
             if (err && (err.status === 409 || err.code === 'GRANT_REVISION_CONFLICT')) {
@@ -529,6 +593,24 @@ async function loadTransferCenter() {
     }
 
     listEl.textContent = '';
+    var stripEl = $('#qh-transfer-summary-strip');
+    if (stripEl) {
+      stripEl.textContent = '';
+      var normAll = pushSessions.map(qhNormalizePushSession).filter(function (x) { return x && x.session_id; });
+      var pubCount = normAll.filter(function (x) { return x.is_published; }).length;
+      var pendCount = normAll.filter(function (x) { return x.can_retry || x.upper === 'IMPORT_PENDING'; }).length;
+      var addStat = function (label, val, mod) {
+        var pill = document.createElement('span');
+        pill.className = 'qh-transfer-stat' + (mod ? ' ' + mod : '');
+        pill.textContent = label + ': ' + String(val);
+        stripEl.appendChild(pill);
+      };
+      if (normAll.length || syncUploads.length) {
+        addStat(t('qh.transfers.state_published'), pubCount, pubCount ? 'qh-transfer-stat--ok' : '');
+        addStat(t('qh.transfers.state_import_pending'), pendCount, pendCount ? 'qh-transfer-stat--warn' : '');
+        addStat(t('qh.transfers.sync_uploads'), syncUploads.length, '');
+      }
+    }
     if (!pushSessions.length) {
       var emptyP = document.createElement('p');
       emptyP.className = 'qh-muted-help';
@@ -567,6 +649,7 @@ async function loadTransferCenter() {
         if (s.error_code) mParts.push('err=' + s.error_code);
         meta.textContent = mParts.join(' · ');
         info.appendChild(meta);
+        info.appendChild(qhTransferProgressEl(s));
 
         var actions = document.createElement('div');
         actions.className = 'device-card__actions';
@@ -676,6 +759,7 @@ async function inspectAirCatPushSession(explicitId) {
     if (s.error_code) metaParts.push('reason=' + s.error_code);
     meta.textContent = metaParts.join(' · ');
     info.appendChild(meta);
+    info.appendChild(qhTransferProgressEl(s));
 
     if (s.can_retry) {
       var warn = document.createElement('p');

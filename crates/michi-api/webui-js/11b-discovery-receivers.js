@@ -259,6 +259,11 @@ async function refreshHomeRoster() {
     if(outbox===null)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.outbox_unknown')));
     if(!devices.length)fragment.append(qhRosterNode('p','panel-result',qhLocaleKey('qh.device.roster_empty')));
     const orderedDevices=[...externalDevices,...devices.filter(isLocalServer)];
+    const nameCounts=new Map();
+    for(const d of orderedDevices){
+      const key=String(d.name||d.receiver_id||'').trim().toLowerCase();
+      if(key)nameCounts.set(key,(nameCounts.get(key)||0)+1);
+    }
     for(const d of orderedDevices){
       const mid=d.device_michi_id,unique=qhUniqueDevice(devices,'device_michi_id',mid)===d;
       const localSrv=isLocalServer(d);
@@ -269,8 +274,16 @@ async function refreshHomeRoster() {
       const header=qhRosterNode('div','qh-roster-header');
       const icon=qhRosterNode('span',qhDeviceIconClass(localSrv?'server':d.device_type));
       icon.setAttribute('aria-hidden','true');
-      const name=qhRosterNode('strong','device-card__title',d.name||d.receiver_id||'—');
+      const displayName=d.name||d.receiver_id||'—';
+      const name=qhRosterNode('strong','device-card__title',displayName);
       header.append(icon,name);
+      const dupKey=String(d.name||d.receiver_id||'').trim().toLowerCase();
+      if(dupKey&&(nameCounts.get(dupKey)||0)>1&&qhDeviceId(mid)){
+        const tag=document.createElement('span');
+        tag.className='qh-device-id-chip';
+        tag.textContent='id#'+String(mid).slice(0,8);
+        header.append(tag);
+      }
       const badges=qhRosterNode('div','qh-roster-badges');
       badges.append(qhRosterNode('span','device-badge '+(revoked?'device-badge--danger':trusted?'device-badge--verified':'device-badge--warning'),qhLocaleKey(revoked?'qh.link.device.revoked':trusted?'qh.device.authenticated':authorized?'qh.compat.authorized':'qh.link.device.unknown')));
       if(['online','offline','revoked'].includes(d.presence_state))badges.append(qhRosterNode('span','device-badge device-badge--muted',qhLocaleKey(d.presence_state==='online'?'qh.legacy.online':d.presence_state==='offline'?'qh.legacy.offline':'qh.link.device.revoked')));

@@ -17,6 +17,8 @@ function qhPurgeCardPinDom(card) {
   if (!right) return;
   var stalePin = right.querySelector('.pin-code-display');
   if (stalePin) stalePin.remove();
+  var staleCd = right.querySelector('.qh-pin-countdown');
+  if (staleCd) staleCd.remove();
   var staleCancel = right.querySelector('[data-pin-cancel-session]');
   if (staleCancel) staleCancel.remove();
   var clearedSpan = right.querySelector('.qh-pin-cleared');
@@ -28,17 +30,39 @@ function qhPurgeCardPinDom(card) {
   qhLocaleText(clearedSpan, 'qh.compat.pin_unavailable');
 }
 
+function qhFormatPinCountdown(remSec) {
+  var s = Math.max(0, Math.ceil(remSec));
+  var m = Math.floor(s / 60);
+  var r = s % 60;
+  return String(m) + ':' + (r < 10 ? '0' : '') + String(r);
+}
+
+function qhUpdatePinCountdowns(nowMs) {
+  var listEl = $('#pin-sessions-list');
+  if (!listEl || typeof listEl.querySelectorAll !== 'function') return;
+  Array.from(listEl.querySelectorAll('.pin-session-card[data-pin-session-id]')).forEach(function (c) {
+    var sid = c.getAttribute('data-pin-session-id');
+    var expMs = sid ? _pinExpiryBySession.get(sid) : undefined;
+    var cd = c.querySelector('.qh-pin-countdown');
+    if (!cd || !Number.isFinite(expMs)) return;
+    var remSec = Math.max(0, (expMs - nowMs) / 1000);
+    cd.textContent = qhFormatPinCountdown(remSec);
+    cd.className = 'badge ' + (remSec <= 30 ? 'warning' : 'beta') + ' qh-pin-countdown';
+  });
+}
+
 function qhSchedulePinExpirySweep(authEpoch, authGen) {
   if (_pinExpiryTimer) { clearTimeout(_pinExpiryTimer); _pinExpiryTimer = null; }
   if (!_pinExpiryBySession.size || typeof qhLinkLater !== 'function') return;
   var now = Date.now();
+  qhUpdatePinCountdowns(now);
   var soonestMs = Infinity;
   _pinExpiryBySession.forEach(function (expMs) {
     if (expMs < soonestMs) soonestMs = expMs;
   });
   if (!Number.isFinite(soonestMs)) return;
   _pinExpiryAuthGen = authGen;
-  var delayMs = Math.max(50, Math.min(soonestMs - now + 150, 600000));
+  var delayMs = Math.max(250, Math.min(soonestMs - now + 150, 1000));
   _pinExpiryTimer = qhLinkLater(function () {
     _pinExpiryTimer = null;
     if (authEpoch !== _authEpoch || (typeof AuthSession !== 'undefined' && AuthSession && authGen !== AuthSession.generation) || !qhHomeAdmin()) {
@@ -60,6 +84,7 @@ function qhSchedulePinExpirySweep(authEpoch, authGen) {
         }
       }
     });
+    qhUpdatePinCountdowns(curNow);
     qhSchedulePinExpirySweep(authEpoch, authGen);
     if (expiredAny && qhHomeAdmin() && canPerformProtectedAction() && _pinExpiryBySession.size === 0) {
       loadPairingSessions();
@@ -185,6 +210,15 @@ async function loadPairingSessions() {
               right.insertBefore(existingPin, existingCancel || null);
             }
             if (existingPin.textContent !== String(sess.pin)) existingPin.textContent = String(sess.pin);
+            var existingCd = right.querySelector('.qh-pin-countdown');
+            if (!existingCd) {
+              existingCd = document.createElement('span');
+              existingCd.className = 'badge beta qh-pin-countdown';
+              existingCd.setAttribute('role', 'timer');
+              existingCd.setAttribute('aria-live', 'off');
+              right.insertBefore(existingCd, existingCancel || null);
+            }
+            existingCd.textContent = qhFormatPinCountdown(Math.max(0, (expMs - renderNow) / 1000));
             if (!existingCancel) {
               existingCancel = document.createElement('button');
               existingCancel.type = 'button';
@@ -197,6 +231,8 @@ async function loadPairingSessions() {
           } else {
             var stalePin = right.querySelector('.pin-code-display');
             if (stalePin) stalePin.remove();
+            var staleCd = right.querySelector('.qh-pin-countdown');
+            if (staleCd) staleCd.remove();
             var staleCancel = right.querySelector('[data-pin-cancel-session]');
             if (staleCancel) staleCancel.remove();
             var clearedSpan = right.querySelector('.qh-pin-cleared');
@@ -254,6 +290,13 @@ async function loadPairingSessions() {
         qhLocaleTextAttribute(pinBox,'aria-label','qh.compat.pin_label');
         pinBox.textContent = String(sess.pin);
         rightNode.appendChild(pinBox);
+
+        var cdBadge = document.createElement('span');
+        cdBadge.className = 'badge beta qh-pin-countdown';
+        cdBadge.setAttribute('role', 'timer');
+        cdBadge.setAttribute('aria-live', 'off');
+        cdBadge.textContent = qhFormatPinCountdown(Math.max(0, (expMs - renderNow) / 1000));
+        rightNode.appendChild(cdBadge);
 
         var cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
@@ -598,7 +641,7 @@ function qhResetLinkReads(){
 
 // Session reset boundary; called synchronously after generation invalidation where applicable.
 function qhResetLinkPresentation(){
-  for(const id of ['#ecosystem-devices','#michilink-self-test-results','#qh-link-test-summary','#aircat-status-panel','#qh-aircat-summary','#qh-transfer-session-result','#qh-transfer-sessions-list','#qh-transfer-sync-list']){const el=$(id);if(el)qhLocaleValue(el,'');}
+  for(const id of ['#ecosystem-devices','#michilink-self-test-results','#qh-link-test-summary','#aircat-status-panel','#qh-aircat-summary','#qh-transfer-summary-strip','#qh-transfer-session-result','#qh-transfer-sessions-list','#qh-transfer-sync-list']){const el=$(id);if(el)qhLocaleValue(el,'');}
   const devices=$('#ecosystem-devices');if(devices){qhLinkDeviceViews.delete(devices);devices.removeAttribute('aria-busy');}
   const linkTest=$('#page-michilink button[data-qh-click="test-michi-link"]');if(linkTest)linkTest.disabled=false;
 }

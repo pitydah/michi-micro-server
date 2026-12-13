@@ -774,7 +774,7 @@ function updateNowPlaying(track) {
   if (cover) {
     cover.innerHTML = track.artwork_id
       ? '<img class="michi-artwork" src="/api/v1/artwork/' + encodeURIComponent(track.artwork_id) + '" alt="">'
-      : fluentIcon('streaming');
+      : '<div class="np-cover-placeholder"><span class="ui-icon fluent-streaming cover-icon" aria-hidden="true"></span></div>';
   }
   const title = $('#np-title');
   const artist = $('#np-artist');
@@ -800,6 +800,7 @@ function updateNowPlaying(track) {
   const dur = $('#np-duration');
   if (dur) dur.textContent = fmtDur(track.duration_ms);
   qhRenderSignalTruth(track);
+  if (typeof qhSyncPlayingRowHighlight === 'function') qhSyncPlayingRowHighlight();
 }
 
 function updateMiniPlayer(track) {
