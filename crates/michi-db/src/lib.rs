@@ -7777,6 +7777,49 @@ pub async fn list_aircat_push_sessions_for_owner(
     Ok(rows.iter().map(row_to_aircat_push_session).collect())
 }
 
+pub async fn list_aircat_push_sessions_admin(
+    pool: &SqlitePool,
+    state_filter: Option<&str>,
+    owner_filter: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<AircatPushSessionRecord>, i64), DbError> {
+    let st = state_filter.map(str::trim).filter(|s| !s.is_empty());
+    let own = owner_filter.map(str::trim).filter(|s| !s.is_empty());
+    let own_pattern = own.map(|o| format!("%{o}%"));
+
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM aircat_push_sessions
+         WHERE (?1 IS NULL OR UPPER(state) = UPPER(?1))
+           AND (?2 IS NULL OR owner_principal_id LIKE ?2)",
+    )
+    .bind(st)
+    .bind(own_pattern.as_deref())
+    .fetch_one(pool)
+    .await?;
+
+    let rows = sqlx::query(
+        "SELECT session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename,
+                declared_size_bytes, received_bytes, expected_sha256, computed_sha256,
+                staging_rel_path, published_track_id, duplicate_of_track_id, error_code,
+                error_message, created_at, updated_at, expires_at
+         FROM aircat_push_sessions
+         WHERE (?1 IS NULL OR UPPER(state) = UPPER(?1))
+           AND (?2 IS NULL OR owner_principal_id LIKE ?2)
+         ORDER BY updated_at DESC, created_at DESC
+         LIMIT ?3 OFFSET ?4",
+    )
+    .bind(st)
+    .bind(own_pattern.as_deref())
+    .bind(limit.clamp(1, 100))
+    .bind(offset.max(0))
+    .fetch_all(pool)
+    .await?;
+
+    Ok((rows.iter().map(row_to_aircat_push_session).collect(), total))
+}
+
 pub async fn sum_active_aircat_push_bytes(pool: &SqlitePool) -> Result<i64, DbError> {
     let total: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(declared_size_bytes), 0)

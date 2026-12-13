@@ -1767,3 +1767,118 @@ async fn test_r4_a06_migration_v59_to_v60_rollback_and_keyset_query_plan() {
     assert_eq!(rb_ver, 59);
     rb_pool.close().await;
 }
+
+#[tokio::test]
+async fn test_r4_cl04_admin_aircat_push_sessions_acl_and_sanitization() {
+    let h = setup_r4_harness().await;
+
+    // 1. Unauthenticated -> 401; non-admin Home member -> 403 fail-closed
+    let (st_unauth, _) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/admin/aircat/push/sessions",
+        None,
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
+
+    let (st_forbid, _) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/admin/aircat/push/sessions",
+        Some(&h.home_member_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_forbid, StatusCode::FORBIDDEN);
+
+    // 2. Enable push policy and grant home member aircat.push, propose a real session
+    let (st_pol, _) = send_req(
+        &h.app,
+        Method::PUT,
+        "/api/v1/admin/access/policies",
+        Some(&h.admin_token),
+        Some(json!({ "aircat_push_enabled": true })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_pol, StatusCode::OK);
+
+    let principal_id = format!("home:{}", h.home_member_id);
+    let (st_gr, _) = send_req(
+        &h.app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{principal_id}"),
+        Some(&h.admin_token),
+        Some(json!({ "scopes": ["aircat.push", "hub.read"], "expected_revision": 0 })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_gr, StatusCode::OK);
+
+    let wav = make_valid_wav(42, 32);
+    let sha = format!("{:x}", Sha256::digest(&wav));
+    let (st_prop, prop_val) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/aircat/push/propose",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "cl04_admin_list.wav",
+            "size_bytes": wav.len(),
+            "expected_sha256": sha,
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_prop, StatusCode::CREATED, "propose failed: {prop_val}");
+    let sid = prop_val["session"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 3. Admin queries paginated & filtered list, receives sanitized session + roots (zero host paths)
+    let (st_list, list_val) = send_req(
+        &h.app,
+        Method::GET,
+        &format!(
+            "/api/v1/admin/aircat/push/sessions?status=ADMITTED&principal_id={}&limit=10&offset=0",
+            h.home_member_id
+        ),
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_list, StatusCode::OK, "admin list failed: {list_val}");
+    assert_eq!(list_val["total"].as_i64(), Some(1));
+    let sessions = list_val["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["session_id"].as_str(), Some(sid.as_str()));
+    assert_eq!(
+        sessions[0]["owner_principal_id"].as_str(),
+        Some(principal_id.as_str())
+    );
+    assert!(list_val["roots"]
+        .as_array()
+        .map(|a| !a.is_empty())
+        .unwrap_or(false));
+    let raw_str = list_val.to_string();
+    assert!(
+        !raw_str.contains(&h.music_dir.display().to_string()),
+        "host filesystem path leaked in admin sessions DTO"
+    );
+    assert!(
+        !raw_str.contains("staging_rel_path"),
+        "staging_rel_path leaked in admin sessions DTO"
+    );
+}
