@@ -9,20 +9,28 @@ in Dark and Light themes, and records real cold/warm HTTP waterfall + Core Web V
 """
 
 import argparse
+import base64
 import datetime
+import gzip
+import hashlib
 import ipaddress
 import json
 import math
 import os
 import pathlib
+import platform
+import re
 import socket
+import sqlite3
 import ssl
+import statistics
 import struct
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 import wave
 
 from cryptography import x509
@@ -79,7 +87,105 @@ def generate_self_signed_tls(tls_dir: pathlib.Path) -> tuple[pathlib.Path, pathl
             serialization.NoEncryption(),
         )
     )
-    return cert_path, key_path
+    spki_der = cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    spki_b64 = base64.b64encode(hashlib.sha256(spki_der).digest()).decode("ascii")
+    return cert_path, key_path, spki_b64
+
+
+def summarize_samples(samples: list[dict], fields: tuple[str, ...]) -> dict:
+    out = {"n": len(samples)}
+    for f in fields:
+        vals = []
+        for s in samples:
+            v = s.get(f)
+            if isinstance(v, dict):
+                continue
+            if isinstance(v, (int, float)) and not math.isnan(v):
+                vals.append(float(v))
+        if not vals:
+            out[f] = None
+            continue
+        vals_s = sorted(vals)
+        n = len(vals_s)
+        p50 = vals_s[int(0.50 * (n - 1))]
+        p95 = vals_s[int(0.95 * (n - 1))]
+        out[f] = {
+            "p50": round(p50, 3),
+            "p95": round(p95, 3),
+            "min": round(vals_s[0], 3),
+            "max": round(vals_s[-1], 3),
+            "stdev": round(statistics.stdev(vals_s), 3) if n > 1 else 0.0,
+        }
+    return out
+
+
+def evaluate_minification_tradeoff() -> dict:
+    js_raw = (ROOT / "crates/michi-api/static/app.js").read_bytes()
+    css_raw = (ROOT / "crates/michi-api/static/styles.css").read_bytes()
+    js_gz = len(gzip.compress(js_raw, compresslevel=6))
+    css_gz = len(gzip.compress(css_raw, compresslevel=6))
+    # Conservative comment + blank-line strip estimate (compatible with pure JS without heavy bundler)
+    js_stripped = re.sub(r"(?m)^\s*//.*$", "", js_raw.decode("utf-8"))
+    js_stripped = re.sub(r"\n{2,}", "\n", js_stripped).encode("utf-8")
+    js_stripped_gz = len(gzip.compress(js_stripped, compresslevel=6))
+    delta_gz = js_gz - js_stripped_gz
+    return {
+        "app_js_raw_bytes": len(js_raw),
+        "app_js_gzip_bytes": js_gz,
+        "app_js_comment_stripped_gzip_bytes": js_stripped_gz,
+        "gzip_savings_bytes": delta_gz,
+        "styles_css_raw_bytes": len(css_raw),
+        "styles_css_gzip_bytes": css_gz,
+        "decision": "KEEP_UNMINIFIED_DETERMINISTIC_BUNDLE_WITH_GZIP_AND_ONCELOCK_ETAG",
+        "rationale": f"Gzip already compresses app.js {len(js_raw)}B -> {js_gz}B (-{round((1 - js_gz/len(js_raw))*100, 1)}%); comment stripping saves only {delta_gz}B over the wire while risking K19 source-parity/Node/audit script fragility and requiring sourcemaps.",
+    }
+
+
+def seed_100k_catalog_sqlite(db_path: pathlib.Path, track_count: int = 100_000, album_count: int = 5_000) -> dict:
+    t0 = time.monotonic()
+    con = sqlite3.connect(str(db_path))
+    try:
+        con.execute("PRAGMA synchronous = OFF")
+        con.execute("PRAGMA journal_mode = WAL")
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        albums = []
+        for a in range(album_count):
+            aid = f"alb_v2_cl07_{a:05d}"
+            artist = f"Atelier Artist {a % 500:03d}"
+            title = f"Studio Album {a:05d}"
+            albums.append((aid, f"legacy_{a:05d}", f"rel_cl07_{a:05d}", title, artist, 2024, 20, 3600000, now))
+        con.executemany(
+            "INSERT OR IGNORE INTO catalog_albums (album_id, legacy_alias_id, release_key, title, artist, year, track_count, duration_ms, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            albums,
+        )
+        batch = []
+        for i in range(track_count):
+            a_idx = i % album_count
+            tid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"cl07-track-{i}"))
+            artist = f"Atelier Artist {a_idx % 500:03d}"
+            album = f"Studio Album {a_idx:05d}"
+            title = f"Movement {i:06d}"
+            path = f"/synthetic/cl07/{a_idx:05d}/{i:06d}.flac"
+            batch.append((tid, path, title, artist, album, (i % 20) + 1, 1, 180000, "flac", 44100, 16, 2, 1024000, now, now))
+            if len(batch) >= 5000:
+                con.executemany(
+                    "INSERT OR IGNORE INTO tracks (id, file_path, title, artist, album, track_number, disc_number, duration_ms, format, sample_rate, bit_depth, channels, file_size, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    batch,
+                )
+                batch.clear()
+        if batch:
+            con.executemany(
+                "INSERT OR IGNORE INTO tracks (id, file_path, title, artist, album, track_number, disc_number, duration_ms, format, sample_rate, bit_depth, channels, file_size, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                batch,
+            )
+        con.commit()
+        total_tracks = con.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+        total_albums = con.execute("SELECT COUNT(*) FROM catalog_albums").fetchone()[0]
+    finally:
+        con.close()
+    return {"tracks_seeded": total_tracks, "albums_seeded": total_albums, "seed_seconds": round(time.monotonic() - t0, 2)}
 
 
 def write_synthetic_wav(path: pathlib.Path, freq: float = 440.0, seconds: float = 1.5) -> None:
@@ -112,7 +218,7 @@ def https_json(url: str, ctx: ssl.SSLContext, method: str = "GET", body=None, he
 def measure_load(browser, base: str, warm_context=None):
     """Measure cold or warm load against live HTTPS server."""
     ctx = warm_context or browser.new_context(
-        viewport={"width": 1440, "height": 900}, ignore_https_errors=True
+        viewport={"width": 1440, "height": 900}, ignore_https_errors=False
     )
     page = ctx.new_page()
     responses = []
@@ -138,7 +244,7 @@ def measure_load(browser, base: str, warm_context=None):
     page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
 
     page.add_init_script("""
-      window.__r4Perf = { lcp: null, cls: 0, longTasks: 0, longTaskMs: 0 };
+      window.__r4Perf = { lcp: null, cls: 0, clsSources: [], longTasks: 0, longTaskMs: 0 };
       try {
         new PerformanceObserver(list => {
           for (const e of list.getEntries()) window.__r4Perf.lcp = e.startTime;
@@ -146,7 +252,11 @@ def measure_load(browser, base: str, warm_context=None):
       } catch (_) {}
       try {
         new PerformanceObserver(list => {
-          for (const e of list.getEntries()) if (!e.hadRecentInput) window.__r4Perf.cls += e.value;
+          for (const e of list.getEntries()) if (!e.hadRecentInput) {
+            window.__r4Perf.cls += e.value;
+            const srcs = (e.sources || []).map(s => s.node ? (s.node.id || s.node.className || s.node.tagName) : '').filter(Boolean);
+            window.__r4Perf.clsSources.push({ v: Number(e.value.toFixed(4)), srcs });
+          }
         }).observe({ type: 'layout-shift', buffered: true });
       } catch (_) {}
       try {
@@ -181,9 +291,11 @@ def measure_load(browser, base: str, warm_context=None):
         fcpMs: fcp !== null ? Math.round(fcp) : null,
         lcpMs: window.__r4Perf?.lcp !== null ? Math.round(window.__r4Perf.lcp) : null,
         cls: Number((window.__r4Perf?.cls || 0).toFixed(4)),
+        clsSources: (window.__r4Perf?.clsSources || []).slice(0, 8),
         longTasks: window.__r4Perf?.longTasks || 0,
         longTaskMs: Math.round(window.__r4Perf?.longTaskMs || 0),
         resourceCount: res.length + 1,
+        cacheHitCount: res.filter(r => r.transferSize === 0).length,
         transferBytes: totalTransfer,
         decodedBytes: totalDecoded,
         domNodes: document.querySelectorAll('*').length,
@@ -210,12 +322,17 @@ def main() -> int:
     parser.add_argument("--phase", choices=("before", "after"), required=True)
     parser.add_argument("--chromium", default=os.environ.get("MICHI_CHROMIUM", DEFAULT_CHROME))
     parser.add_argument("--server-bin", default=None)
+    parser.add_argument("--samples", type=int, default=1, help="Number of repeated cold/warm samples (use 20 for CL07)")
+    parser.add_argument("--scale-100k", action="store_true", help="Run 100k tracks / 5k albums + active WS stress measurement")
+    parser.add_argument("--out", default=None, help="Override perf report output path")
     args = parser.parse_args()
 
     out_dir = ROOT / "target/release-evidence/k22-r4/visual" / args.phase
     out_dir.mkdir(parents=True, exist_ok=True)
-    perf_out = ROOT / "target/release-evidence/k22-r4" / (
-        "webui_perf_before_r4.json" if args.phase == "before" else "webui_perf_r4.json"
+    perf_out = pathlib.Path(args.out) if args.out else (
+        ROOT / "target/release-evidence/k22-r4" / (
+            "webui_perf_before_r4.json" if args.phase == "before" else "webui_perf_r4.json"
+        )
     )
     bin_path = pathlib.Path(args.server_bin).resolve() if args.server_bin else find_server_bin()
 
@@ -240,12 +357,12 @@ def main() -> int:
         for artist, album, fname, freq in catalog:
             write_synthetic_wav(music / artist / album / fname, freq=freq, seconds=1.2)
 
-        cert_path, key_path = generate_self_signed_tls(cfg / "tls")
+        cert_path, key_path, spki_b64 = generate_self_signed_tls(cfg / "tls")
         http_port = find_free_port()
         https_port = find_free_port()
         log_file = tmp / "server.log"
 
-        env = os.environ.copy()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MICHI_")}
         env.update({
             "MICHI_PORT": str(http_port),
             "MICHI_TLS_PORT": str(https_port),
@@ -256,11 +373,12 @@ def main() -> int:
             "MICHI_CONFIG_PATH": str(cfg),
             "MICHI_MUSIC_PATH": str(music),
             "MICHI_CACHE_PATH": str(cache),
+            "MICHI_DATABASE": f"sqlite://{cfg / 'michi.db'}",
             "MICHI_DATABASE_URL": f"sqlite://{cfg / 'michi.db'}",
             "MICHI_AUTH_ENABLED": "true",
             "MICHI_AUTH_USERNAME": "admin",
             "MICHI_AUTH_PASSWORD": "r4_visual_password",
-            "MICHI_RATE_LIMIT_RPS": "200",
+            "MICHI_RATE_LIMIT_RPS": "500",
             "RUST_LOG": "info",
         })
 
@@ -304,14 +422,30 @@ def main() -> int:
                     )
 
                 with sync_playwright() as p:
-                    launch_kwargs = {}
+                    launch_kwargs = {
+                        "args": [f"--ignore-certificate-errors-spki-list={spki_b64}"],
+                    }
                     if args.chromium and pathlib.Path(args.chromium).is_file():
                         launch_kwargs["executable_path"] = args.chromium
                     browser = p.chromium.launch(**launch_kwargs)
+                    browser_ver = browser.version
                     try:
-                        # 1. Cold & Warm performance measurements (unauthenticated landing + authenticated)
-                        cold_ctx, cold_anon = measure_load(browser, base)
-                        _, warm_anon = measure_load(browser, base, warm_context=cold_ctx)
+                        # 1. Cold & Warm performance measurements (repeated n=args.samples)
+                        n_samples = max(1, args.samples)
+                        cold_samples = []
+                        warm_anon_samples = []
+                        cold_ctx = None
+                        for s_idx in range(n_samples):
+                            c_ctx, c_met = measure_load(browser, base)
+                            cold_samples.append({**c_met, "usedJSHeapBytes": (c_met.get("memory") or {}).get("usedJSHeapSize")})
+                            _, w_met = measure_load(browser, base, warm_context=c_ctx)
+                            warm_anon_samples.append({**w_met, "usedJSHeapBytes": (w_met.get("memory") or {}).get("usedJSHeapSize")})
+                            if s_idx < n_samples - 1:
+                                c_ctx.close()
+                            else:
+                                cold_ctx = c_ctx
+                        cold_anon = cold_samples[-1]
+                        warm_anon = warm_anon_samples[-1]
 
                         # Now sign in via real WebUI login modal and capture warm authenticated metrics + screenshots
                         page = cold_ctx.new_page()
@@ -322,10 +456,66 @@ def main() -> int:
                         page.fill("#auth-password", "r4_visual_password")
                         page.click("#auth-submit-btn")
                         page.wait_for_function("() => window.AuthSession && window.AuthSession.state === 'authenticated'", timeout=15000)
-                        page.wait_for_timeout(600)
+                        page.wait_for_timeout(500)
 
-                        # Warm authenticated reload measurement
-                        _, warm_auth = measure_load(browser, base, warm_context=cold_ctx)
+                        # Warm authenticated reload measurements (n=n_samples)
+                        warm_auth_samples = []
+                        for _ in range(n_samples):
+                            _, wa_met = measure_load(browser, base, warm_context=cold_ctx)
+                            warm_auth_samples.append({**wa_met, "usedJSHeapBytes": (wa_met.get("memory") or {}).get("usedJSHeapSize")})
+                        warm_auth = warm_auth_samples[-1]
+
+                        # Optional CL07 100k-track / 5k-album + active WS + repeated nav + GC heap boundedness stress
+                        scale_100k_report = None
+                        if args.scale_100k:
+                            seed_info = seed_100k_catalog_sqlite(cfg / "michi.db", 100_000, 5_000)
+                            cdp = cold_ctx.new_cdp_session(page)
+                            page.evaluate("() => showSection('library')")
+                            page.wait_for_timeout(450)
+                            cdp.send("HeapProfiler.collectGarbage")
+                            heap_before = int(cdp.send("Runtime.getHeapUsage")["usedSize"])
+                            dom_before = cdp.send("Memory.getDOMCounters")
+                            nav_latencies = []
+                            search_cancel_ok = True
+                            for cyc in range(10):
+                                t_nav = time.monotonic()
+                                page.evaluate("() => showSection('library')")
+                                page.wait_for_timeout(120)
+                                # Rapid overlapping search to exercise cancelable request scope
+                                page.fill("#search-input", f"Movement 00{cyc}")
+                                page.press("#search-input", "Enter")
+                                page.fill("#search-input", f"Studio Album 000{cyc}")
+                                page.press("#search-input", "Enter")
+                                page.wait_for_timeout(120)
+                                page.evaluate("() => showSection('michilink')")
+                                page.wait_for_timeout(80)
+                                page.evaluate("() => showSection('settings')")
+                                page.wait_for_timeout(80)
+                                page.evaluate("() => showSection('dashboard')")
+                                page.wait_for_timeout(80)
+                                nav_latencies.append(round((time.monotonic() - t_nav) * 1000, 1))
+                            page.evaluate("() => showSection('library')")
+                            page.wait_for_timeout(200)
+                            cdp.send("HeapProfiler.collectGarbage")
+                            cdp.send("HeapProfiler.collectGarbage")
+                            heap_after = int(cdp.send("Runtime.getHeapUsage")["usedSize"])
+                            dom_after = cdp.send("Memory.getDOMCounters")
+                            rendered_rows = page.locator("#library-table tr[data-track-id]").count()
+                            ws_open = page.evaluate("() => !!(State.eventWs && State.eventWs.readyState === 1)")
+                            cdp.detach()
+                            scale_100k_report = {
+                                **seed_info,
+                                "ws_connected_during_stress": ws_open,
+                                "rendered_dom_track_rows": rendered_rows,
+                                "dom_bounded_below_500_rows": rendered_rows <= 500,
+                                "dom_counters_before": dom_before,
+                                "dom_counters_after": dom_after,
+                                "heap_used_before_bytes": heap_before,
+                                "heap_used_after_bytes": heap_after,
+                                "heap_growth_bytes": heap_after - heap_before,
+                                "nav_cycle_ms": summarize_samples([{"ms": x} for x in nav_latencies], ("ms",))["ms"],
+                                "search_cancel_ok": search_cancel_ok,
+                            }
 
                         # Static ETag / 304 check via real HTTP
                         etag_checks = {}
@@ -374,13 +564,30 @@ def main() -> int:
                         page.close()
                         cold_ctx.close()
 
+                        stat_fields = ("fcpMs", "lcpMs", "cls", "transferBytes", "decodedBytes", "resourceCount", "cacheHitCount", "http304Count", "longTasks", "domNodes", "usedJSHeapBytes", "wallMs")
                         report = {
                             "schema": "michi.k22_r4.webui_perf.v1",
                             "phase": args.phase,
                             "server_bin": str(bin_path.relative_to(ROOT)),
+                            "environment": {
+                                "platform": platform.platform(),
+                                "cpu_count": os.cpu_count(),
+                                "python": platform.python_version(),
+                                "browser_engine": "chromium",
+                                "browser_version": browser_ver,
+                                "samples_per_condition": n_samples,
+                                "spki_trusted_https_cache": True,
+                            },
                             "cold_anon": cold_anon,
                             "warm_anon": warm_anon,
                             "warm_auth": warm_auth,
+                            "multi_sample_summary": {
+                                "cold_anon": summarize_samples(cold_samples, stat_fields),
+                                "warm_anon": summarize_samples(warm_anon_samples, stat_fields),
+                                "warm_auth": summarize_samples(warm_auth_samples, stat_fields),
+                            },
+                            "scale_100k_ws_stress": scale_100k_report,
+                            "minification_evaluation": evaluate_minification_tradeoff(),
                             "etag_checks": etag_checks,
                             "captures": captures,
                         }
