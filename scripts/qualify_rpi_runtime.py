@@ -6,7 +6,7 @@ Performs strict hardware and runtime qualification:
 1. Inspects /proc/device-tree/model to prove physical Raspberry Pi 4 or 5 hardware.
 2. Starts native michi-server binary in isolated temporary environment.
 3. Verifies readiness (/health/live == 200, /api/v1/server/info == valid).
-4. Verifies database migrations and schema invariants (version == 59).
+4. Verifies database migrations and schema invariants (version == 60).
 5. Executes streaming smoke (scans mock audio, streams audio bytes over HTTP Range 206).
 6. Captures mini resource sanity (RSS ceiling, thread count, process survival).
 7. Emits rich physical hardware evidence artifact.
