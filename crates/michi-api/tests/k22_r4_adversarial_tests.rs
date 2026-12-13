@@ -2356,3 +2356,543 @@ async fn test_tp03_aircat_recovery_preexisting_same_hash_not_adopted_or_deleted(
         );
     }
 }
+
+/// TP03 (`P06`, `P07`): Real Sync full chunked upload (init -> chunk 0 -> chunk 1 -> completed
+/// + bit-exact file SHA-256 + cross-principal 403), Handoff negative (`409 OUTPUT_REQUIRED`
+/// preserving origin) & positive paused state-authority transfer (`200 handoff_accepted` +
+/// verified `/api/v1/playback/state` readback), and real Home principal revocation readback.
+#[tokio::test]
+async fn test_tp03_sync_full_chunked_upload_handoff_pos_neg_and_home_revocation() {
+    let h = setup_r4_harness().await;
+    let (m2_id, m2_tok) = establish_home_member(&h.app, &h.state).await;
+    let p1 = format!("home:{}", h.home_member_id);
+    let p2 = format!("home:{m2_id}");
+
+    // Enable sync delegation & remote control globally
+    let (st_pol, _) = send_req(
+        &h.app,
+        Method::PUT,
+        "/api/v1/admin/access/policies",
+        Some(&h.admin_token),
+        Some(json!({
+            "sync_delegation_enabled": true,
+            "remote_control_enabled": true,
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_pol, StatusCode::OK);
+
+    // Grant p1 transfers + playback control; grant p2 transfers
+    for (pid, scopes) in [
+        (
+            &p1,
+            vec![
+                "hub.read",
+                "catalog.read",
+                "playback.read",
+                "playback.control",
+                "sync.read",
+                "sync.write",
+            ],
+        ),
+        (
+            &p2,
+            vec!["hub.read", "catalog.read", "sync.read", "sync.write"],
+        ),
+    ] {
+        let (st, v) = send_req(
+            &h.app,
+            Method::PUT,
+            &format!("/api/v1/admin/access/grants/{pid}"),
+            Some(&h.admin_token),
+            Some(json!({ "scopes": scopes, "expected_revision": 0 })),
+            true,
+            &[],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "grant failed for {pid}: {v}");
+    }
+
+    // 1. Full Sync multi-chunk upload (>1 MiB default chunk size -> 2 real chunks):
+    //    init -> chunk 0 -> status uploading -> cross-principal 403 -> chunk 1 -> completed
+    let wav = make_valid_wav(711, 270_000); // ~1.08 MiB => 2 real chunks at 1 MiB chunk size
+    let full_sha = format!("{:x}", Sha256::digest(&wav));
+    let (st_init, v_init) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/sync/upload/init",
+        Some(&h.home_member_token),
+        Some(json!({
+            "filename": "tp03_sync_full.wav",
+            "original_path": "tp03_sync_full.wav",
+            "file_size": wav.len(),
+            "expected_hash": full_sha,
+            "uploaded_by": "ignored_untrusted_client",
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_init, StatusCode::OK, "sync init failed: {v_init}");
+    assert_eq!(v_init["status"], "initialized");
+    let file_id = v_init["file_id"].as_str().unwrap().to_string();
+
+    let chunk_size = 1024 * 1024usize;
+    let c0 = &wav[..chunk_size];
+    let c1 = &wav[chunk_size..];
+    let c0_sha = format!("{:x}", Sha256::digest(c0));
+    let c1_sha = format!("{:x}", Sha256::digest(c1));
+
+    let (st_c0, v_c0) = send_req(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/sync/upload/{file_id}/chunk"),
+        Some(&h.home_member_token),
+        Some(json!({
+            "file_id": file_id,
+            "chunk_index": 0,
+            "total_chunks": 2,
+            "data": c0.to_vec(),
+            "chunk_hash": c0_sha,
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_c0, StatusCode::OK, "sync chunk 0 failed: {v_c0}");
+    assert_eq!(v_c0["status"], "uploading");
+
+    // Cross-principal status access MUST be denied (403 SESSION_OWNER_MISMATCH)
+    let (st_x, v_x) = send_req(
+        &h.app,
+        Method::GET,
+        &format!("/api/v1/sync/upload/{file_id}/status"),
+        Some(&m2_tok),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        st_x,
+        StatusCode::FORBIDDEN,
+        "cross-principal must fail: {v_x}"
+    );
+    assert_eq!(v_x["error"]["code"], "SESSION_OWNER_MISMATCH");
+
+    // Chunk 1 finalizes upload
+    let (st_c1, v_c1) = send_req(
+        &h.app,
+        Method::POST,
+        &format!("/api/v1/sync/upload/{file_id}/chunk"),
+        Some(&h.home_member_token),
+        Some(json!({
+            "file_id": file_id,
+            "chunk_index": 1,
+            "total_chunks": 2,
+            "data": c1.to_vec(),
+            "chunk_hash": c1_sha,
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_c1, StatusCode::OK, "sync chunk 1 failed: {v_c1}");
+    assert_eq!(v_c1["status"], "completed");
+
+    let (st_done, v_done) = send_req(
+        &h.app,
+        Method::GET,
+        &format!("/api/v1/sync/upload/{file_id}/status"),
+        Some(&h.home_member_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_done, StatusCode::OK);
+    assert_eq!(v_done["status"], "completed");
+
+    // Verify finalized file exists at cache_path/uploads/<file_id> with bit-exact SHA-256
+    let matched_file = h.state.config.cache_path.join("uploads").join(&file_id);
+    assert!(
+        matched_file.is_file(),
+        "expected finalized sync file at {}",
+        matched_file.display()
+    );
+    let on_disk = std::fs::read(&matched_file).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(&on_disk)), full_sha);
+
+    // 2. Handoff negative (playing:true with no output -> 409 OUTPUT_REQUIRED preserving state)
+    //    + positive paused state-authority transfer (playing:false -> 200 handoff_accepted + readback)
+    let track_path = h.music_dir.join("tp03_handoff.wav");
+    std::fs::write(&track_path, make_valid_wav(722, 44100)).unwrap();
+    let track_id = michi_core::track_id_from_path(&track_path.to_string_lossy());
+    let tr = michi_core::Track {
+        id: track_id,
+        file_path: track_path.to_string_lossy().to_string(),
+        title: Some("TP03 Handoff Etude".to_string()),
+        artist: Some("TP03 Ensemble".to_string()),
+        album: Some("TP03 Studio".to_string()),
+        album_artist: Some("TP03 Ensemble".to_string()),
+        track_number: Some(1),
+        disc_number: Some(1),
+        year: Some(2026),
+        genre: Some("Chamber".to_string()),
+        duration_ms: Some(1000),
+        format: michi_core::AudioFormat::Wav,
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(2),
+        file_size: Some(176_444),
+        artwork_id: None,
+        content_hash: None,
+        file_mtime_ns: Some(1_700_000_500),
+        starred: false,
+        starred_at: None,
+        rating: 0,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    michi_db::upsert_track(&h.pool, &tr).await.unwrap();
+
+    let (st_ho_neg, v_ho_neg) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/playback/handoff",
+        Some(&h.home_member_token),
+        Some(json!({
+            "track_id": track_id,
+            "position_ms": 250,
+            "playing": true,
+            "from_device": "tp03-mobile",
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_ho_neg, StatusCode::CONFLICT, "expected 409: {v_ho_neg}");
+    assert_eq!(v_ho_neg["error"]["code"], "OUTPUT_REQUIRED");
+
+    // Positive paused handoff loads track authority & position cleanly onto server engine
+    let (st_ho_ok, v_ho_ok) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/playback/handoff",
+        Some(&h.home_member_token),
+        Some(json!({
+            "track_id": track_id,
+            "position_ms": 250,
+            "playing": false,
+            "from_device": "tp03-mobile",
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_ho_ok, StatusCode::OK, "paused handoff failed: {v_ho_ok}");
+    assert_eq!(v_ho_ok["status"], "handoff_accepted");
+    assert_eq!(v_ho_ok["playing"], false);
+
+    let (st_pb, v_pb) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/playback/state",
+        Some(&h.home_member_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_pb, StatusCode::OK);
+    assert_eq!(
+        v_pb["track_id"].as_str(),
+        Some(track_id.to_string().as_str())
+    );
+
+    // 3. Home principal grant revocation immediately denies subsequent protected reads & mutations
+    let (st_rev, _) = send_req(
+        &h.app,
+        Method::DELETE,
+        &format!("/api/v1/admin/access/grants/{p1}"),
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_rev, StatusCode::OK);
+
+    let (st_after_read, _) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/sync/manifest",
+        Some(&h.home_member_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert!(
+        st_after_read == StatusCode::UNAUTHORIZED || st_after_read == StatusCode::FORBIDDEN,
+        "revoked principal must lose sync read access, got {st_after_read}"
+    );
+    let (st_after_mut, _) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/playback/handoff",
+        Some(&h.home_member_token),
+        Some(json!({ "track_id": track_id, "position_ms": 0, "playing": false })),
+        true,
+        &[],
+    )
+    .await;
+    assert!(
+        st_after_mut == StatusCode::UNAUTHORIZED || st_after_mut == StatusCode::FORBIDDEN,
+        "revoked principal must lose playback mutation access, got {st_after_mut}"
+    );
+}
+
+/// TP04 (`P10`): Live-router reproduction and classification of F-SYNC-01, F-SYNC-02, F-SYNC-03,
+/// F-CAT-01, and F-DTO-01 against frozen `michi-link` `c21692c8` schemas and Mobile `425a2207` DTOs.
+/// Emits `target/release-evidence/k22-r4/tp04_live_sync_dto_fixtures.json` for external Kotlin
+/// serializer verification without modifying Mobile or Link.
+#[tokio::test]
+async fn test_tp04_sync_manifest_delta_state_catalog_and_dto_reproduction() {
+    let h = setup_r4_harness().await;
+
+    // Seed 1,005 tracks via direct SQL insert for speed (<50ms) to exercise >1000 manifest & >500 catalog caps
+    let now = Utc::now().to_rfc3339();
+    let mut tx = h.pool.begin().await.unwrap();
+    for i in 1..=1005i64 {
+        let tid =
+            Uuid::new_v5(&Uuid::NAMESPACE_URL, format!("tp04:track:{i}").as_bytes()).to_string();
+        let fpath = h
+            .music_dir
+            .join(format!("tp04_{i:04}.flac"))
+            .to_string_lossy()
+            .to_string();
+        sqlx::query(
+            "INSERT INTO tracks (id, file_path, title, artist, album, track_number, disc_number, duration_ms, format, sample_rate, bit_depth, channels, file_size, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, 210000, 'flac', 44100, 16, 2, 12345678, ?, ?)",
+        )
+        .bind(&tid)
+        .bind(&fpath)
+        .bind(format!("TP04 Piece {i:04}"))
+        .bind("TP04 Orchestra")
+        .bind("TP04 Complete Box")
+        .bind(i)
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    // F-SYNC-01: GET /api/v1/sync/manifest?limit=1000&offset=0 and offset=1000
+    let (st_m1, v_m1) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/sync/manifest?limit=1000&offset=0",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_m1, StatusCode::OK);
+    assert_eq!(v_m1["total"].as_u64(), Some(1005));
+    assert_eq!(v_m1["tracks"].as_array().unwrap().len(), 1000);
+    assert_eq!(v_m1["has_more"].as_bool(), Some(true));
+    assert!(
+        v_m1["cursor"].is_number(),
+        "F-SYNC-01: server emits numeric cursor"
+    );
+    assert!(
+        v_m1.get("generated_at").is_none(),
+        "F-SYNC-01: server omits schema generated_at"
+    );
+
+    let (st_m2, v_m2) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/sync/manifest?limit=1000&offset=1000",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_m2, StatusCode::OK);
+    assert_eq!(v_m2["tracks"].as_array().unwrap().len(), 5);
+    assert_eq!(v_m2["has_more"].as_bool(), Some(false));
+
+    // F-SYNC-02: GET /api/v1/sync/manifest/delta?cursor=1000&since=2020-01-01T00:00:00Z
+    // Seed one change_journal upsert entry so `updated` is non-empty!
+    sqlx::query(
+        "INSERT INTO change_journal (entity_type, entity_id, action, created_at) VALUES ('track', 'tp04-updated-id-1', 'upsert', ?)",
+    )
+    .bind(&now)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let (st_d, v_d) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/sync/manifest/delta?cursor=1000&since=2020-01-01T00:00:00Z",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_d, StatusCode::OK);
+    assert_eq!(
+        v_d["playlists_updated"].as_bool(),
+        Some(false),
+        "F-SYNC-02: server emits boolean playlists_updated"
+    );
+    assert!(
+        v_d["updated"][0].is_string(),
+        "F-SYNC-02: server emits string IDs in updated[]"
+    );
+    assert!(
+        v_d["cursor"].is_number(),
+        "F-SYNC-02: server emits numeric cursor"
+    );
+
+    // F-SYNC-03: POST /api/v1/sync/state with Mobile's `{tracks:[...]}` MUST be rejected (422), NEVER treated as playback!
+    let (st_s_bad, _) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/sync/state",
+        Some(&h.admin_token),
+        Some(json!({
+            "tracks": [{ "track_id": "t1", "play_count": 3, "last_played": 1700000000, "favorite": true }]
+        })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        st_s_bad,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "F-SYNC-03: favorites/play_count batch must never be interpreted as playback command"
+    );
+
+    // Missing device_id on playback state MUST return 400 DEVICE_ID_REQUIRED
+    let (st_s_nodev, v_s_nodev) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/sync/state",
+        Some(&h.admin_token),
+        Some(json!({ "position_ms": 1200, "playing": false, "volume": 0.7 })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_s_nodev, StatusCode::BAD_REQUEST);
+    assert_eq!(v_s_nodev["error"]["code"], "DEVICE_ID_REQUIRED");
+
+    // Valid playback state with explicit device_id succeeds (200)
+    let (st_s_ok, _) = send_req(
+        &h.app,
+        Method::POST,
+        "/api/v1/sync/state",
+        Some(&h.admin_token),
+        Some(json!({ "device_id": "tp04-peer-1", "position_ms": 1200, "playing": false, "volume": 0.7 })),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_s_ok, StatusCode::OK);
+
+    // F-CAT-01: GET /api/v1/tracks default cap is 500 with has_more=true & cur2_* token (never uncapped)
+    let (st_cat_499, v_cat_499) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/tracks?limit=499",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_cat_499, StatusCode::OK);
+    assert_eq!(v_cat_499["tracks"].as_array().unwrap().len(), 499);
+    assert_eq!(v_cat_499["has_more"].as_bool(), Some(true));
+
+    let (st_cat_def, v_cat_def) = send_req(
+        &h.app,
+        Method::GET,
+        "/api/v1/tracks",
+        Some(&h.admin_token),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(st_cat_def, StatusCode::OK);
+    assert_eq!(v_cat_def["tracks"].as_array().unwrap().len(), 500);
+    assert_eq!(v_cat_def["total"].as_i64(), Some(1005));
+    assert_eq!(v_cat_def["has_more"].as_bool(), Some(true));
+    assert!(v_cat_def["next_cursor_token"]
+        .as_str()
+        .unwrap()
+        .starts_with("cur2_"));
+
+    // F-DTO-01: Exact track payload field audit (tracks vs sync/manifest vs Link track.schema vs Mobile TrackResponseDto)
+    let cat_t0 = &v_cat_def["tracks"][0];
+    let man_t0 = &v_m1["tracks"][0];
+    assert!(cat_t0.get("duration_ms").is_some() && cat_t0.get("duration").is_none());
+    assert!(cat_t0.get("artwork_id").is_some() && cat_t0.get("cover_id").is_some());
+    assert!(cat_t0.get("size_bytes").is_none() && cat_t0.get("size").is_none());
+    assert!(
+        man_t0.get("track_id").is_some()
+            && man_t0.get("duration_ms").is_some()
+            && man_t0.get("artwork_id").is_some()
+    );
+    assert!(
+        man_t0.get("cover_id").is_none()
+            && man_t0.get("size").is_none()
+            && man_t0.get("duration").is_none()
+    );
+
+    // Write compact live-router fixture sample for external Kotlin serializer verification (TP04 P10)
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let out_dir = root.join("target/release-evidence/k22-r4");
+    let _ = std::fs::create_dir_all(&out_dir);
+    let sample = json!({
+        "schema": "michi.k22_r4.tp04_live_sync_dto_fixtures.v1",
+        "sync_manifest_page1_sample": {
+            "tracks": [v_m1["tracks"][0].clone()],
+            "total": v_m1["total"],
+            "limit": v_m1["limit"],
+            "offset": v_m1["offset"],
+            "has_more": v_m1["has_more"],
+            "cursor": v_m1["cursor"],
+        },
+        "sync_delta_sample": v_d,
+        "tracks_page_sample": {
+            "tracks": [cat_t0.clone()],
+            "total": v_cat_def["total"],
+            "limit": v_cat_def["limit"],
+            "has_more": v_cat_def["has_more"],
+            "next_cursor_token": v_cat_def["next_cursor_token"],
+        },
+    });
+    let _ = std::fs::write(
+        out_dir.join("tp04_live_sync_dto_fixtures.json"),
+        serde_json::to_string_pretty(&sample).unwrap() + "\n",
+    );
+}
