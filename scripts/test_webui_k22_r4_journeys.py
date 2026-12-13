@@ -140,7 +140,8 @@ def start_michi_server(bin_path: pathlib.Path, tmp: pathlib.Path, server_name="M
     cp, kp = gen_tls(cfg / "tls")
     hp, tp = free_port(), free_port()
     logf = tmp / "server.log"
-    env = os.environ.copy()
+    # Isolate completely from any inherited MICHI_* env vars (e.g. CI MICHI_DATABASE)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MICHI_")}
     env.update({
         "MICHI_PORT": str(hp),
         "MICHI_TLS_PORT": str(tp),
@@ -151,8 +152,9 @@ def start_michi_server(bin_path: pathlib.Path, tmp: pathlib.Path, server_name="M
         "MICHI_SERVER_NAME": server_name,
         "MICHI_CONFIG_PATH": str(cfg),
         "MICHI_MUSIC_PATH": str(music),
-        "MICHI_IMPORT_PATH": str(imp),
+        "MICHI_AIRCAT_IMPORT_ROOT": str(imp),
         "MICHI_CACHE_PATH": str(cache),
+        "MICHI_DATABASE": f"sqlite://{cfg / 'michi.db'}",
         "MICHI_DATABASE_URL": f"sqlite://{cfg / 'michi.db'}",
         "MICHI_AUTH_ENABLED": "true",
         "MICHI_AUTH_USERNAME": "admin",
