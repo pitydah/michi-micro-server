@@ -5,6 +5,8 @@ use axum::{
     Json,
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 const CSS: &str = include_str!("../static/styles.css");
 const HERO_CAT_CSS: &str = include_str!("../static/hero-cat.css");
@@ -32,6 +34,12 @@ fn compute_strong_etag(bytes: &[u8]) -> String {
     format!("\"{}\"", &digest[..32])
 }
 
+/// R4-D09: Precompute strong ETags once per process for every embedded static asset
+/// (zero per-request SHA-256 hashing).
+fn cached_etag(cell: &'static OnceLock<String>, bytes: &'static [u8]) -> &'static str {
+    cell.get_or_init(|| compute_strong_etag(bytes)).as_str()
+}
+
 fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
     headers
         .get(header::IF_NONE_MATCH)
@@ -50,10 +58,10 @@ fn static_asset_response(
     content_type: &'static str,
     cache_control: &'static str,
     bytes: &'static [u8],
+    etag: &'static str,
     nosniff: bool,
 ) -> Response {
-    let etag = compute_strong_etag(bytes);
-    if if_none_match_matches(headers, &etag) {
+    if if_none_match_matches(headers, etag) {
         let mut b = Response::builder()
             .status(StatusCode::NOT_MODIFIED)
             .header(header::ETAG, etag)
@@ -78,97 +86,121 @@ fn static_asset_response(
 }
 
 pub async fn styles_css(headers: HeaderMap) -> impl IntoResponse {
+    static ETAG: OnceLock<String> = OnceLock::new();
+    let bytes = CSS.as_bytes();
     static_asset_response(
         &headers,
         "text/css; charset=utf-8",
         "no-cache, must-revalidate",
-        CSS.as_bytes(),
+        bytes,
+        cached_etag(&ETAG, bytes),
         false,
     )
 }
 
 pub async fn hero_cat_css(headers: HeaderMap) -> impl IntoResponse {
+    static ETAG: OnceLock<String> = OnceLock::new();
+    let bytes = HERO_CAT_CSS.as_bytes();
     static_asset_response(
         &headers,
         "text/css; charset=utf-8",
         "no-cache, must-revalidate",
-        HERO_CAT_CSS.as_bytes(),
+        bytes,
+        cached_etag(&ETAG, bytes),
         false,
     )
 }
 
 pub async fn app_js(headers: HeaderMap) -> impl IntoResponse {
+    static ETAG: OnceLock<String> = OnceLock::new();
+    let bytes = JS.as_bytes();
     static_asset_response(
         &headers,
         "application/javascript; charset=utf-8",
         "no-cache, must-revalidate",
-        JS.as_bytes(),
+        bytes,
+        cached_etag(&ETAG, bytes),
         false,
     )
 }
 
 pub async fn logo_svg(headers: HeaderMap) -> impl IntoResponse {
+    static ETAG: OnceLock<String> = OnceLock::new();
     static_asset_response(
         &headers,
         "image/svg+xml",
         "public, max-age=86400",
         LOGO,
+        cached_etag(&ETAG, LOGO),
         true,
     )
 }
 
 pub async fn favicon_svg(headers: HeaderMap) -> impl IntoResponse {
+    static ETAG: OnceLock<String> = OnceLock::new();
     static_asset_response(
         &headers,
         "image/svg+xml",
         "public, max-age=86400",
         FAVICON_SVG,
+        cached_etag(&ETAG, FAVICON_SVG),
         true,
     )
 }
 
 pub async fn favicon_png(headers: HeaderMap) -> impl IntoResponse {
+    static ETAG: OnceLock<String> = OnceLock::new();
     static_asset_response(
         &headers,
         "image/png",
         "public, max-age=86400",
         FAVICON_PNG,
+        cached_etag(&ETAG, FAVICON_PNG),
         true,
     )
 }
 
-fn png_response(headers: &HeaderMap, bytes: &'static [u8]) -> Response {
-    static_asset_response(headers, "image/png", "public, max-age=86400", bytes, true)
+fn png_response(headers: &HeaderMap, bytes: &'static [u8], cell: &'static OnceLock<String>) -> Response {
+    static_asset_response(
+        headers,
+        "image/png",
+        "public, max-age=86400",
+        bytes,
+        cached_etag(cell, bytes),
+        true,
+    )
 }
 
 pub async fn icon_180_png(headers: HeaderMap) -> impl IntoResponse {
-    png_response(&headers, ICON_180_PNG)
+    static ETAG: OnceLock<String> = OnceLock::new();
+    png_response(&headers, ICON_180_PNG, &ETAG)
 }
 
 pub async fn icon_192_png(headers: HeaderMap) -> impl IntoResponse {
-    png_response(&headers, ICON_192_PNG)
+    static ETAG: OnceLock<String> = OnceLock::new();
+    png_response(&headers, ICON_192_PNG, &ETAG)
 }
 
 pub async fn icon_512_png(headers: HeaderMap) -> impl IntoResponse {
-    png_response(&headers, ICON_512_PNG)
+    static ETAG: OnceLock<String> = OnceLock::new();
+    png_response(&headers, ICON_512_PNG, &ETAG)
 }
 
 pub async fn hero_cat_webp(headers: HeaderMap) -> impl IntoResponse {
+    static ETAG: OnceLock<String> = OnceLock::new();
     static_asset_response(
         &headers,
         "image/webp",
         "public, max-age=86400",
         HERO_CAT,
+        cached_etag(&ETAG, HERO_CAT),
         true,
     )
 }
 
 // Curated Fluent UI icons, embedded in binary and bounded by an exact allowlist.
-pub async fn fluent_icon_svg(
-    headers: HeaderMap,
-    Path(name): Path<String>,
-) -> Result<Response, StatusCode> {
-    let svg: &'static str = match name.as_str() {
+fn fluent_icon_source(name: &str) -> Option<&'static str> {
+    let svg: &'static str = match name {
         "overview.svg" => include_str!("../static/assets/icons/fluent/overview.svg"),
         "general.svg" => include_str!("../static/assets/icons/fluent/general.svg"),
         "library.svg" => include_str!("../static/assets/icons/fluent/library.svg"),
@@ -218,38 +250,124 @@ pub async fn fluent_icon_svg(
         "search.svg" => include_str!("../static/assets/icons/fluent/search.svg"),
         "star-filled.svg" => include_str!("../static/assets/icons/fluent/star-filled.svg"),
         "sun.svg" => include_str!("../static/assets/icons/fluent/sun.svg"),
-        _ => return Err(StatusCode::NOT_FOUND),
+        _ => return None,
     };
+    Some(svg)
+}
+
+const FLUENT_ICON_NAMES: [&str; 49] = [
+    "overview.svg", "general.svg", "library.svg", "streaming.svg", "devices.svg",
+    "integrations.svg", "maintenance.svg", "advanced.svg", "empty.svg", "warning.svg",
+    "lock.svg", "star.svg", "history.svg", "phone.svg", "desktop.svg",
+    "server.svg", "play.svg", "stop.svg", "shuffle.svg", "repeat.svg",
+    "list.svg", "mic.svg", "question.svg", "moon.svg", "community.svg",
+    "check.svg", "open.svg", "cast.svg", "add.svg", "album.svg",
+    "arrow-down.svg", "back.svg", "clock.svg", "delete.svg", "dismiss.svg",
+    "error.svg", "flow.svg", "folder.svg", "info.svg", "link.svg",
+    "menu.svg", "pause.svg", "person.svg", "pulse.svg", "refresh.svg",
+    "scan.svg", "search.svg", "star-filled.svg", "sun.svg",
+];
+
+fn fluent_icon_table() -> &'static HashMap<&'static str, (&'static [u8], String)> {
+    static TABLE: OnceLock<HashMap<&'static str, (&'static [u8], String)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        FLUENT_ICON_NAMES
+            .into_iter()
+            .filter_map(|name| {
+                let bytes = fluent_icon_source(name)?.as_bytes();
+                Some((name, (bytes, compute_strong_etag(bytes))))
+            })
+            .collect()
+    })
+}
+
+pub async fn fluent_icon_svg(
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<Response, StatusCode> {
+    let (bytes, etag) = fluent_icon_table()
+        .get(name.as_str())
+        .ok_or(StatusCode::NOT_FOUND)?;
     Ok(static_asset_response(
         &headers,
         "image/svg+xml",
         "public, max-age=86400",
-        svg.as_bytes(),
+        bytes,
+        etag.as_str(),
         true,
     ))
+}
+
+fn i18n_table() -> &'static HashMap<&'static str, (&'static [u8], String)> {
+    static TABLE: OnceLock<HashMap<&'static str, (&'static [u8], String)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        [
+            ("en", I18N_EN),
+            ("es", I18N_ES),
+            ("pt", I18N_PT),
+            ("de", I18N_DE),
+            ("fr", I18N_FR),
+            ("it", I18N_IT),
+            ("ru", I18N_RU),
+            ("zh", I18N_ZH),
+            ("ja", I18N_JA),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k, (v.as_bytes(), compute_strong_etag(v.as_bytes()))))
+        .collect()
+    })
 }
 
 pub async fn i18n_handler(
     headers: HeaderMap,
     Path(lang): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let data = match lang.as_str() {
-        "en" => I18N_EN,
-        "es" => I18N_ES,
-        "pt" => I18N_PT,
-        "de" => I18N_DE,
-        "fr" => I18N_FR,
-        "it" => I18N_IT,
-        "ru" => I18N_RU,
-        "zh" => I18N_ZH,
-        "ja" => I18N_JA,
-        _ => I18N_EN,
-    };
+    let table = i18n_table();
+    let (bytes, etag) = table
+        .get(lang.as_str())
+        .or_else(|| table.get("en"))
+        .expect("en locale embedded");
     Ok(static_asset_response(
         &headers,
         "application/json; charset=utf-8",
         "no-cache, must-revalidate",
-        data.as_bytes(),
+        bytes,
+        etag.as_str(),
         false,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn precomputed_etag_returns_304_on_if_none_match() {
+        let resp1 = app_js(HeaderMap::new()).await.into_response();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        let etag = resp1
+            .headers()
+            .get(header::ETAG)
+            .expect("ETag present")
+            .clone();
+
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::IF_NONE_MATCH, etag.clone());
+        let resp2 = app_js(hdrs).await.into_response();
+        assert_eq!(resp2.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(resp2.headers().get(header::ETAG), Some(&etag));
+
+        // Ensure all 49 Fluent icons are pre-indexed.
+        assert_eq!(fluent_icon_table().len(), 49);
+        let mut icon_hdrs = HeaderMap::new();
+        let icon_resp = fluent_icon_svg(HeaderMap::new(), Path("overview.svg".to_string()))
+            .await
+            .expect("overview icon exists");
+        let icon_etag = icon_resp.headers().get(header::ETAG).unwrap().clone();
+        icon_hdrs.insert(header::IF_NONE_MATCH, icon_etag);
+        let icon_304 = fluent_icon_svg(icon_hdrs, Path("overview.svg".to_string()))
+            .await
+            .unwrap();
+        assert_eq!(icon_304.status(), StatusCode::NOT_MODIFIED);
+    }
 }

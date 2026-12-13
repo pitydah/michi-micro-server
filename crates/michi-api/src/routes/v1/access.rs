@@ -964,6 +964,11 @@ pub async fn admin_approve_request_handler(
         ));
     }
 
+    let _fence = state
+        .publication_fence
+        .lock_principal_mutation(&req.principal_id)
+        .await;
+
     let requested_set =
         crate::access::parse_scopes_json(&req.requested_scopes_json).map_err(|e| {
             v1_error(

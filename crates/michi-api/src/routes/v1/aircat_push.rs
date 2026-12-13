@@ -2880,13 +2880,24 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
 
                     // R4-A02 critical recovery: if `PUBLISH_INTENT` recorded a destination candidate
                     // AND `hard_link` already succeeded before the crash, adopt & index it idempotently!
+                    // Addendum §4 hardening: when the journal recorded the temp file's `(dev, ino)`
+                    // before `hard_link`, verify `final_path` matches the exact same inode so recovery
+                    // can NEVER confuse an unrelated pre-existing file with our session's publication.
                     if let Some(ref final_path_str) = j.final_dest_path {
                         let final_path = PathBuf::from(final_path_str);
-                        if is_verified_regular_file(
-                            &final_path,
-                            j.expected_size_bytes,
-                            &j.expected_sha256,
-                        ) {
+                        let inode_matches = match j.device_inode.as_deref() {
+                            Some(expected_ino) => {
+                                file_device_inode(&final_path).as_deref() == Some(expected_ino)
+                            }
+                            None => true,
+                        };
+                        if inode_matches
+                            && is_verified_regular_file(
+                                &final_path,
+                                j.expected_size_bytes,
+                                &j.expected_sha256,
+                            )
+                        {
                             let rec_opt =
                                 michi_db::get_aircat_push_session(&state.db, &j.session_id)
                                     .await
