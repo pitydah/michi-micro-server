@@ -52,6 +52,12 @@ async function uploadFile(){
   finally{if(qhUploadOp===operation){qhUploadOp=null;qhUploadControls();}}
 }
 
+function qhFocusTransferUpload(){
+  const panel=$('#qh-transfer-upload-panel')||$('#qh-transfer-center-panel');
+  if(panel&&typeof panel.scrollIntoView==='function')panel.scrollIntoView({block:'nearest'});
+  const input=$('#settings-file-input');if(input&&!input.disabled)input.focus();
+}
+
 let qhLocalPlaylistGeneration=0, qhLocalPlaylistBusy=false;
 let qhPickerRead=0;const qhSelectedTracks=new Map();
 function qhPickerRender(tracks){
@@ -63,8 +69,11 @@ function qhPickerRender(tracks){
     const check=document.createElement('input');check.type='checkbox';check.checked=qhSelectedTracks.has(track.id);
     const copy=document.createElement('span');copy.textContent=[track.title,track.artist,track.album].filter(Boolean).join(' · ')||track.id;
     check.addEventListener('change',()=>{if(AuthSession.state!=='authenticated'||qhLocalPlaylistBusy||!check.isConnected){check.checked=qhSelectedTracks.has(track.id);return;}const target=$('#sync-playlist-tracks');if(!target)return;
-      // The advanced field is the canonical list of requested IDs; preserve manually entered IDs.
-      const ids=new Set(target.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean));if(check.checked){ids.add(track.id);qhSelectedTracks.set(track.id,track);}else{ids.delete(track.id);qhSelectedTracks.delete(track.id);}target.value=[...ids].join('\n');if(status)status.textContent=String(ids.size);
+      // Preserve ordered selection & duplicate track IDs entered in the advanced field.
+      const ids=target.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+      if(check.checked){ids.push(track.id);qhSelectedTracks.set(track.id,track);}
+      else{const idx=ids.indexOf(track.id);if(idx>=0)ids.splice(idx,1);if(!ids.includes(track.id))qhSelectedTracks.delete(track.id);}
+      target.value=ids.join('\n');if(status)status.textContent=String(ids.length);
     });row.append(check,copy);box.append(row);
   }
 }
@@ -82,16 +91,16 @@ function qhResetPicker(){++qhPickerRead;qhSelectedTracks.clear();for(const id of
 
 function resetLocalPlaylistCreation() {
   ++qhLocalPlaylistGeneration; qhLocalPlaylistBusy=false;
-  const button=$('#qh-local-playlist-create'); if(button) button.disabled=false;
-  const result=$('#sync-playlist-result'); if(result) result.textContent='';
-  const name=$('#sync-playlist-name'); if(name) name.value='';
+  const button=$('#qh-local-playlist-create')||$('#qh-playlist-create-submit'); if(button) button.disabled=false;
+  const result=$('#sync-playlist-result')||$('#qh-playlist-editor-result'); if(result) result.textContent='';
+  const name=$('#sync-playlist-name')||$('#qh-playlist-name'); if(name) name.value='';
   const tracks=$('#sync-playlist-tracks'); if(tracks) tracks.value=''; qhResetPicker();
 }
 async function syncPlaylist() {
   if (!canPerformProtectedAction() || qhLocalPlaylistBusy) return;
-  var nameInput = $('#sync-playlist-name');
+  var nameInput = $('#sync-playlist-name') || $('#qh-playlist-name');
   var tracksInput = $('#sync-playlist-tracks');
-  var resEl = $('#sync-playlist-result');
+  var resEl = $('#sync-playlist-result') || $('#qh-playlist-editor-result');
 
   var name = nameInput ? nameInput.value.trim() : '';
   var tracksText = tracksInput ? tracksInput.value.trim() : '';
