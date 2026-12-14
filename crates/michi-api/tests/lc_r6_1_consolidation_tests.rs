@@ -3031,3 +3031,66 @@ async fn test_tc06_unified_scan_coordinator_coalescing_raii_opensubsonic_trigger
     health.on_peer_disconnected();
     assert_eq!(health.snapshot().connected_peers, 0);
 }
+
+/// TC08 — R6-E03 / R6-E05 / Schema 61 Integrity:
+/// Proves:
+/// 1) Missing `server_id` in an existing installation directory (containing `michi.db` or `cursor_hmac.key`)
+///    fails closed without silently minting a fresh identity;
+/// 2) Fresh directory mints & persists `server_id` deterministically across reloads;
+/// 3) `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, `schema_version == 61`, and
+///    `PRAGMA index_list('synced_files')` invariants hold cleanly.
+#[tokio::test]
+async fn test_tc08_server_id_missing_in_existing_install_fails_closed_and_schema_audit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fresh_dir = tmp.path().join("fresh");
+    let id1 = michi_config::try_load_or_create_server_id(&fresh_dir)
+        .expect("fresh dir must mint durable server_id");
+    let id2 = michi_config::try_load_or_create_server_id(&fresh_dir)
+        .expect("reload must return identical server_id");
+    assert_eq!(id1, id2);
+
+    // Simulate accidental deletion of server_id in an existing installation containing michi.db
+    let existing_dir = tmp.path().join("existing_install");
+    std::fs::create_dir_all(&existing_dir).unwrap();
+    std::fs::write(existing_dir.join("michi.db"), b"sqlite-placeholder").unwrap();
+    let err = michi_config::try_load_or_create_server_id(&existing_dir)
+        .expect_err("TC08: missing server_id alongside existing michi.db must fail closed");
+    assert!(
+        err.contains("refusing to silently mint"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        !existing_dir.join("server_id").exists(),
+        "TC08: failed load must not create server_id"
+    );
+
+    // Audit fresh v61 SQLite schema integrity, FK integrity, and synced_files indexes
+    let pool = michi_db::init_pool("sqlite::memory:").await.unwrap();
+    let ver: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ver, 61);
+    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    let fk_rows: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(fk_rows.is_empty());
+
+    let idx_rows: Vec<(i64, String, i64, String, i64)> =
+        sqlx::query_as("PRAGMA index_list('synced_files')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        idx_rows
+            .iter()
+            .any(|(_, name, unique, _, _)| name == "idx_synced_files_hash_path" && *unique == 1),
+        "R6-E05: idx_synced_files_hash_path must exist as UNIQUE index: {idx_rows:?}"
+    );
+}

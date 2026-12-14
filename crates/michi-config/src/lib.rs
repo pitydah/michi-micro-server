@@ -533,7 +533,27 @@ pub fn try_load_or_create_server_id(config_path: &Path) -> Result<Uuid, String> 
                 )
             });
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // R6-E03 / TC08: Refuse to silently mint a brand-new server_id if existing installation
+            // artifacts are already present in config_path (prevents accidental identity regeneration).
+            const EXISTING_INSTALL_MARKERS: &[&str] = &[
+                "michi.db",
+                "cursor_hmac.key",
+                "server.key",
+                "identity.key",
+                "michi_identity.json",
+                "home_root.json",
+                "home_identity.json",
+            ];
+            for marker in EXISTING_INSTALL_MARKERS {
+                if config_path.join(marker).exists() {
+                    return Err(format!(
+                        "server_id file '{}' is missing inside an existing installation directory (found '{marker}'); refusing to silently mint a new installation identity",
+                        file_path.display()
+                    ));
+                }
+            }
+        }
         Err(e) => {
             return Err(format!(
                 "cannot inspect server_id path '{}' ({e}); refusing to regenerate installation identity",
