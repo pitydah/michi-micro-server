@@ -682,6 +682,7 @@ pub struct SyncStateBody {
 
 pub async fn sync_state_handler(
     State(state): State<AppState>,
+    principal: Option<axum::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(body): Json<SyncStateBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("sync") {
@@ -693,7 +694,7 @@ pub async fn sync_state_handler(
     }
 
     let dev = match body.device_id {
-        Some(d) if !d.trim().is_empty() => d,
+        Some(d) if !d.trim().is_empty() => d.trim().to_string(),
         _ => {
             return Err(v1_error(
                 StatusCode::BAD_REQUEST,
@@ -702,6 +703,17 @@ pub async fn sync_state_handler(
             ));
         }
     };
+
+    // CT-03 / LC-02: Non-admin principals cannot impersonate another device's identity.
+    if let Some(axum::Extension(ref p)) = principal {
+        if !p.is_admin() && dev != p.raw_subject_id && dev != p.principal_id {
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "DEVICE_IDENTITY_MISMATCH",
+                "device_id must match the authenticated caller identity",
+            ));
+        }
+    }
 
     if let Some(remote_lamp) = body.lamport {
         state.playback_projection.observe_lamport(remote_lamp);

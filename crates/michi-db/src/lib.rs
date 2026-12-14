@@ -4535,11 +4535,22 @@ pub async fn mark_scrobbled(pool: &SqlitePool, id: &Uuid) -> Result<(), DbError>
 }
 
 pub async fn list_albums(pool: &SqlitePool) -> Result<Vec<AlbumSummary>, DbError> {
+    list_albums_paged(pool, 500, 0).await
+}
+
+pub async fn list_albums_paged(
+    pool: &SqlitePool,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<AlbumSummary>, DbError> {
     let rows = sqlx::query(
         "SELECT album, album_artist, COUNT(*) as track_count \
          FROM tracks WHERE album IS NOT NULL \
-         GROUP BY album ORDER BY album COLLATE NOCASE ASC",
+         GROUP BY album ORDER BY album COLLATE NOCASE ASC \
+         LIMIT ? OFFSET ?",
     )
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
     .fetch_all(pool)
     .await?;
 
@@ -4554,11 +4565,22 @@ pub async fn list_albums(pool: &SqlitePool) -> Result<Vec<AlbumSummary>, DbError
 }
 
 pub async fn list_artists(pool: &SqlitePool) -> Result<Vec<ArtistSummary>, DbError> {
+    list_artists_paged(pool, 500, 0).await
+}
+
+pub async fn list_artists_paged(
+    pool: &SqlitePool,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<ArtistSummary>, DbError> {
     let rows = sqlx::query(
         "SELECT artist, COUNT(*) as track_count \
          FROM tracks WHERE artist IS NOT NULL \
-         GROUP BY artist ORDER BY artist COLLATE NOCASE ASC",
+         GROUP BY artist ORDER BY artist COLLATE NOCASE ASC \
+         LIMIT ? OFFSET ?",
     )
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
     .fetch_all(pool)
     .await?;
 
@@ -4580,13 +4602,24 @@ pub async fn count_album_tracks(pool: &SqlitePool, album: &str) -> Result<i64, D
 }
 
 pub async fn get_album_tracks(pool: &SqlitePool, album: &str) -> Result<Vec<Track>, DbError> {
+    get_album_tracks_paged(pool, album, 500, 0).await
+}
+
+pub async fn get_album_tracks_paged(
+    pool: &SqlitePool,
+    album: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Track>, DbError> {
     let rows = sqlx::query(
         "SELECT id, title, artist, album, album_artist, duration_ms, file_path, \
          format, sample_rate, bit_depth, channels, artwork_id, genre, year, \
          track_number, disc_number, content_hash, file_size, file_mtime_ns, starred, rating, starred_at, replaygain_track_gain, replaygain_track_peak, created_at, updated_at \
-          FROM tracks WHERE album = ? ORDER BY title ASC",
+          FROM tracks WHERE album = ? ORDER BY title ASC LIMIT ? OFFSET ?",
     )
     .bind(album)
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
     .fetch_all(pool)
     .await?;
 
@@ -4594,13 +4627,24 @@ pub async fn get_album_tracks(pool: &SqlitePool, album: &str) -> Result<Vec<Trac
 }
 
 pub async fn get_artist_tracks(pool: &SqlitePool, artist: &str) -> Result<Vec<Track>, DbError> {
+    get_artist_tracks_paged(pool, artist, 500, 0).await
+}
+
+pub async fn get_artist_tracks_paged(
+    pool: &SqlitePool,
+    artist: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Track>, DbError> {
     let rows = sqlx::query(
         "SELECT id, title, artist, album, album_artist, duration_ms, file_path, \
          format, sample_rate, bit_depth, channels, artwork_id, genre, year, \
          track_number, disc_number, content_hash, file_size, file_mtime_ns, starred, rating, starred_at, replaygain_track_gain, replaygain_track_peak, created_at, updated_at \
-          FROM tracks WHERE artist = ? ORDER BY album ASC, title ASC",
+          FROM tracks WHERE artist = ? ORDER BY album ASC, title ASC LIMIT ? OFFSET ?",
     )
     .bind(artist)
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
     .fetch_all(pool)
     .await?;
 

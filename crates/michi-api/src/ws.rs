@@ -1,17 +1,15 @@
-use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{State, WebSocketUpgrade};
+use axum::extract::{Extension, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
-use futures_util::stream::StreamExt;
-use futures_util::SinkExt;
-use tracing::info;
 
+use crate::access::AuthenticatedPrincipal;
 use crate::AppState;
 
 pub async fn ws_handler(
     headers: HeaderMap,
     transport: crate::routes::v1::aircat::AirCatTransportInfo,
+    principal: Option<Extension<AuthenticatedPrincipal>>,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
 ) -> axum::response::Response {
@@ -21,12 +19,12 @@ pub async fn ws_handler(
             | crate::home_tls_policy::TlsTransportVerdict::VerifiedTrustedProxyHttps
     );
 
-    let has_verified_bearer = if crate::auth::has_authorization_header(&headers) {
+    let (bound_token, has_verified_bearer) = if crate::auth::has_authorization_header(&headers) {
         match crate::auth::extract_bearer_token_from_headers(&headers) {
             Some(tok)
                 if crate::routes::v1::events::is_event_token_still_valid(&state, &tok).await =>
             {
-                true
+                (Some(tok), true)
             }
             _ => {
                 return (
@@ -43,7 +41,7 @@ pub async fn ws_handler(
             }
         }
     } else {
-        false
+        (crate::auth::extract_cookie_token(&headers), false)
     };
 
     if let Err(reason) = crate::routes::v1::events::validate_ws_cookie_origin_strict(
@@ -64,35 +62,18 @@ pub async fn ws_handler(
         )
             .into_response();
     }
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
-        .into_response()
-}
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
-    info!("websocket connected");
-    let (mut sender, mut receiver) = socket.split();
-    let mut rx = state.tx.subscribe();
-
-    let mut send_task = tokio::spawn(async move {
-        while let Ok(msg) = rx.recv().await {
-            if sender.send(Message::Text(msg)).await.is_err() {
-                break;
-            }
-        }
-    });
-
-    // Keep the connection alive by reading (and ignoring) incoming messages
-    let mut recv_task =
-        tokio::spawn(async move { while let Some(Ok(_)) = receiver.next().await {} });
-
-    tokio::select! {
-        _ = &mut send_task => {
-            recv_task.abort();
-        }
-        _ = &mut recv_task => {
-            send_task.abort();
-        }
-    }
-
-    info!("websocket disconnected");
+    let initial_principal = principal.map(|Extension(p)| p);
+    // LC-08: Delegate /api/ws to the single principal-filtered, revocation-enforcing,
+    // lag-aware WebSocket event authority (zero unfiltered broadcast loop).
+    ws.on_upgrade(move |socket| {
+        crate::routes::v1::events::run_authenticated_event_socket(
+            socket,
+            state,
+            bound_token,
+            initial_principal,
+            false,
+        )
+    })
+    .into_response()
 }

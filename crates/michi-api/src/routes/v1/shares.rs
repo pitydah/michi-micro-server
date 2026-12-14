@@ -1,18 +1,35 @@
 use crate::AppState;
-use argon2::password_hash::{PasswordHasher, SaltString};
-use argon2::Argon2;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     Json,
 };
-use rand::rngs::OsRng;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 fn v1_error(s: StatusCode, c: &str, m: &str) -> (StatusCode, Json<serde_json::Value>) {
     (s, Json(serde_json::json!({"error":{"code":c,"message":m}})))
+}
+
+/// Fail-closed Argon2id share password hashing — NEVER falls back to unsalted SHA-256 (LC-21).
+pub(crate) fn hash_share_password_fail_closed(
+    password: &str,
+) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
+    if password.is_empty() {
+        return Err(v1_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_PASSWORD",
+            "share password must not be empty",
+        ));
+    }
+    crate::auth::hash_password(password).map_err(|_| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PASSWORD_HASH_FAILED",
+            "failed to securely hash share password",
+        )
+    })
 }
 
 #[derive(Deserialize)]
@@ -42,13 +59,10 @@ pub async fn create_share_handler(
 
     let token = Uuid::new_v4();
     let token_hash = format!("{:x}", Sha256::digest(token.to_string().as_bytes()));
-    let password_hash = body.password.map(|p| {
-        let salt = SaltString::generate(&mut OsRng);
-        Argon2::default()
-            .hash_password(p.as_bytes(), &salt)
-            .map(|h| h.to_string())
-            .unwrap_or_else(|_| format!("{:x}", Sha256::digest(p.as_bytes())))
-    });
+    let password_hash = match body.password.as_deref() {
+        Some(p) => Some(hash_share_password_fail_closed(p)?),
+        None => None,
+    };
 
     let expires_at = body
         .expires_in_hours

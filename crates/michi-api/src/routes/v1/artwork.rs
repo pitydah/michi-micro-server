@@ -121,18 +121,24 @@ pub async fn artwork_handler(
     }
 
     let path = std::path::Path::new(&track.file_path);
-    if path.is_absolute() && path.exists() {
-        if let Ok(data) = extract_and_cache(path, &cache_path, &id).await {
-            return build_artwork_response(&headers, data);
-        }
+    let candidate = if path.is_absolute() {
+        state
+            .config
+            .music_paths
+            .iter()
+            .any(|root| michi_core::is_path_inside_library(root, path).unwrap_or(false))
+            .then(|| path.to_path_buf())
     } else {
-        for music_path in &state.config.music_paths {
+        state.config.music_paths.iter().find_map(|music_path| {
             let full = music_path.join(path);
-            if full.exists() {
-                if let Ok(data) = extract_and_cache(&full, &cache_path, &id).await {
-                    return build_artwork_response(&headers, data);
-                }
-            }
+            michi_core::is_path_inside_library(music_path, &full)
+                .unwrap_or(false)
+                .then_some(full)
+        })
+    };
+    if let Some(safe_path) = candidate {
+        if let Ok(data) = extract_and_cache(&safe_path, &cache_path, &id).await {
+            return build_artwork_response(&headers, data);
         }
     }
 
