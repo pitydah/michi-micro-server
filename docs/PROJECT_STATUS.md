@@ -1,73 +1,130 @@
-# MICHI MICRO SERVER — PROJECT STATUS & CERTIFICATION READINESS
+# Project Status
 
-**CURRENT VERSION:** v0.2.0  
-**CURRENT PHASE:** R3.1 — CERTIFICATION BASELINE (PINNED & HARNESS VERIFIED)  
-**STATUS DATE:** 2026-08-23  
-**PINNED NORMATIVE REFERENCES:**
-- `pitydah/michi-link` @ `efed82be38a7f3ed08d4c5070b77803048bc7d20` (submodule `vendor/michi-link`)
-- `pitydah/michi-music-stream` @ `c7b80f588369cb02179ebbc987944ff40eb9248b` (submodule `vendor/michi-music-stream`)
+| Field | Value |
+| --- | --- |
+| Status date | 2026-12-13 |
+| Source branch | `main` at `118283f` |
+| Source version | `1.0.0-rc.4` (`Cargo.toml`) |
+| Latest public GitHub release | `v1.0.0-rc.2` (pre-release, 2026-09-17) |
+| Latest verified GHCR tags | `1.0.0-rc.1`, `1.0.0-rc.2` |
 
----
+Michi Micro Server is in the `1.0.0-rc` line. The source tree is ahead of the
+last public release. Internal identifiers such as R1.7.3.2, K22-R3 and K22-R4
+describe engineering workstreams, not SemVer releases.
 
-## 1. ARCHITECTURAL OVERVIEW
+## Release truth
 
-```text
-Controller (Mobile Client / Web UI)
-    │
-    │ Michi Link (v1 WebSocket & HTTP JSON)
-    ▼
-Michi Micro Server (Rust / Tokio / Axum)
-    │
-    ├── ReceiverSessionManager (ActiveSession authority, persistent Identity)
-    ├── Heartbeat Task (Managed background monotonic keepalive)
-    └── AudioTransport (RtpReceiverTransport, 10ms / 1920B buffered PCM)
-             │
-             │ RTP / UDP (Payload Type 97, SSRC authoritative)
-             ▼
-      Michi Music Stream (ESP32-S3 / Linux Simulator)
-```
+| Artifact | State |
+| --- | --- |
+| `Cargo.toml` workspace version | `1.0.0-rc.4` |
+| Latest git tag | `v1.0.0-rc.2` |
+| Latest GitHub release | `v1.0.0-rc.2` (pre-release) |
+| GHCR `1.0.0-rc.2` | Available |
+| GHCR `1.0.0-rc.3` / `rc.4` / `latest` | Not published at audit time |
+| `docker-compose.yml` image reference | `1.0.0-rc.4` (source build; verify before publishing) |
+| `spec/v1/product-truth.json` | Still declares the rc.2 product line |
 
-**Canonical Operational Directive:**
-> MOBILE CONTROLS. MICHI SERVER ORCHESTRATES. MICHI SERVER STREAMS. MICHI STREAM PLAYS.
+Do not describe rc.4 as a published release, and do not pin an unpublished tag
+in installation instructions without verifying it first.
 
----
+## What is implemented
 
-## 2. EVIDENCE MATRIX
+The current codebase includes:
 
-| COMPONENT / FEATURE | IMPLEMENTATION STATUS | EVIDENCE LEVEL | STATUS |
-|---|---|---|---|
-| **Identity & Persistent Ed25519 Signing** | `IMPLEMENTED` | `UNIT_PASS`, `CONTRACT_PASS` | Verified |
-| **Discovery Announcer (mDNS & Multicast UDP)** | `IMPLEMENTED` | `UNIT_PASS`, `NETWORK_E2E_PASS` | Verified (derived from ServerCapabilities) |
-| **Receiver 2-Step Pairing Lifecycle** | `IMPLEMENTED` | `UNIT_PASS`, `CONTRACT_PASS`, `NETWORK_E2E_PASS` | Verified |
-| **PIN Retry & Expiration Management** | `IMPLEMENTED` | `UNIT_PASS`, `NETWORK_E2E_PASS` | Verified |
-| **Negotiated Session DTO & Strict Schema** | `IMPLEMENTED` | `UNIT_PASS`, `CONTRACT_PASS`, `NETWORK_E2E_PASS` | Verified |
-| **Single SSRC Authority & Negotiated Port** | `IMPLEMENTED` | `UNIT_PASS`, `NETWORK_E2E_PASS` | Verified |
-| **RTP Source Port Equality (`local_port` == Stream `source_port`)** | `IMPLEMENTED` | `UNIT_PASS`, `NETWORK_E2E_PASS` | Verified |
-| **Transactional Teardown (`Closing`/`Failed`)** | `IMPLEMENTED` | `UNIT_PASS`, `NETWORK_E2E_PASS` | Verified |
-| **RTP Packetization (1920B, +480 frames, PT 97)** | `IMPLEMENTED` | `UNIT_PASS`, `NETWORK_E2E_PASS` | Verified |
-| **AudioTransport Buffer (`pending_pcm`)** | `IMPLEMENTED` | `UNIT_PASS`, `NETWORK_E2E_PASS` | Verified |
-| **Managed Monotonic Heartbeat (Autonomous Background Task)** | `IMPLEMENTED` | `UNIT_PASS`, `NETWORK_E2E_PASS` | Verified |
-| **Three-Way Ecosystem Flow (Mobile->Micro->Stream)** | `IMPLEMENTED` | `LOCAL_HARNESS_PASS` | Verified (8/8 phases via test harness) |
-| **Canonical Stream Simulator Direct Execution** | `PENDING_HARNESS` | `SUBMODULE_PINNED` | Pending R4 / Stream test-control module |
-| **Physical ESP32-S3 / PCM5122 Hardware** | `PLANNED` | `DEVICE_E2E_PENDING` | Pending R4 |
+- **Library:** multi-root scan, metadata, artwork, search, advanced search,
+  playlists, smart playlists, M3U, favorites, ratings, bookmarks, history,
+  duplicate inspection, health and watcher.
+- **Playback:** browser playback, autonomous playback, queue, shuffle/repeat,
+  sessions, restore, output selection, handoff and PawPass transfer endpoints.
+- **Audio:** HTTP Range streaming, direct play, FFmpeg transcoding, HLS VOD,
+  capability negotiation and format detection.
+- **Michi Link:** server identity, mDNS/Whisker discovery, pairing, token
+  sessions, Home membership, permissions and revocation.
+- **AirCat:** pull grants, original downloads, resumable push, SHA-256
+  verification, durable journal, no-overwrite publication and `IMPORT_PENDING`.
+- **Michi Sync:** manifests, deltas, chunked uploads, SHA-256 dedupe, playback
+  state and peer coordination.
+- **Michi Hub:** summary, activity, safe settings, grants and sanitized
+  diagnostics on the server side.
+- **Distributed audio:** receiver discovery/pairing/session lifecycle, receiver
+  groups, room groups and per-device volume.
+- **Broadcast:** radio stations, external sources, podcasts/RSS and SSRF-safe
+  ingest.
+- **Security:** Ed25519, Argon2, TLS, SPKI pinning, Home Root Authority, ACL,
+  rate limiting, idempotency and audit.
+- **Administration:** modules, storage, diagnostics, jobs, backup/restore,
+  transfer center, update detection and Docker deployment.
+- **WebUI:** Quiet Hi-Fi surfaces, dark/light themes, nine locales, responsive
+  layout, accessibility affordances and Signal Truth.
 
----
+## Maturity classification
 
-## 3. KNOWN LIMITATIONS & EXPLICIT BOUNDARIES
+The canonical feature matrix is generated into [ROADMAP.md](ROADMAP.md) from
+`spec/v1/product-truth.json`. Summary:
 
-1. **Simulator Execution & Test Hooks:**
-   - Canonical reference `pitydah/michi-music-stream@05265da` is vendored and pinned as a git submodule.
-   - The canonical simulator currently implements only standard product routes and lacks test-observer endpoints (`/api/v1/test/metrics`, `/api/v1/test/active_pin`). Automated E2E tests currently execute against the local test harness (`scripts/receiver_sim.py`) until a formal test-control module is exported by Michi Music Stream in R4.
-2. **Physical Hardware Certification:**
-   - Physical device verification on ESP32-S3 hardware + PCM5122 DAC via RCA is explicitly pending phase **R4 — PHYSICAL CERTIFICATION**.
-3. **Audio Format Scope:**
-   - Standard profile is strictly frozen at PCM S16LE / 48 kHz / 16-bit / 2 channels / 10 ms (1920 bytes payload).
-   - DSD, DoP, 24/96, Sendspin, and Audio Lab are out of scope for receiver-v1-lite.
-4. **Multiroom Synchronization:**
-   - Synchronized hardware multiroom remains disabled pending physical clock synchronization qualification.
+| Class | Features |
+| --- | --- |
+| **Stable** | library, search, stream, transcode, HLS VOD, playlists, playback history, sync, backup, security |
+| **Beta** | autonomous playback, handoff, receivers, rooms, PawPass, Perch, TailSync, OpenSubsonic subset |
+| **Unavailable** | adaptive HLS/ABR/DASH, sample-perfect gapless |
+| **Experimental** | none currently labelled experimental in the canonical matrix |
+| **Client integration pending** | Michi Hub mobile screens, parts of Michi Music Player's Micro consumer |
+| **Physical validation pending** | ESP32-S3/PCM5122 receiver, synchronized hardware multiroom |
+| **Planned** | hardware certification closure and future post-v1 work |
 
----
+## K22-R3 / K22-R4 convergence
 
-## 4. NEXT GATE
+PRs #35, #36 and #37 integrated:
 
-- **R4 — PHYSICAL CERTIFICATION**: End-to-end hardware testing with physical Michi Micro Server appliance, dedicated LAN, physical ESP32-S3 receiver, and audio analyzer / oscilloscope qualification.
+- AirCat durability, ownership guards, six-phase journal and recovery.
+- Sync/Handoff parity and revocation proofs.
+- Granular ACL, resource allowlists and grant revision conflicts.
+- Keyset pagination (`cur2_*`) with stale-cursor recovery.
+- WebUI Signature UX, Transfer Center, honest `IMPORT_PENDING` progress.
+- Real HTTPS E2E journeys (15/15), 100k-track/5k-album scale checks and
+  authenticated CLS/performance work.
+- Strict-TLS staging and Mobile lab handoff documentation.
+
+These are meaningful product and engineering results. They are not a GA
+declaration.
+
+## Open external blockers
+
+| Blocker | State | Impact |
+| --- | --- | --- |
+| `features.pair_start_v1` | `SIGNOFF_PENDING` | Pairing endpoints work, but the capability flag is intentionally absent; clients must treat it as unknown. |
+| Physical receiver validation | `H20_PHYSICAL = NO-GO`; ESP32 hardware `NOT_RUN` | No claim of physical receiver or DAC certification. |
+| Synchronized multiroom | pending physical clock-sync qualification | Native receiver fanout is not synchronized multiroom; rooms API reports `snapcast_available: false`. |
+| Michi Hub mobile adoption | `BLOCKED_CLIENT` | Server endpoints exist; mobile screens and cursor/DTO adoption remain pending. |
+| Michi Music Player consumer | `BLOCKED_CONSUMER` | Player-side Micro integration is not complete. |
+| OpenSubsonic parity | deliberate JSON-only subset | No XML, podcasts, radio, bookmarks or user-management parity; lyrics/now-playing are stubs. |
+| Release publication | rc.3/rc.4 not published | Source is ahead of the public release and image channels. |
+| Production readiness | `READY_FOR_PRODUCTION = false` | R4 closure is external-only, not a production certification. |
+
+## Evidence
+
+The repository keeps detailed evidence under `docs/k22-r3/`, `docs/k22-r4/` and
+`target/release-evidence/`. Representative results:
+
+- Real-server WebUI journeys `U01..U15`: 15/15 PASS.
+- Strict-TLS AirCat/Sync/Handoff E2E paths with real cryptography.
+- 100k-track / 5k-album pagination and WebSocket stress checks.
+- AirCat durability and `IMPORT_PENDING` retry proofs.
+- ACL revision-conflict and revocation tests.
+
+Lab and simulator evidence must not be presented as physical hardware
+certification.
+
+## Next steps
+
+1. Close the inter-repository `pair_start_v1` sign-off without mutating the
+   frozen contract unilaterally.
+2. Publish or explicitly withdraw the pending rc.3/rc.4 release artifacts, and
+   align `Cargo.toml`, tags, compose files, product truth and docs.
+3. Complete physical receiver and multiroom qualification on real hardware.
+4. Finish Mobile Hub and Player consumer adoption against the current v1
+   cursors, AirCat push states and Sync DTOs.
+5. Refresh OpenSubsonic documentation and keep the subset boundary explicit.
+
+See [ROADMAP.md](ROADMAP.md) for the canonical capability state and
+[CHANGELOG.md](../CHANGELOG.md) for release history.

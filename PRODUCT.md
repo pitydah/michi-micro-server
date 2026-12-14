@@ -8,72 +8,127 @@ web
 
 ## Users
 
-- **Primary — the self-hosting home music owner.** Runs Michi Micro Server on a Raspberry Pi, NAS, or mini PC (CasaOS/ZimaOS app store, Docker, or systemd/Debian). Their job in the web UI: listen to their own library, and occasionally administer the server. They reach the UI from a desktop browser or as an installed PWA, over LAN or Tailscale.
-- **Secondary — the Michi ecosystem.** Michi Music Player, Michi Mobile (planned), and Home Assistant pair with the server through the Michi Link contract. They consume the API, but the web UI is where pairing, QR codes, and device visibility live.
+- **Primary — the self-hosting home music owner.** Runs Michi Micro Server on a
+  Raspberry Pi, NAS or mini PC (CasaOS/ZimaOS, Docker or systemd/Debian). Their
+  job in the WebUI is to listen to their own library and occasionally administer
+  the server, from a desktop browser or a phone.
+- **Secondary — the Michi ecosystem.** Michi Music Player, future Michi clients
+  and Home Assistant pair with the server through Michi Link. They consume the
+  API, while the WebUI is where pairing, device visibility and grants live.
 
 ## Product Purpose
 
-A self-hosted, lightweight home music server written in Rust: it centralizes the local library, streams it over the home network, manages playlists, drives multi-room playback, and syncs across the Michi ecosystem. The web UI is its control surface — a place to listen first and administer second.
+A self-hosted, lightweight, audio-first music server written in Rust. It
+centralizes the local library, streams it over the home network, manages
+playlists, coordinates playback and receivers, transfers original files through
+AirCat and synchronizes state with the Michi ecosystem. The WebUI is its control
+surface: listen first, administer second.
 
 ## Positioning
 
-The claim a neighboring product could not truthfully copy: a complete open music ecosystem — Michi Link contract v1, OpenSubsonic-compatible layer, playback chains to multiple receivers, room groups, multi-server sync — that runs within a <50 MB idle RAM budget on a Raspberry Pi. "Micro" is a product promise (weightless execution), not a limitation; the ecosystem is the story, and the micro footprint is how it feels.
+Michi Micro Server is the compact server of the Michi ecosystem: local-first,
+modular, headless-friendly and built around explicit playback authority. Its
+differentiators are the Michi Link contract, Signal Truth transparency, AirCat
+original-file transfer, granular access control and a quiet, music-first WebUI.
+It is distinct from Michi Music Server, the larger companion server concept
+(historically called Michi Big Server).
 
 ## Operating Context
 
-- **Deployment:** Docker multi-arch (`linux/amd64` + `linux/arm64`), CasaOS/ZimaOS app store, systemd + Debian package. Serves on port 9090 without TLS — designed to run behind a reverse proxy, not exposed to the internet.
-- **Use:** LAN or Tailscale; desktop browser and installed PWA (standalone, offline-track caching via IndexedDB); audio playback through the HTML `<audio>` element; control from a phone browser works too.
-- **Workflows:** scan library, browse and search, play, route playback chains to receivers, QR-pair with Michi Mobile, review play history, upload files, create backups/snapshots, configure webhooks.
-- **Resource profiles:** Eco / Balanced / Performance, user-selectable.
-- **UI languages:** 9 (en, es, pt, de, fr, it, ru, zh, ja). Documentation is in English.
+- **Deployment:** Docker (host networking recommended for mDNS/Whisker), CasaOS/
+  ZimaOS app store, systemd + Debian package. HTTP on 9090 and HTTPS on 9443 when
+  TLS is configured.
+- **Use:** LAN, VPN or Tailscale; desktop browser and responsive/mobile WebUI;
+  browser audio, autonomous server playback and compatible Michi receivers.
+- **Workflows:** scan library, browse/search, play, manage queues, route playback
+  to receivers/rooms, pair devices, review history, manage AirCat transfers,
+  configure backups and diagnostics.
+- **Resource profiles:** Eco / Balanced / Performance.
+- **UI languages:** 9 (en, es, pt, de, fr, it, ru, zh, ja).
 
 ## Capabilities and Constraints
 
 **Confirmed capabilities**
-- Library scanning and indexing; full-text search with field filters.
-- Streaming with HTTP Range; transcoding to MP3/Ogg/HLS.
-- Playlists: CRUD, smart playlists (8 rules), M3U import/export, backup export.
-- Playback chains to multiple receivers with per-device volume; room groups; broadcast/cast sources (radio, podcast RSS, HLS).
-- Play history with stats and export.
-- Michi Link pairing v1 (QR + 6-digit codes), feature negotiation, ecosystem device list.
-- Receiver discovery (mDNS), sessions, groups; multi-server sync and WebSocket handoff; resumable upload with SHA-256 dedup.
-- Backup/snapshot, integrity check, webhook, OpenSubsonic layer (JSON-only compatibility subset), bearer-token auth, rate limiting.
+
+- Library scanning and indexing; metadata, artwork, search, advanced search,
+  playlists, smart playlists, M3U, favorites, ratings, bookmarks, history,
+  duplicate inspection and health.
+- HTTP Range streaming, direct play, FFmpeg transcoding and HLS VOD.
+- Browser playback, autonomous playback, queues, shuffle/repeat, sessions,
+  restore, handoff and PawPass transfer endpoints.
+- Michi Link identity, mDNS/Whisker discovery, PIN/QR pairing, sessions,
+  permissions, Home membership and revocation.
+- AirCat pull/push with signed grants, SHA-256, resumable chunks, durable
+  journal, no-overwrite publication and `IMPORT_PENDING`.
+- Michi Sync manifests, deltas, chunked uploads, SHA-256 dedupe and playback
+  state.
+- Receivers, receiver groups, room routing and per-device volume.
+- Hub backend, safe settings, activity and sanitized diagnostics.
+- Radio, podcasts/RSS, external sources and SSRF-safe ingest.
+- Ed25519, Argon2, TLS, SPKI pinning, ACL, rate limiting, idempotency and audit.
+- Home Assistant/MQTT, OpenSubsonic JSON-only subset, ListenBrainz/Last.fm.
+- Quiet Hi-Fi WebUI with dark/light themes, nine locales and responsive layout.
 
 **Constraints**
-- Idle RAM target <50 MB; Docker image <100–200 MB; low-power ARM devices.
-- Single-file SQLite persistence; per-machine Ed25519 identity.
-- Formats: mp3, flac, ogg, opus, aac, m4a, wav. AIFF/DSF/DFF are explicitly excluded — "use Michi Big Server for those formats."
 
-**Undecided / beta (Historical Note)**
-- Receivers and rooms are feature-gated off (`features.receivers (runtime enabled as beta)`, `features.rooms (runtime enabled as beta)`) pending the "Michi Music Stream" hardware; the UI must render them gracefully as future/unavailable.
-- Offline sync is not implemented; Michi Mobile is planned but does not exist yet.
+- SQLite persistence and per-machine Ed25519 identity.
+- Audio formats: MP3, FLAC, Ogg, Opus, AAC, M4A, WAV, AIFF, DSF and DFF.
+- Receiver baseline: PCM S16LE, 48 kHz, 16-bit stereo, 10 ms RTP payload.
+- No bit-perfect, hardware-DAC or Hi-Res certification claim.
+- Michi Hub backend exists; mobile client adoption is pending.
+- Pairing endpoints exist; `features.pair_start_v1` is not advertised until
+  cross-repository sign-off.
+- OpenSubsonic is a JSON-only, opt-in, authentication-required subset.
+- Synchronized hardware multiroom is pending physical qualification; the rooms
+  API currently reports `snapcast_available: false`.
 
 ## Brand Commitments
 
 - **Name:** Michi Micro Server; short form "Michi".
-- **Taglines:** "Lightweight, robust home music server written in Rust." · "Stream your local music library over your home network or Tailscale."
-- **Mascot:** the orange tabby cat wearing headphones — confirmed brand personality by the owner. It must survive the redesign, re-imagined or not; it belongs in moments of rest (empty states, pairing, welcome), not in the daily operational path.
-- **Assets:** `static/assets/michi-logo.svg` (headphone/play glyph, violet on deep navy), `static/assets/michi-micro-server.svg`/`.png` (favicon), `static/assets/michi-micro-server-512.png` (official app-store/PWA icon), and `static/assets/michi-hero-cat.webp` (hero cat). No formal brand guide exists.
-- **Voice:** technical, sober, understated; "micro" is communicated through execution — speed, calm, low friction — not through boastful copy.
+- **Primary tagline:** "Your music. Your network. Your control."
+- **Secondary tagline:** "A lightweight, self-hosted music server and distributed
+  audio hub for the Michi ecosystem, built in Rust."
+- **Mascot:** the orange tabby cat wearing headphones, used in moments of rest
+  (empty states, pairing, welcome), not in the daily operational path.
+- **Assets:** `static/assets/michi-logo.svg`, `michi-micro-server.svg`/`.png`,
+  PWA icons and `michi-hero-cat.webp`.
+- **Voice:** technical, sober, understated. "Micro" is communicated through
+  execution and restraint, not boastful copy.
 
 ## Evidence on Hand
 
-- 20 repository docs (architecture, API, Michi Link v1 spec, client integration spec, OpenSubsonic compatibility, CasaOS/ZimaOS, receiver integration plan, implementation evidence, master checklist); 168+ passing tests; Docker multi-arch images published on ghcr.io; systemd unit and Debian packaging.
-- **Documented absences — do not fabricate:** no UI screenshots anywhere, no marketing landing page (the root serves the control SPA), no brand guide, resource numbers measured in CI (see docs/RESOURCE_BUDGET.md), and no evidence about Michi Big Server beyond the format-exclusion note.
+- Current architecture, API, Michi Link, AirCat, status, roadmap and screenshot
+  documentation under `docs/`.
+- Real K22-R4 WebUI captures from a live HTTPS instance with synthetic demo data,
+  stored in `docs/screenshots/`.
+- K22-R3/K22-R4 evidence under `docs/k22-r3/`, `docs/k22-r4/` and
+  `target/release-evidence/`.
+- Docker multi-arch packaging, CasaOS/ZimaOS metadata and systemd/Debian
+  packaging.
+
+**Documented absences — do not fabricate:** no bit-perfect/Hi-Res hardware
+certification, no synchronized multiroom hardware certification, no commercial
+streaming integrations, no Michi Fortress/Slap/Account products and no complete
+Michi Hub mobile adoption.
 
 ## Product Principles
 
-1. **Ecosystem story, micro soul.** The UI presents the hub of a music ecosystem; weightlessness (speed, calm, low friction) is how "micro" shows up — never cheap, never toy-like.
-2. **Listen first, administer behind.** Browsing and playing are the front door; technical control exists, folds away, and is never loud.
-3. **Local-first trust.** The UI must feel private, personal, self-owned — no cloud theater, no SaaS patterns.
-4. **Personality without noise.** The cat and the warmth live in moments of rest (empty states, pairing, welcome), never in the operational path.
-5. **One voice at every scale.** The same visual language serves the desktop console and the phone PWA, dashboard and deep settings.
+1. **Ecosystem story, micro soul.** The UI presents the hub of a music ecosystem;
+   weightlessness (speed, calm, low friction) is how "micro" shows up.
+2. **Listen first, administer behind.** Browsing and playing are the front door;
+   technical control folds away and is never loud.
+3. **Local-first trust.** Private, personal, self-owned; no cloud theater and no
+   SaaS patterns.
+4. **Personality without noise.** The cat and the warmth live in moments of rest,
+   never in the operational path.
+5. **One voice at every scale.** The same visual language serves desktop, mobile,
+   dashboard and deep settings.
 
 ## Accessibility & Inclusion
 
-- The incumbent UI already honors `prefers-reduced-motion`, visible focus rings, a skip link, and keyboard-operable navigation; the redesign must keep this baseline.
-- 9-language i18n is a maintained product requirement, not a stretch goal.
-
+- `prefers-reduced-motion`, visible focus rings, a skip link and keyboard-operable
+  navigation are part of the baseline.
+- Nine-language i18n is a maintained product requirement, not a stretch goal.
 
 ## Canonical Product Truth
 
