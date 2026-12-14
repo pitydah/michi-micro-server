@@ -103,14 +103,21 @@ function qhOpenPlaylistEditor(p,trigger){
   $('#qh-playlist-create-submit').hidden=!!p;$('#qh-playlist-update-submit').hidden=!p;
   const title=$('#qh-playlist-editor-title');title.dataset.i18n=p?'qh.playlist.edit':'qh.playlist.new_empty';qhLocaleText(title,title.dataset.i18n);$('#qh-playlist-editor').hidden=false;name.focus();
 }
+async function qhCreatePlaylistRecord(name, description) {
+  const response = await MichiAPI.createPlaylist(name, description);
+  const playlist = response?.playlist || null;
+  const id = response?.id || playlist?.id || null;
+  return { response, playlist, id };
+}
+
 async function createPlaylist(name, description) {
   if(!canPerformProtectedAction()||qhPlaylistWrite)return;
   name=typeof name==='string'?name.trim():'';description=typeof description==='string'?description:'';
   if(!name)return;
   const epoch=qhLibraryEpoch,token={};qhPlaylistWrite=token;const current=()=>qhLinkCurrent(epoch)&&qhPlaylistWrite===token;
   try{
-    const response=await MichiAPI.createPlaylist(name,description);if(!current())return;
-    const p=response?.playlist;if(!qhPlaylistFieldsEqual(p,name,description))throw Error('Unconfirmed playlist creation');
+    const created=await qhCreatePlaylistRecord(name,description);if(!current())return;
+    const p=created.playlist;if(!qhPlaylistFieldsEqual(p,name,description))throw Error('Unconfirmed playlist creation');
     const read=await MichiAPI.playlist(p.id);if(!current())return;
     if(read?.playlist?.id!==p.id||!qhPlaylistFieldsEqual(read.playlist,name,description))throw Error('Unconfirmed playlist readback');
     showToast(t('toast.created'),false,'toast.created');await loadPlaylists();return current()?read.playlist:undefined;

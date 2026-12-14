@@ -105,6 +105,7 @@
     "11-sync-handoff.js -> 06-library.js",
     "11-sync-handoff.js -> 07-playback.js",
     "11-sync-handoff.js -> 08-link.js",
+    "11-sync-handoff.js -> 08b-link-msh-access.js",
     "11-sync-handoff.js -> 09-playlists-history.js",
     "11-sync-handoff.js -> 11a-sha256.js",
     "11b-discovery-receivers.js -> 01-api.js",
