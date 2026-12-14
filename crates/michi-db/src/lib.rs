@@ -5756,6 +5756,18 @@ pub async fn list_tracks(pool: &SqlitePool) -> Result<Vec<Track>, DbError> {
     Ok(tracks)
 }
 
+pub async fn list_tracks_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<Vec<Track>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, title, artist, album, album_artist, duration_ms, file_path, format, sample_rate, bit_depth, channels, artwork_id, genre, year, track_number, disc_number, content_hash, file_size, file_mtime_ns, starred, rating, starred_at, replaygain_track_gain, replaygain_track_peak, created_at, updated_at FROM tracks ORDER BY title ASC",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+
+    Ok(rows.iter().map(row_to_track).collect())
+}
+
 pub async fn search_tracks(pool: &SqlitePool, q: &str) -> Result<Vec<Track>, DbError> {
     let pattern = format!("%{q}%");
     let rows = sqlx::query(

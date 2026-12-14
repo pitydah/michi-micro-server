@@ -2380,3 +2380,292 @@ async fn test_tc03_durable_import_journal_proven_ownership_crash_recovery_and_co
         "TC03: import receipt remote_track_id must match authoritative DB tracks.id"
     );
 }
+
+/// TC04 — LC-DEF-05 / EX-07 / T11:
+/// Proves identity-preserving backup/restore (JSON + tar.gz bundle):
+/// - Preserves exact `playlist_id`, `entry_id`, `position`, and duplicate track occurrences;
+/// - Keeps `playlists.version` monotonic and NEVER reactivates revoked shares/grants/Home revocations;
+/// - Preserves playlist allowlist grant reachability post-restore;
+/// - Explicitly classifies legacy ID-less backups as `legacy_import_reconstructed`;
+/// - Bumps durable `change_journal` reset boundary (`ResetRequired`);
+/// - Fails closed and rolls back atomically on invalid `play_history` FK reference.
+#[tokio::test]
+async fn test_tc04_identity_preserving_backup_restore_duplicate_entries_revocation_guard_and_reset_seq(
+) {
+    let (app, state, admin_token, _, user_id) = make_auth_app().await;
+
+    // Seed 2 tracks
+    let t1_id = seed_track(&state.db, "/music/tc04_1.flac", "TC04 Track 1").await;
+    let t2_id = seed_track(&state.db, "/music/tc04_2.flac", "TC04 Track 2").await;
+    let t1 = michi_db::get_track(&state.db, &t1_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let t2 = michi_db::get_track(&state.db, &t2_id)
+        .await
+        .unwrap()
+        .unwrap();
+    michi_db::star_track(&state.db, &t1.id, true).await.unwrap();
+
+    // Create playlist with duplicate occurrence [t1, t2, t1]
+    let (st_pl, pl_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/playlists",
+        Some(&admin_token),
+        Some(json!({
+            "name": "TC04 Identity Playlist",
+            "description": "Preserve IDs and duplicates",
+            "track_ids": [t1.id, t2.id, t1.id]
+        })),
+    )
+    .await;
+    assert_eq!(st_pl, StatusCode::OK);
+    let pl_id = Uuid::parse_str(pl_body["id"].as_str().unwrap()).unwrap();
+    let orig_entries = michi_db::get_playlist_tracks(&state.db, &pl_id)
+        .await
+        .unwrap();
+    assert_eq!(orig_entries.len(), 3);
+    let orig_entry_ids: Vec<Uuid> = orig_entries.iter().map(|(pt, _)| pt.id).collect();
+    let orig_track_ids: Vec<Uuid> = orig_entries.iter().map(|(pt, _)| pt.track_id).collect();
+    assert_eq!(orig_track_ids, vec![t1.id, t2.id, t1.id]);
+
+    // Enable share before taking backup, then record play history
+    michi_db::set_share_code(&state.db, &pl_id, Some("tc04share"))
+        .await
+        .unwrap();
+    let played_at = chrono::Utc::now();
+    michi_db::record_play(&state.db, &t1.id, None, &played_at, None, None)
+        .await
+        .unwrap();
+
+    // Bind a device grant allowlist explicitly to `pl_id`
+    let grant_pid = format!("user:{user_id}");
+    let (st_gr, gr_body) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{grant_pid}"),
+        Some(&admin_token),
+        Some(json!({
+            "scopes": ["playlist.read", "catalog.read"],
+            "resources": { "playlists": [pl_id.to_string()] }
+        })),
+    )
+    .await;
+    assert!(st_gr.is_success(), "grant setup failed: {st_gr} {gr_body}");
+
+    // Export JSON backup AND tar.gz bundle
+    let (st_exp, backup_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/backup",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_exp, StatusCode::OK);
+    assert_eq!(backup_json["playlists"][0]["id"], pl_id.to_string());
+    assert_eq!(
+        backup_json["playlists"][0]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let bundle_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/backup/bundle")
+                .header("Authorization", format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bundle_resp.status(), StatusCode::OK);
+    let bundle_bytes = axum::body::to_bytes(bundle_resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+
+    // Now revoke the playlist share and bump playlist version on live server
+    michi_db::set_share_code(&state.db, &pl_id, None)
+        .await
+        .unwrap();
+    let (_, bumped_ver) = michi_db::update_playlist_cas(
+        &state.db,
+        &pl_id,
+        None,
+        Some("TC04 Mutated Before Restore"),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Record pre-restore journal high watermark
+    let pre_seq = michi_db::read_journal_delta_since(&state.db, 0, 1000)
+        .await
+        .unwrap()
+        .high_watermark_seq;
+
+    // 1) Injected invalid play_history FK reference MUST fail closed and roll back without losing data!
+    let mut bad_backup = backup_json.clone();
+    bad_backup["force"] = json!(true);
+    bad_backup["play_history"] = json!([{
+        "track_id": Uuid::new_v4().to_string(),
+        "played_at": "2026-12-14T00:00:00Z",
+        "timestamp": "2026-12-14T00:00:00Z"
+    }]);
+    let (st_bad, bad_resp) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/backup/restore",
+        Some(&admin_token),
+        Some(bad_backup),
+    )
+    .await;
+    assert_eq!(
+        st_bad,
+        StatusCode::BAD_REQUEST,
+        "invalid FK must fail closed: {bad_resp}"
+    );
+    let still_exists = michi_db::get_playlist(&state.db, &pl_id).await.unwrap();
+    assert!(
+        still_exists.is_some(),
+        "TC04: failed restore must roll back cleanly without deleting existing playlists"
+    );
+
+    // 2) Restore via JSON backup (force: true) -> preserves playlist_id, entry_ids, duplicates, monotonic version, revoked share!
+    let mut restore_req = backup_json.clone();
+    restore_req["force"] = json!(true);
+    let (st_res, res_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/backup/restore",
+        Some(&admin_token),
+        Some(restore_req),
+    )
+    .await;
+    assert_eq!(st_res, StatusCode::OK, "JSON restore failed: {res_body}");
+    assert_eq!(res_body["restore_mode"], "identity_preserving");
+
+    let restored_pl = michi_db::get_playlist(&state.db, &pl_id)
+        .await
+        .unwrap()
+        .expect("TC04: exact playlist_id must survive JSON restore");
+    assert!(
+        !restored_pl.is_public && restored_pl.share_code.is_none(),
+        "TC04: restore must NEVER reactivate a revoked playlist share"
+    );
+    let restored_ver: i64 = sqlx::query_scalar("SELECT version FROM playlists WHERE id = ?")
+        .bind(pl_id.to_string())
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert!(
+        restored_ver > bumped_ver,
+        "TC04: restored playlist version ({restored_ver}) must be strictly monotonic above pre-restore ({bumped_ver})"
+    );
+    let restored_entries = michi_db::get_playlist_tracks(&state.db, &pl_id)
+        .await
+        .unwrap();
+    let restored_entry_ids: Vec<Uuid> = restored_entries.iter().map(|(pt, _)| pt.id).collect();
+    let restored_track_ids: Vec<Uuid> =
+        restored_entries.iter().map(|(pt, _)| pt.track_id).collect();
+    assert_eq!(
+        restored_entry_ids, orig_entry_ids,
+        "TC04: exact playlist_tracks entry_ids must be preserved"
+    );
+    assert_eq!(
+        restored_track_ids, orig_track_ids,
+        "TC04: duplicate track occurrences and positions must be preserved"
+    );
+
+    // Journal delta from pre_seq MUST return ResetRequired!
+    let delta_after = michi_db::read_journal_delta_since(&state.db, pre_seq, 50)
+        .await
+        .unwrap();
+    assert_eq!(
+        delta_after.status,
+        michi_db::JournalDeltaStatus::ResetRequired,
+        "TC04: restore must bump last_reset_seq so prior delta cursors receive ResetRequired"
+    );
+
+    // 3) Re-verify tar.gz bundle restore ALSO preserves exact playlist_id & entry_ids
+    let (admin_uid, _, _, _) = michi_db::get_user_by_username(&state.db, "admin")
+        .await
+        .unwrap()
+        .unwrap();
+    let fresh_admin = state.auth_sessions.create_session(admin_uid).await.unwrap();
+    let fresh_user = state.auth_sessions.create_session(user_id).await.unwrap();
+    let (st_allow, allow_pl) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/playlists/{pl_id}"),
+        Some(&fresh_user),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_allow,
+        StatusCode::OK,
+        "TC04: allowlist grant pointing to restored playlist_id must still work: {allow_pl}"
+    );
+    let bundle_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/backup/bundle")
+                .header("Authorization", format!("Bearer {fresh_admin}"))
+                .header("Content-Type", "application/gzip")
+                .body(Body::from(bundle_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bundle_res.status(), StatusCode::OK);
+    let bundle_res_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(bundle_res.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bundle_res_json["restore_mode"], "identity_preserving");
+    let bundle_entries = michi_db::get_playlist_tracks(&state.db, &pl_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        bundle_entries
+            .iter()
+            .map(|(pt, _)| pt.id)
+            .collect::<Vec<_>>(),
+        orig_entry_ids,
+        "TC04: tar.gz bundle restore must preserve exact playlist_id and entry_ids"
+    );
+
+    // 4) Legacy ID-less backup is explicitly classified as legacy_import_reconstructed
+    let legacy_payload = json!({
+        "force": true,
+        "tracks": [t1],
+        "playlists": [{
+            "name": "Legacy Portable Playlist",
+            "description": null,
+            "tracks": [t1]
+        }],
+        "starred_tracks": [],
+        "play_history": []
+    });
+    let (st_leg, leg_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/backup/restore",
+        Some(&fresh_admin),
+        Some(legacy_payload),
+    )
+    .await;
+    assert_eq!(st_leg, StatusCode::OK, "legacy restore failed: {leg_body}");
+    assert_eq!(leg_body["restore_mode"], "legacy_import_reconstructed");
+}
