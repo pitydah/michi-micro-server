@@ -416,6 +416,7 @@ pub struct SyncPlaylistBody {
 
 pub async fn sync_playlist_handler(
     State(state): State<AppState>,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(body): Json<SyncPlaylistBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("sync") {
@@ -432,6 +433,15 @@ pub async fn sync_playlist_handler(
             "playlist name is required",
         ));
     }
+
+    let _fence = crate::routes::v1::playlists::authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        crate::access::AccessScope::PlaylistWrite,
+        None,
+        true,
+    )
+    .await?;
 
     let mut valid_tracks = Vec::new();
     let mut missing_tracks = Vec::new();
@@ -470,6 +480,7 @@ pub async fn sync_playlist_handler(
                     &format!("{e:?}"),
                 )
             })?;
+    drop(_fence);
 
     let tracks_failed: Vec<serde_json::Value> = Vec::new();
     let _ = state.tx.send(

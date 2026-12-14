@@ -263,7 +263,7 @@ async fn search3(
         }))));
     }
 
-    let tracks = michi_db::search_tracks(&state.db, query_q)
+    let (tracks, _total) = michi_db::search_tracks_paged(&state.db, query_q, 500, 0)
         .await
         .map_err(|e| json_err(errors::GENERIC, &format!("db error: {e}")))?;
 
@@ -546,7 +546,14 @@ async fn scrobble(
         .ok_or_else(|| json_err(errors::MISSING_PARAMETER, "id parameter required"))?;
     let id = Uuid::parse_str(id_str).map_err(|_| json_err(errors::NOT_FOUND, "invalid id"))?;
 
-    let _ = michi_db::record_play(&state.db, &id, None, &chrono::Utc::now(), None, None).await;
+    let _track = michi_db::get_track(&state.db, &id)
+        .await
+        .map_err(|e| json_err(errors::GENERIC, &format!("db error: {e}")))?
+        .ok_or_else(|| json_err(errors::NOT_FOUND, "track not found"))?;
+
+    michi_db::record_play(&state.db, &id, None, &chrono::Utc::now(), None, None)
+        .await
+        .map_err(|e| json_err(errors::GENERIC, &format!("failed to record play: {e}")))?;
 
     Ok(json_ok(None))
 }
@@ -556,10 +563,15 @@ async fn star_handler(
     Query(query): Query<SubsonicQuery>,
 ) -> Result<Json<SubsonicResponse>, (StatusCode, Json<SubsonicResponse>)> {
     check_auth(&state, &query).await?;
-    if let Some(id_str) = query.get_id() {
-        if let Ok(id) = Uuid::parse_str(id_str) {
-            let _ = michi_db::star_track(&state.db, &id, true).await;
-        }
+    let id_str = query
+        .get_id()
+        .ok_or_else(|| json_err(errors::MISSING_PARAMETER, "id parameter required"))?;
+    let id = Uuid::parse_str(id_str).map_err(|_| json_err(errors::NOT_FOUND, "invalid id"))?;
+    let updated = michi_db::star_track(&state.db, &id, true)
+        .await
+        .map_err(|e| json_err(errors::GENERIC, &format!("failed to star track: {e}")))?;
+    if !updated {
+        return Err(json_err(errors::NOT_FOUND, "track not found"));
     }
     Ok(json_ok(None))
 }
@@ -569,10 +581,15 @@ async fn unstar_handler(
     Query(query): Query<SubsonicQuery>,
 ) -> Result<Json<SubsonicResponse>, (StatusCode, Json<SubsonicResponse>)> {
     check_auth(&state, &query).await?;
-    if let Some(id_str) = query.get_id() {
-        if let Ok(id) = Uuid::parse_str(id_str) {
-            let _ = michi_db::star_track(&state.db, &id, false).await;
-        }
+    let id_str = query
+        .get_id()
+        .ok_or_else(|| json_err(errors::MISSING_PARAMETER, "id parameter required"))?;
+    let id = Uuid::parse_str(id_str).map_err(|_| json_err(errors::NOT_FOUND, "invalid id"))?;
+    let updated = michi_db::star_track(&state.db, &id, false)
+        .await
+        .map_err(|e| json_err(errors::GENERIC, &format!("failed to unstar track: {e}")))?;
+    if !updated {
+        return Err(json_err(errors::NOT_FOUND, "track not found"));
     }
     Ok(json_ok(None))
 }
@@ -582,15 +599,22 @@ async fn set_rating(
     Query(query): Query<SubsonicQuery>,
 ) -> Result<Json<SubsonicResponse>, (StatusCode, Json<SubsonicResponse>)> {
     check_auth(&state, &query).await?;
-    if let Some(id_str) = query.get_id() {
-        if let Ok(id) = Uuid::parse_str(id_str) {
-            let rating_val = query
-                .rating
-                .or_else(|| query.query.as_deref().and_then(|r| r.parse::<u8>().ok()));
-            if let Some(rating) = rating_val {
-                let _ = michi_db::rate_track(&state.db, &id, rating).await;
-            }
-        }
+    let id_str = query
+        .get_id()
+        .ok_or_else(|| json_err(errors::MISSING_PARAMETER, "id parameter required"))?;
+    let id = Uuid::parse_str(id_str).map_err(|_| json_err(errors::NOT_FOUND, "invalid id"))?;
+    let rating_val = query
+        .rating
+        .or_else(|| query.query.as_deref().and_then(|r| r.parse::<u8>().ok()))
+        .ok_or_else(|| json_err(errors::MISSING_PARAMETER, "rating parameter required"))?;
+    if rating_val > 5 {
+        return Err(json_err(errors::GENERIC, "rating must be between 0 and 5"));
+    }
+    let updated = michi_db::rate_track(&state.db, &id, rating_val)
+        .await
+        .map_err(|e| json_err(errors::GENERIC, &format!("failed to rate track: {e}")))?;
+    if !updated {
+        return Err(json_err(errors::NOT_FOUND, "track not found"));
     }
     Ok(json_ok(None))
 }
@@ -600,16 +624,13 @@ async fn get_random_songs(
     Query(query): Query<SubsonicQuery>,
 ) -> Result<Json<SubsonicResponse>, (StatusCode, Json<SubsonicResponse>)> {
     check_auth(&state, &query).await?;
-    let tracks = michi_db::list_tracks(&state.db)
+    let size = query.size.unwrap_or(10).clamp(1, 500);
+    let tracks = michi_db::get_random_tracks(&state.db, size as i64)
         .await
         .map_err(|e| json_err(errors::GENERIC, &format!("db error: {e}")))?;
 
-    let size = query.size.unwrap_or(10).clamp(1, 500);
-
-    use rand::seq::SliceRandom;
-    let mut rng = rand::thread_rng();
     let selected: Vec<Value> = tracks
-        .choose_multiple(&mut rng, size)
+        .iter()
         .map(|t| {
             json!({
                 "id": t.id.to_string(),

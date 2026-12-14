@@ -344,3 +344,127 @@ async fn test_start_scan_is_single_flight() {
         true
     );
 }
+
+#[tokio::test]
+async fn test_tc01_opensubsonic_write_errors_propagate_and_random_is_bounded() {
+    let (app, pool, _) = setup_test_env().await;
+    let missing_id = Uuid::new_v4();
+
+    // 1. Missing track MUST return Subsonic error code 70 (NOT_FOUND), NEVER status="ok"
+    for uri in [
+        format!("/rest/scrobble?u=admin&p=secret123&f=json&id={missing_id}"),
+        format!("/rest/star?u=admin&p=secret123&f=json&id={missing_id}"),
+        format!("/rest/unstar?u=admin&p=secret123&f=json&id={missing_id}"),
+        format!("/rest/setRating?u=admin&p=secret123&f=json&id={missing_id}&rating=5"),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            val["subsonic-response"]["status"], "failed",
+            "TC01: {uri} must not report ok on missing track: {val}"
+        );
+        assert_eq!(val["subsonic-response"]["error"]["code"], 70);
+    }
+
+    // 2. Real persistence error (closed DB pool) MUST return Subsonic error code 0 (GENERIC), NEVER ok
+    let real_id = Uuid::new_v4();
+    let track = Track {
+        id: real_id,
+        title: Some("Subsonic Real".into()),
+        artist: Some("Artist".into()),
+        album: Some("Album".into()),
+        album_artist: None,
+        duration_ms: Some(120_000),
+        file_path: "/music/subsonic_real.flac".into(),
+        format: AudioFormat::Flac,
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(2),
+        artwork_id: None,
+        genre: None,
+        year: None,
+        track_number: None,
+        disc_number: None,
+        content_hash: None,
+        file_size: None,
+        file_mtime_ns: None,
+        starred: false,
+        rating: 0,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    michi_db::upsert_track(&pool, &track).await.unwrap();
+
+    // Valid getRandomSongs uses SQL-bounded query
+    let rand_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/rest/getRandomSongs?u=admin&p=secret123&f=json&size=1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let rand_val: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(rand_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rand_val["subsonic-response"]["status"], "ok");
+    assert_eq!(
+        rand_val["subsonic-response"]["randomSongs"]["song"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Drop play_history table to force a real DB persistence failure during scrobble!
+    sqlx::query("DROP TABLE play_history")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let fail_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/rest/scrobble?u=admin&p=secret123&f=json&id={real_id}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let fail_val: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(fail_res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        fail_val["subsonic-response"]["status"], "failed",
+        "TC01: scrobble must report Subsonic error on DB failure, not ok"
+    );
+    assert_eq!(fail_val["subsonic-response"]["error"]["code"], 0);
+}

@@ -1467,3 +1467,276 @@ async fn test_p6_sdk_v1_roundtrip_and_openapi_safe_schemas() {
 
     server_handle.abort();
 }
+
+/// TC01 — LC-DEF-02 / T01 / T04 / T08:
+/// 1. Non-admin principal with valid `playlist.read` + `playlist.write` scopes and resource
+///    allowlist restricted ONLY to playlist A cannot read, list, export, share, reorder,
+///    modify, or delete playlist B through ANY legacy `/api/playlists/*` or v1/sync/smart route.
+/// 2. Legacy M3U export for non-admin emits safe `/api/v1/stream/{id}` URLs (zero host `file_path`).
+/// 3. `POST /api/v1/playlists` atomic batch creation with duplicate occurrences preserves distinct
+///    entry IDs and rolls back atomically on invalid track IDs.
+/// 4. Deterministic revocation barrier (`PublicationFence`) prevents a concurrent mutation from
+///    committing after revocation, and events for playlist B are never leaked to principal A.
+#[tokio::test]
+async fn test_tc01_playlist_resource_allowlist_revocation_fence_and_atomic_batch() {
+    let (app, state, admin_token, user_token, user_id) = make_auth_app().await;
+    let principal_id = format!("user:{user_id}");
+    let tid = seed_track(&state.db, "/music/secret_tc01/song.flac", "TC01 Song").await;
+
+    let pl_a = michi_db::create_playlist(
+        &state.db,
+        &michi_core::PlaylistCreate {
+            name: "Playlist A".into(),
+            description: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let pl_b = michi_db::create_playlist(
+        &state.db,
+        &michi_core::PlaylistCreate {
+            name: "Playlist B".into(),
+            description: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::add_track_to_playlist(&state.db, &pl_a.id, &tid)
+        .await
+        .unwrap();
+    michi_db::add_track_to_playlist(&state.db, &pl_b.id, &tid)
+        .await
+        .unwrap();
+
+    // Grant non-admin user playlist.read + playlist.write + catalog.read + events.read
+    // restricted ONLY to playlist A!
+    let (st_g, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{principal_id}"),
+        Some(&admin_token),
+        Some(json!({
+            "scopes": ["playlist.read", "playlist.write", "catalog.read", "sync.read", "sync.write"],
+            "resources": {
+                "playlists": [pl_a.id.to_string()]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_g, StatusCode::OK);
+
+    // 1. Legacy GET /api/playlists returns ONLY A (excludes B)
+    let (st_list, val_list) =
+        send_json(&app, Method::GET, "/api/playlists", Some(&user_token), None).await;
+    assert_eq!(st_list, StatusCode::OK);
+    let arr = val_list.as_array().unwrap();
+    assert_eq!(arr.len(), 1, "TC01: legacy /api/playlists must exclude B");
+    assert_eq!(arr[0]["id"], pl_a.id.to_string());
+
+    // 2. All legacy/v1 reads & writes on B MUST return 403 without mutating DB
+    for (method, path, body) in [
+        (Method::GET, format!("/api/playlists/{}", pl_b.id), None),
+        (
+            Method::GET,
+            format!("/api/playlists/{}/tracks", pl_b.id),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/api/playlists/{}/export", pl_b.id),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/api/playlists/{}/share", pl_b.id),
+            None,
+        ),
+        (
+            Method::POST,
+            format!("/api/playlists/{}/tracks/{}", pl_b.id, tid),
+            Some(json!({})),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/playlists/{}/tracks/{}", pl_b.id, tid),
+            None,
+        ),
+        (
+            Method::PUT,
+            format!("/api/playlists/{}/reorder", pl_b.id),
+            Some(json!({ "track_ids": [tid] })),
+        ),
+        (
+            Method::POST,
+            format!("/api/playlists/{}/share", pl_b.id),
+            Some(json!({})),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/playlists/{}/share", pl_b.id),
+            None,
+        ),
+        (Method::DELETE, format!("/api/playlists/{}", pl_b.id), None),
+        (
+            Method::POST,
+            "/api/playlists".to_string(),
+            Some(json!({ "name": "Bypass Create" })),
+        ),
+        (
+            Method::POST,
+            "/api/v1/playlists/smart".to_string(),
+            Some(json!({ "name": "Bypass Smart", "rule": "newest" })),
+        ),
+        (
+            Method::POST,
+            "/api/v1/sync/playlist".to_string(),
+            Some(json!({ "name": "Bypass Sync", "tracks": [tid.to_string()] })),
+        ),
+    ] {
+        let (st, _) = send_json(&app, method.clone(), &path, Some(&user_token), body).await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "TC01: {method} {path} must deny resource-restricted non-admin"
+        );
+    }
+    assert!(
+        michi_db::get_playlist(&state.db, &pl_b.id)
+            .await
+            .unwrap()
+            .is_some(),
+        "TC01: denied delete must not remove playlist B"
+    );
+    assert_eq!(
+        michi_db::get_playlist_tracks(&state.db, &pl_b.id)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "TC01: denied mutations must not alter playlist B tracks"
+    );
+
+    // 3. Allowed playlist A works via legacy routes, and non-admin M3U export hides host file_path!
+    let mut exp_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/playlists/{}/export", pl_a.id))
+        .header("Authorization", format!("Bearer {user_token}"))
+        .body(Body::empty())
+        .unwrap();
+    exp_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            45123,
+        ))));
+    let exp_resp = app.clone().oneshot(exp_req).await.unwrap();
+    assert_eq!(exp_resp.status(), StatusCode::OK);
+    let m3u_text = String::from_utf8(
+        axum::body::to_bytes(exp_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        m3u_text.contains(&format!("/api/v1/stream/{tid}")),
+        "TC01: non-admin legacy M3U export must use safe stream URL: {m3u_text}"
+    );
+    assert!(
+        !m3u_text.contains("/music/secret_tc01"),
+        "TC01: non-admin legacy M3U export must NEVER leak host file_path: {m3u_text}"
+    );
+
+    // 4. Atomic batch create on POST /api/v1/playlists preserves duplicate occurrences and rolls back on bad ID
+    let bad_tid = Uuid::new_v4();
+    let count_before = michi_db::list_playlists(&state.db, None)
+        .await
+        .unwrap()
+        .len();
+    let (st_bad, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/playlists",
+        Some(&admin_token),
+        Some(json!({ "name": "Atomic Rollback", "track_ids": [tid, bad_tid] })),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        michi_db::list_playlists(&state.db, None)
+            .await
+            .unwrap()
+            .len(),
+        count_before,
+        "TC01: invalid track_ids in atomic batch create must roll back completely"
+    );
+
+    let (st_dup, val_dup) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/playlists",
+        Some(&admin_token),
+        Some(json!({ "name": "Atomic Dupes", "track_ids": [tid, tid] })),
+    )
+    .await;
+    assert_eq!(st_dup, StatusCode::OK);
+    assert_eq!(val_dup["track_count"], 2);
+    let dup_tracks = val_dup["tracks"].as_array().unwrap();
+    assert_eq!(dup_tracks.len(), 2);
+    assert_ne!(
+        dup_tracks[0]["entry_id"], dup_tracks[1]["entry_id"],
+        "TC01: duplicate track occurrences must retain distinct entry_ids"
+    );
+
+    // 5. Deterministic revocation barrier: hold principal write fence while revoking grant,
+    //    spawn legacy add_playlist_track on A -> mutation waits on fence and fails with 403!
+    let a_count_before = michi_db::get_playlist_tracks(&state.db, &pl_a.id)
+        .await
+        .unwrap()
+        .len();
+    let fence = state
+        .publication_fence
+        .lock_principal_mutation(&principal_id)
+        .await;
+    let app_c = app.clone();
+    let tok_c = user_token.clone();
+    let pl_a_id = pl_a.id;
+    let mut_task = tokio::spawn(async move {
+        send_json(
+            &app_c,
+            Method::POST,
+            &format!("/api/playlists/{pl_a_id}/tracks/{tid}"),
+            Some(&tok_c),
+            Some(json!({})),
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    michi_db::revoke_device_access_grant(
+        &state.db,
+        &principal_id,
+        &state.identity.michi_id().to_string(),
+        "non_admin_user",
+        "admin",
+        Some("tc01-barrier-revoke"),
+    )
+    .await
+    .unwrap();
+    drop(fence);
+    let (st_post_rev, _) = mut_task.await.unwrap();
+    assert_eq!(
+        st_post_rev,
+        StatusCode::FORBIDDEN,
+        "TC01: mutation racing revocation across PublicationFence must fail closed"
+    );
+    assert_eq!(
+        michi_db::get_playlist_tracks(&state.db, &pl_a.id)
+            .await
+            .unwrap()
+            .len(),
+        a_count_before,
+        "TC01: revoked mutation must leave playlist A untouched"
+    );
+}

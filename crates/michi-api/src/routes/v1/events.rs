@@ -536,11 +536,13 @@ pub fn evaluate_event_for_principal(
         return SseEventDisposition::Skip;
     }
 
-    // Resource-level event filtering (R3-B02)
+    // Resource-level event filtering (R3-B02 / TC01 fail-closed on missing playlist_id)
     if let Some(pid) = val.get("playlist_id").and_then(|v| v.as_str()) {
         if !p.allows_playlist(pid) {
             return SseEventDisposition::Skip;
         }
+    } else if ev_type.starts_with("playlist") && p.resources.playlists.is_some() {
+        return SseEventDisposition::Skip;
     }
     if let Some(rid) = val.get("room_id").and_then(|v| v.as_str()) {
         if !p.allows_room(rid) {

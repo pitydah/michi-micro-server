@@ -4687,6 +4687,20 @@ pub async fn get_artist_tracks_paged(
     Ok(rows.iter().map(row_to_track).collect())
 }
 
+pub async fn get_random_tracks(pool: &SqlitePool, limit: i64) -> Result<Vec<Track>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, title, artist, album, album_artist, duration_ms, file_path, \
+         format, sample_rate, bit_depth, channels, artwork_id, genre, year, \
+         track_number, disc_number, content_hash, file_size, file_mtime_ns, starred, rating, starred_at, replaygain_track_gain, replaygain_track_peak, created_at, updated_at \
+         FROM tracks ORDER BY RANDOM() LIMIT ?",
+    )
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows.iter().map(row_to_track).collect())
+}
+
 // ── Playback Chains ──────────────────────────────────────────────
 
 pub async fn create_chain(
