@@ -32,6 +32,7 @@ pub mod aircat_original_file;
 pub mod aircat_producer_security;
 pub mod assets;
 pub mod auth;
+pub mod durable_publish;
 pub mod home_tls_policy;
 mod library;
 mod openapi;

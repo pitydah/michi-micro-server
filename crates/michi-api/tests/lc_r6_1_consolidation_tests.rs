@@ -891,3 +891,141 @@ async fn test_p2_t11_backup_bundle_restore_history_and_revocation_preservation()
         "EX-07: restore must NEVER reactivate revoked credentials/grants"
     );
 }
+
+/// P3 — T06 / LC-22 & LC-05:
+/// Shared `durable_publish` primitives enforce zero-overwrite hard-link + `device:inode` ownership,
+/// refuse to unlink foreign files on rollback, and keep `/api/v1/import/commit` staged & retryable
+/// when the destination music root is read-only.
+#[tokio::test]
+async fn test_p3_t06_durable_publish_no_clobber_inode_rollback_and_ro_import_retry() {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let stage_dir = tmp.path().join("stage");
+    let dest_dir = tmp.path().join("dest");
+    std::fs::create_dir_all(&stage_dir).unwrap();
+    std::fs::create_dir_all(&dest_dir).unwrap();
+
+    // 1. Unit-level proof of no-clobber + foreign-inode protection
+    let payload = b"ID3\x04\x00\x00\x00\x00\x00\x00michi-durable-publish-payload";
+    let sha = hex::encode(Sha256::digest(payload));
+    let staged = stage_dir.join("song.mp3");
+    std::fs::write(&staged, payload).unwrap();
+
+    let owned = michi_api::durable_publish::publish_staged_file_no_clobber(
+        &staged, &dest_dir, "song.mp3", &sha, "t06-a",
+    )
+    .expect("first durable publish must succeed");
+    assert!(owned.path.is_file());
+    assert!(owned.device_inode.is_some());
+
+    // Second publish to same filename MUST fail with AlreadyExists without overwriting
+    let err = michi_api::durable_publish::publish_staged_file_no_clobber(
+        &staged, &dest_dir, "song.mp3", &sha, "t06-b",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+    // Rollback with a mismatched foreign inode MUST NOT delete the file!
+    let fake_owned = michi_api::durable_publish::OwnedPublishedFile {
+        path: owned.path.clone(),
+        device_inode: Some("0:999999999".to_string()),
+    };
+    michi_api::durable_publish::remove_owned_published_file(&fake_owned);
+    assert!(
+        owned.path.exists(),
+        "LC-05: rollback with foreign inode must NEVER delete pre-existing file"
+    );
+
+    // Rollback with the true owned inode removes it cleanly
+    michi_api::durable_publish::remove_owned_published_file(&owned);
+    assert!(!owned.path.exists());
+
+    // 2. End-to-end /api/v1/import commit on a read-only music root stays staged & retries cleanly
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (app, state, admin_token, _, _) = make_auth_app().await;
+        let music_root = state.config.music_paths[0].clone();
+
+        // Create import session
+        let (st, sess) = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/import/session",
+            Some(&admin_token),
+            Some(json!({ "total_tracks": 1, "total_playlists": 0 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let sid = sess["session_id"].as_str().unwrap();
+
+        // Upload valid WAV payload
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&36u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&0u32.to_le_bytes());
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+
+        let (st, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/import/upload/{sid}"),
+            Some(&admin_token),
+            Some(json!({
+                "filename": "ro_retry_test.wav",
+                "data": b64
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Make music_root read-only (0555)
+        std::fs::set_permissions(&music_root, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let (st_ro, val_ro) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/import/commit/{sid}"),
+            Some(&admin_token),
+            Some(json!({})),
+        )
+        .await;
+
+        // Restore writable permissions BEFORE asserting so cleanup always succeeds
+        std::fs::set_permissions(&music_root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(st_ro, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(val_ro["error"]["code"], "MUSIC_ROOT_READ_ONLY");
+        assert!(
+            !music_root.join("ro_retry_test.wav").exists(),
+            "LC-05: failed RO commit must not leave destination artifacts"
+        );
+
+        // Retry commit now that music_root is writable -> MUST succeed!
+        let (st_retry, val_retry) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/import/commit/{sid}"),
+            Some(&admin_token),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            st_retry,
+            StatusCode::OK,
+            "LC-05: retry commit after RO recovery must succeed: {val_retry}"
+        );
+        assert!(music_root.join("ro_retry_test.wav").is_file());
+    }
+}

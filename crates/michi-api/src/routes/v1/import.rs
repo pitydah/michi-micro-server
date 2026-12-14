@@ -622,6 +622,7 @@ pub async fn import_preflight_handler(
     State(state): State<AppState>,
     Json(body): Json<michi_core::ImportPreflightRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let mut cached_all_tracks: Option<Vec<michi_core::Track>> = None;
     let mut results: Vec<serde_json::Value> = Vec::new();
     for track in body.tracks {
         let local_track_id = track.local_track_id;
@@ -641,42 +642,52 @@ pub async fn import_preflight_handler(
             None
         };
 
-        // Try quick_hash (first 16 hex chars) as fallback
-        let quick_match = if exact_match.is_none() {
-            if let Some(ref qh) = quick_hash {
-                let all = michi_db::list_tracks(&state.db)
+        // Load catalog tracks at most ONCE per preflight batch when fallback matching is needed
+        if exact_match.is_none()
+            && (quick_hash.is_some()
+                || sha256_prefix.is_some()
+                || (title.is_some() && duration_ms.is_some()))
+            && cached_all_tracks.is_none()
+        {
+            cached_all_tracks = Some(
+                michi_db::list_tracks(&state.db)
                     .await
                     .ok()
-                    .unwrap_or_default();
-                all.into_iter().find(|t| {
-                    t.content_hash
-                        .as_deref()
-                        .map(|ch| ch.starts_with(qh))
-                        .unwrap_or(false)
-                })
-            } else {
-                None
-            }
+                    .unwrap_or_default(),
+            );
+        }
+        let all_ref = cached_all_tracks.as_deref().unwrap_or(&[]);
+
+        // Try quick_hash (first 16 hex chars) as fallback
+        let quick_match = if exact_match.is_none() {
+            quick_hash.as_ref().and_then(|qh| {
+                all_ref
+                    .iter()
+                    .find(|t| {
+                        t.content_hash
+                            .as_deref()
+                            .map(|ch| ch.starts_with(qh))
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+            })
         } else {
             None
         };
 
         // Try sha256_prefix as legacy fallback
         let legacy_match = if exact_match.is_none() && quick_match.is_none() {
-            if let Some(ref sp) = sha256_prefix {
-                let all = michi_db::list_tracks(&state.db)
-                    .await
-                    .ok()
-                    .unwrap_or_default();
-                all.into_iter().find(|t| {
-                    t.content_hash
-                        .as_deref()
-                        .map(|ch| ch.starts_with(sp))
-                        .unwrap_or(false)
-                })
-            } else {
-                None
-            }
+            sha256_prefix.as_ref().and_then(|sp| {
+                all_ref
+                    .iter()
+                    .find(|t| {
+                        t.content_hash
+                            .as_deref()
+                            .map(|ch| ch.starts_with(sp))
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+            })
         } else {
             None
         };
@@ -684,23 +695,17 @@ pub async fn import_preflight_handler(
         // Try metadata+duration as last resort
         let metadata_match =
             if exact_match.is_none() && quick_match.is_none() && legacy_match.is_none() {
-                if let Some(ref ttl) = title {
-                    if let Some(dur) = duration_ms {
-                        let all = michi_db::list_tracks(&state.db)
-                            .await
-                            .ok()
-                            .unwrap_or_default();
-                        all.into_iter().find(|t| {
+                match (title.as_ref(), duration_ms) {
+                    (Some(ttl), Some(dur)) => all_ref
+                        .iter()
+                        .find(|t| {
                             t.title.as_deref() == Some(ttl)
                                 && t.duration_ms
                                     .map(|d| (d as i64 - dur as i64).abs() < 2000)
                                     .unwrap_or(false)
                         })
-                    } else {
-                        None
-                    }
-                } else {
-                    None
+                        .cloned(),
+                    _ => None,
                 }
             } else {
                 None
@@ -712,23 +717,17 @@ pub async fn import_preflight_handler(
             && legacy_match.is_none()
             && metadata_match.is_none()
         {
-            if let Some(ref ttl) = title {
-                if let Some(dur) = duration_ms {
-                    let all = michi_db::list_tracks(&state.db)
-                        .await
-                        .ok()
-                        .unwrap_or_default();
-                    all.into_iter().find(|t| {
+            match (title.as_ref(), duration_ms) {
+                (Some(ttl), Some(dur)) => all_ref
+                    .iter()
+                    .find(|t| {
                         t.title.as_deref() == Some(ttl)
                             && t.duration_ms
                                 .map(|d| (d as i64 - dur as i64).abs() >= 2000)
                                 .unwrap_or(false)
                     })
-                } else {
-                    None
-                }
-            } else {
-                None
+                    .cloned(),
+                _ => None,
             }
         } else {
             None
@@ -901,19 +900,44 @@ pub async fn import_commit_handler(
         )
     })?;
 
-    // Step 1: Pre-validate all destination files before modifying library
+    // Step 1: Pre-validate all destination files using streaming SHA-256 + symlink rejection (LC-05)
     for file in &session_state.files {
         let dest = final_dir.join(&file.safe_name);
-        if dest.exists() {
-            let existing_data = tokio::fs::read(&dest).await.map_err(|e| {
+        if let Ok(meta) = std::fs::symlink_metadata(&dest) {
+            if meta.file_type().is_symlink() {
+                let _ = michi_db::set_import_session_status(
+                    &state.db,
+                    &session_id,
+                    &ImportState::Failed,
+                    Some("destination path is a symlink"),
+                )
+                .await;
+                return Err(v1_error(
+                    StatusCode::CONFLICT,
+                    "DESTINATION_SYMLINK",
+                    &format!("Refusing to publish onto symlink {}", file.safe_name),
+                ));
+            }
+            let dest_for_hash = dest.clone();
+            let (existing_hash, _) = tokio::task::spawn_blocking(move || {
+                crate::durable_publish::compute_file_sha256_and_len(&dest_for_hash)
+            })
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "IO_ERROR",
+                    &format!("failed joining hash check for {}: {e}", file.safe_name),
+                )
+            })?
+            .map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "IO_ERROR",
                     &format!("failed to read existing file {}: {e}", file.safe_name),
                 )
             })?;
-            let existing_hash = compute_sha256(&existing_data);
-            if existing_hash != file.checksum {
+            if !existing_hash.eq_ignore_ascii_case(&file.checksum) {
                 michi_db::set_import_session_status(
                     &state.db,
                     &session_id,
@@ -934,11 +958,13 @@ pub async fn import_commit_handler(
         }
     }
 
-    // Step 2: Perform copy with compensatory rollback tracking
-    let mut newly_copied_paths: Vec<std::path::PathBuf> = Vec::new();
+    // Step 2: Durable no-clobber publication via shared durable_publish authority (LC-05).
+    // Tracks exact owned device:inode records so rollback NEVER deletes foreign/pre-existing files,
+    // and keeps staging intact + retryable if the destination root is read-only.
+    let mut newly_owned_files: Vec<crate::durable_publish::OwnedPublishedFile> = Vec::new();
     let mut committed_files: Vec<(std::path::PathBuf, ImportFile, String)> = Vec::new();
 
-    for file in &session_state.files {
+    for (idx, file) in session_state.files.iter().enumerate() {
         let src = staging_dir.join(&file.staging_filename);
         let dest = final_dir.join(&file.safe_name);
         let actual_src = if src.exists() {
@@ -951,8 +977,8 @@ pub async fn import_commit_handler(
             committed_files.push((dest, file.clone(), "already_present".to_string()));
         } else {
             if !actual_src.exists() {
-                for p in &newly_copied_paths {
-                    let _ = tokio::fs::remove_file(p).await;
+                for owned in &newly_owned_files {
+                    crate::durable_publish::remove_owned_published_file(owned);
                 }
                 return Err(v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -961,18 +987,79 @@ pub async fn import_commit_handler(
                 ));
             }
 
-            if let Err(e) = tokio::fs::copy(&actual_src, &dest).await {
-                for p in &newly_copied_paths {
-                    let _ = tokio::fs::remove_file(p).await;
+            let src_pub = actual_src.clone();
+            let dir_pub = final_dir.clone();
+            let safe_pub = file.safe_name.clone();
+            let sha_pub = file.checksum.clone();
+            let tok_pub = format!("{}-{idx}", session_id.simple());
+            let pub_res = tokio::task::spawn_blocking(move || {
+                crate::durable_publish::publish_staged_file_no_clobber(
+                    &src_pub, &dir_pub, &safe_pub, &sha_pub, &tok_pub,
+                )
+            })
+            .await
+            .map_err(|e| {
+                for owned in &newly_owned_files {
+                    crate::durable_publish::remove_owned_published_file(owned);
                 }
-                return Err(v1_error(
+                v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "IO_ERROR",
-                    &format!("failed to copy {} to destination: {e}", file.safe_name),
-                ));
+                    &format!("publish worker join error for {}: {e}", file.safe_name),
+                )
+            })?;
+
+            match pub_res {
+                Ok(owned) => {
+                    committed_files.push((
+                        owned.path.clone(),
+                        file.clone(),
+                        "inserted".to_string(),
+                    ));
+                    newly_owned_files.push(owned);
+                }
+                Err(e) if crate::durable_publish::is_read_only_io_error(&e) => {
+                    for owned in &newly_owned_files {
+                        crate::durable_publish::remove_owned_published_file(owned);
+                    }
+                    // Retain staging and return session to Uploading so commit is safely retryable once writable.
+                    let _ = michi_db::set_import_session_status(
+                        &state.db,
+                        &session_id,
+                        &ImportState::Uploading,
+                        Some("destination root is read-only; staging retained for retry"),
+                    )
+                    .await;
+                    return Err(v1_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "MUSIC_ROOT_READ_ONLY",
+                        &format!(
+                            "destination root is read-only while publishing {}; staged files retained for retry",
+                            file.safe_name
+                        ),
+                    ));
+                }
+                Err(e) => {
+                    for owned in &newly_owned_files {
+                        crate::durable_publish::remove_owned_published_file(owned);
+                    }
+                    let _ = michi_db::set_import_session_status(
+                        &state.db,
+                        &session_id,
+                        &ImportState::Uploading,
+                        Some(&format!("publish failed; staging retained: {e}")),
+                    )
+                    .await;
+                    return Err(v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "IO_ERROR",
+                        &format!(
+                            "failed to durably publish {} to destination: {e}",
+                            file.safe_name
+                        ),
+                    ));
+                }
             }
-            newly_copied_paths.push(dest.clone());
-            committed_files.push((dest, file.clone(), "inserted".to_string()));
         }
     }
 
@@ -1006,8 +1093,8 @@ pub async fn import_commit_handler(
     }
 
     if conflict {
-        for p in &newly_copied_paths {
-            let _ = tokio::fs::remove_file(p).await;
+        for owned in &newly_owned_files {
+            crate::durable_publish::remove_owned_published_file(owned);
         }
         michi_db::set_import_session_status(
             &state.db,
@@ -1027,8 +1114,8 @@ pub async fn import_commit_handler(
     // Step 5: Upsert tracks to DB
     if !imported_tracks.is_empty() {
         if let Err(e) = michi_db::upsert_tracks(&state.db, &imported_tracks).await {
-            for p in &newly_copied_paths {
-                let _ = tokio::fs::remove_file(p).await;
+            for owned in &newly_owned_files {
+                crate::durable_publish::remove_owned_published_file(owned);
             }
             return Err(v1_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
