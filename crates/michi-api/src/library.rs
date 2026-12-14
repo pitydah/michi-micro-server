@@ -1045,21 +1045,20 @@ pub async fn import_playlist_handler(
     };
 
     let user_id = state.get_user_id(&headers).await;
-    let playlist = michi_db::create_playlist(&state.db, &create, user_id.as_ref())
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    status: "error".to_string(),
-                    message: format!("database error: {e}"),
-                }),
-            )
-        })?;
-
-    for track in &matched_tracks {
-        let _ = michi_db::add_track_to_playlist(&state.db, &playlist.id, &track.id).await;
-    }
+    let track_ids: Vec<Uuid> = matched_tracks.iter().map(|t| t.id).collect();
+    // LC-03: Create playlist + tracks atomically in a single CAS transaction (zero N+1 partial writes).
+    let (playlist, _ver, _) =
+        michi_db::create_playlist_with_tracks(&state.db, &create, user_id.as_ref(), &track_ids)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        status: "error".to_string(),
+                        message: format!("database error: {e:?}"),
+                    }),
+                )
+            })?;
 
     let _ = state.tx.send(r#"{"type":"playlist_updated"}"#.to_string());
 

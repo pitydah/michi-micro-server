@@ -698,6 +698,7 @@ fn try_hard_link_candidate(
 }
 
 fn build_track_from_published(
+    music_paths: &[PathBuf],
     final_dest: &FsPath,
     safe_filename: &str,
     expected_sha256: &str,
@@ -705,7 +706,25 @@ fn build_track_from_published(
     meta: michi_core::AudioMetadata,
 ) -> michi_core::Track {
     let final_path_str = final_dest.to_string_lossy().to_string();
-    let track_id = michi_core::track_id_from_path(&final_path_str);
+    // R6-E01: Derive track_id using the same canonical library-relative algorithm as michi-scanner.
+    let canonical_dest =
+        std::fs::canonicalize(final_dest).unwrap_or_else(|_| final_dest.to_path_buf());
+    let track_id = music_paths
+        .iter()
+        .find_map(|root| {
+            let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            if canonical_dest.starts_with(&canonical_root) {
+                Some(michi_core::track_id_from_library_path(
+                    &canonical_root,
+                    &canonical_dest,
+                ))
+            } else if final_dest.starts_with(root) {
+                Some(michi_core::track_id_from_library_path(root, final_dest))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| michi_core::track_id_from_path(&final_path_str));
     let now = Utc::now();
     let fallback_title = FsPath::new(safe_filename)
         .file_stem()
@@ -2640,6 +2659,7 @@ pub async fn execute_commit_or_retry_with_hook(
 
     // R4-A02 Step 4: Single-transaction track index + album projection + journal INDEXED + session PUBLISHED
     let track = build_track_from_published(
+        &state.config.music_paths,
         &final_dest,
         &rec.safe_filename,
         &rec.expected_sha256,
@@ -2982,6 +3002,7 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
 
                                 let meta = michi_metadata::read_metadata_safe(&final_path);
                                 let track = build_track_from_published(
+                                    &state.config.music_paths,
                                     &final_path,
                                     &safe_filename,
                                     &j.expected_sha256,
@@ -3113,6 +3134,7 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
                     {
                         let meta = michi_metadata::read_metadata_safe(&final_path);
                         let track = build_track_from_published(
+                            &state.config.music_paths,
                             &final_path,
                             &safe_filename,
                             &j.expected_sha256,

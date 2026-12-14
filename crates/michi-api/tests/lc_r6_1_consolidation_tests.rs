@@ -488,3 +488,406 @@ async fn test_p1_t08_legacy_ws_principal_filtering_and_revocation_close() {
     .expect("LC-08: /api/ws must close promptly when principal grant is revoked");
     assert!(closed);
 }
+
+/// P2 — T03 / LC-03 & LC-04:
+/// Legacy playlist endpoints and `/api/v1/sync/playlist` delegate to the single transactional
+/// CAS playlist authority: `playlists.version` increments consistently, single removal preserves
+/// duplicate occurrences, and `change_journal` entries are recorded atomically.
+#[tokio::test]
+async fn test_p2_t03_playlist_cas_authority_and_atomic_sync_playlist() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let t1 = seed_track(&state.db, "/music/pl_1.flac", "PL Track 1").await;
+    let t2 = seed_track(&state.db, "/music/pl_2.flac", "PL Track 2").await;
+
+    // Create playlist via legacy endpoint
+    let (st, pl) = send_json(
+        &app,
+        Method::POST,
+        "/api/playlists",
+        Some(&admin_token),
+        Some(json!({ "name": "LC Playlist", "description": "CAS test" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pid = Uuid::parse_str(pl["id"].as_str().unwrap()).unwrap();
+    let v0 = michi_db::get_playlist_version(&state.db, &pid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(v0, 1);
+
+    // Add t1 twice + t2 via legacy endpoint -> version must increment on every mutation!
+    for tid in [t1, t1, t2] {
+        let (st, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/playlists/{pid}/tracks/{tid}"),
+            Some(&admin_token),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let v_after_adds = michi_db::get_playlist_version(&state.db, &pid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        v_after_adds, 4,
+        "LC-03: legacy adds must bump playlist version"
+    );
+
+    // Removing t1 via legacy endpoint removes ONE occurrence (preserving duplicate!) & bumps version
+    let (st, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/playlists/{pid}/tracks/{t1}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tracks_left = michi_db::get_playlist_tracks(&state.db, &pid)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracks_left.len(),
+        2,
+        "LC-03: single removal must preserve remaining duplicate occurrence"
+    );
+    let v_after_rm = michi_db::get_playlist_version(&state.db, &pid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(v_after_rm, 5);
+
+    // Stale expected_version on v1 update MUST conflict (409) because legacy bumped version to 5!
+    let (st, val) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/playlists/{pid}"),
+        Some(&admin_token),
+        Some(json!({ "name": "Stale Write", "expected_version": 1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(val["error"]["code"], "PLAYLIST_VERSION_CONFLICT");
+
+    // LC-04: POST /api/v1/sync/playlist creates playlist + tracks atomically in one transaction
+    let (st, val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sync/playlist",
+        Some(&admin_token),
+        Some(json!({
+            "name": "Synced Atomic Playlist",
+            "tracks": [t1.to_string(), t2.to_string(), "not-found-id"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["status"], "partial");
+    assert_eq!(val["tracks_added"], 2);
+    assert_eq!(val["tracks_missing"].as_array().unwrap().len(), 1);
+    let spid = Uuid::parse_str(val["playlist"]["id"].as_str().unwrap()).unwrap();
+    let stracks = michi_db::get_playlist_tracks(&state.db, &spid)
+        .await
+        .unwrap();
+    assert_eq!(stracks.len(), 2);
+}
+
+/// P2 — T04 / R6-E01 & EX-01:
+/// 1) Re-upserting an existing `file_path` with a different `id` preserves the existing PK (zero FK breakage);
+/// 2) Changing `file_size`/`file_mtime_ns` with `content_hash = None` clears stale `content_hash`;
+/// 3) Same `id` on a different `file_path` fails closed (zero silent cross-root overwrite);
+/// 4) `change_journal` entries are committed transactionally (rolled-back tx leaves zero journal rows).
+#[tokio::test]
+async fn test_p2_t04_track_pk_stability_stale_hash_clear_and_transactional_journal() {
+    let pool = michi_db::init_pool("sqlite::memory:").await.unwrap();
+    let orig_id = seed_track(&pool, "/music/stable.flac", "Original Title").await;
+
+    // Attach to a playlist to prove FK survival across re-upsert
+    let pl = michi_db::create_playlist(
+        &pool,
+        &michi_core::PlaylistCreate {
+            name: "FK Survival".into(),
+            description: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::add_track_to_playlist(&pool, &pl.id, &orig_id)
+        .await
+        .unwrap();
+
+    // 1 & 2. Re-upsert SAME file_path with DIFFERENT id, DIFFERENT file_size, and content_hash = None
+    let now = chrono::Utc::now();
+    let rescanned = Track {
+        id: Uuid::new_v4(), // different candidate id
+        title: Some("Rescanned Title".into()),
+        artist: Some("LC Artist".into()),
+        album: Some("LC Album".into()),
+        album_artist: Some("LC Artist".into()),
+        duration_ms: Some(180_000),
+        file_path: "/music/stable.flac".into(),
+        format: AudioFormat::Flac,
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(2),
+        artwork_id: None,
+        genre: Some("Jazz".into()),
+        year: Some(2024),
+        track_number: Some(1),
+        disc_number: Some(1),
+        content_hash: None,
+        file_size: Some(2048), // modified!
+        file_mtime_ns: Some(1_700_000_000_999_999_999),
+        starred: false,
+        rating: 0,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: now,
+        updated_at: now,
+    };
+    michi_db::upsert_track(&pool, &rescanned).await.unwrap();
+
+    let fetched = michi_db::find_track_by_path(&pool, "/music/stable.flac")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fetched.id, orig_id,
+        "R6-E01: ON CONFLICT(file_path) must preserve existing tracks.id"
+    );
+    assert_eq!(fetched.title.as_deref(), Some("Rescanned Title"));
+    assert!(
+        fetched.content_hash.is_none(),
+        "R6-E01: stale content_hash must be cleared to NULL when file_size/mtime changes"
+    );
+    let pl_tracks = michi_db::get_playlist_tracks(&pool, &pl.id).await.unwrap();
+    assert_eq!(pl_tracks.len(), 1);
+    assert_eq!(pl_tracks[0].1.id, orig_id);
+
+    // 3. Cross-root PK collision (same orig_id, different file_path) MUST fail closed
+    let mut colliding = rescanned.clone();
+    colliding.id = orig_id;
+    colliding.file_path = "/music_root_2/stable.flac".into();
+    assert!(
+        michi_db::upsert_track(&pool, &colliding).await.is_err(),
+        "R6-E01: cross-root track_id collision must fail closed"
+    );
+
+    // 4. EX-01: Transactional rollback leaves zero change_journal entries
+    let before_journal: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM change_journal")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let mut rolled_back_track = rescanned.clone();
+        rolled_back_track.id = Uuid::new_v4();
+        rolled_back_track.file_path = "/music/rollback_only.flac".into();
+        michi_db::upsert_track_tx(&mut tx, &rolled_back_track)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+    }
+    let after_journal: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM change_journal")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        before_journal, after_journal,
+        "EX-01: rolled-back track mutation must not leak change_journal rows"
+    );
+}
+
+/// P2 — T05 / R6-E02:
+/// Pre-migration guard rejects future schemas (`v > 60`) and gapped ledgers fail-closed
+/// without mutating the database, and `synced_files` maintains a single `idx_synced_files_hash_path`.
+#[tokio::test]
+async fn test_p2_t05_schema_migration_guard_future_and_gap_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Future schema version (v99) fails closed non-destructively
+    let future_db = tmp.path().join("future.db");
+    let future_url = format!("sqlite://{}", future_db.display());
+    {
+        let pool = michi_db::init_pool(&future_url).await.unwrap();
+        sqlx::query(
+            "INSERT INTO _migrations (version, applied_at) VALUES (99, '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+    let err = michi_db::init_pool(&future_url).await.unwrap_err();
+    assert!(
+        err.to_string().contains("v99"),
+        "R6-E02: future schema must be rejected fail-closed, got: {err}"
+    );
+
+    // 2. Gapped migration ledger (missing version 2) fails closed non-destructively
+    let gap_db = tmp.path().join("gap.db");
+    let gap_url = format!("sqlite://{}", gap_db.display());
+    {
+        let pool = michi_db::init_pool(&gap_url).await.unwrap();
+        sqlx::query("DELETE FROM _migrations WHERE version = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+    let err = michi_db::init_pool(&gap_url).await.unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("corrupted or incomplete migration ledger"),
+        "R6-E02: gapped migration ledger must fail closed, got: {err}"
+    );
+
+    // 3. Single physical idx_synced_files_hash_path index on synced_files
+    let pool = michi_db::init_pool("sqlite::memory:").await.unwrap();
+    let idx_rows: Vec<(i64, String, i64, String, i64)> =
+        sqlx::query_as("PRAGMA index_list(synced_files)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let hash_path_count = idx_rows
+        .iter()
+        .filter(|(_, name, _, _, _)| name == "idx_synced_files_hash_path")
+        .count();
+    assert_eq!(hash_path_count, 1);
+}
+
+/// P2 — T11 / EX-07:
+/// Backup bundle export/restore preserves tracks, playlists, starred, AND play_history,
+/// validates invalid payloads BEFORE deleting existing data, and NEVER reactivates revoked grants.
+#[tokio::test]
+async fn test_p2_t11_backup_bundle_restore_history_and_revocation_preservation() {
+    let (app, state, admin_token, _, user_id) = make_auth_app().await;
+    let tid = seed_track(&state.db, "/music/bak_1.flac", "Backup Track").await;
+    let pl = michi_db::create_playlist(
+        &state.db,
+        &michi_core::PlaylistCreate {
+            name: "Backup PL".into(),
+            description: Some("Desc".into()),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::add_track_to_playlist(&state.db, &pl.id, &tid)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO play_history (track_id, played_at) VALUES (?, ?)")
+        .bind(tid.to_string())
+        .bind("2026-01-01T12:00:00Z")
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    // Revoke non-admin grant BEFORE backup/restore
+    michi_db::revoke_device_access_grant(
+        &state.db,
+        &format!("user:{user_id}"),
+        &state.identity.michi_id().to_string(),
+        "non_admin_user",
+        "admin",
+        Some("must-stay-revoked"),
+    )
+    .await
+    .unwrap();
+
+    // 1. Invalid restore payload (empty playlist name) MUST fail BEFORE clearing existing tracks!
+    let (st, val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/backup/restore",
+        Some(&admin_token),
+        Some(json!({
+            "tracks": [],
+            "playlists": [{ "name": "   ", "description": null, "tracks": [] }],
+            "starred_tracks": [],
+            "play_history": [],
+            "force": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(val["error"]["code"], "INVALID_RESTORE_PAYLOAD");
+    assert_eq!(
+        michi_db::list_tracks(&state.db).await.unwrap().len(),
+        1,
+        "EX-07: existing tracks must remain untouched when payload validation fails"
+    );
+
+    // 2. Export bundle (tar.gz)
+    let mut req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/backup/bundle")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            45123,
+        ))));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bundle_bytes = axum::body::to_bytes(resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+
+    // Clear tracks/history, then restore from bundle
+    michi_db::delete_all_tracks(&state.db).await.unwrap();
+    sqlx::query("DELETE FROM play_history")
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    let mut restore_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/backup/bundle")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .header("content-type", "application/octet-stream")
+        .body(Body::from(bundle_bytes))
+        .unwrap();
+    restore_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            45123,
+        ))));
+    let r_resp = app.clone().oneshot(restore_req).await.unwrap();
+    assert_eq!(r_resp.status(), StatusCode::OK);
+    let r_body = axum::body::to_bytes(r_resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    let r_val: Value = serde_json::from_slice(&r_body).unwrap();
+    assert_eq!(r_val["tracks_restored"], 1);
+    assert_eq!(r_val["playlists_restored"], 1);
+    assert_eq!(
+        r_val["history_restored"], 1,
+        "EX-07: bundle restore must restore play_history"
+    );
+
+    // Verify play_history row actually exists and revoked grant is STILL revoked!
+    let hist_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM play_history")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(hist_count, 1);
+
+    let grant = michi_db::get_device_access_grant(&state.db, &format!("user:{user_id}"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        grant.revoked_at.is_some(),
+        "EX-07: restore must NEVER reactivate revoked credentials/grants"
+    );
+}
