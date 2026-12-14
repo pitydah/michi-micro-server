@@ -68,11 +68,16 @@ def main():
                 assert 'No matching songs' in page.locator('#library-table').inner_text()
                 page.evaluate("window.bad=handleSearch('bad');requests.bad({bad:true});bad")
                 assert page.locator('#library-table button').inner_text()=='Retry'
-                # Visual picker uses canonical ID textarea, not a second creation handler.
-                page.evaluate("showSection('settings');switchSettingsTab('library');qhLoadPlaylistPicker()")
+                # Visual picker lives in the single Playlists composer and uses the canonical ID textarea.
+                assert page.locator('#sync-playlist-name').count()==0,'TC07: duplicate Settings playlist input must be removed'
+                assert page.locator('#stab-library #settings-file-input').count()==0,'TC07: upload input must live exclusively in Transfer Center'
+                assert page.locator('#qh-transfer-center-panel #settings-file-input').count()==1
+                assert page.locator('#page-playlists #qh-playlist-editor #qh-playlist-picker').count()==1
+                page.evaluate("showSection('playlists');qhOpenPlaylistComposerWithSongs();qhLoadPlaylistPicker()")
                 page.locator('#qh-playlist-picker input').first.check();assert page.locator('#sync-playlist-tracks').input_value()==A
                 page.locator('#qh-playlist-picker input').last.check();assert page.locator('#sync-playlist-tracks').input_value()==A+'\n'+B
                 page.locator('#qh-playlist-picker input').first.uncheck();assert page.locator('#sync-playlist-tracks').input_value()==B
+                page.locator('#qh-playlist-cancel').click()
                 # Smart creation: the backend's attempted count can differ from persisted contents.
                 page.evaluate("""()=>{MichiAPI.smartPlaylist=async()=>({playlist:{id:pid},tracks_added:2});MichiAPI.playlistTracks=async id=>({playlist:{id},tracks:[b]});showSection('playlists');switchPlaylistTab('smart');}""")
                 page.locator('#smart-name').fill('Intelligent list');page.locator('#qh-smart-create').click()

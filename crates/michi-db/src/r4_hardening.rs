@@ -580,6 +580,116 @@ pub async fn get_catalog_tracks_keyset_snapshot(
     })
 }
 
+/// TC02: True keyset seek search inside a single read transaction (ZERO SQL `OFFSET`).
+/// Uses the exact R4 6-column deterministic sort key `(sort_artist, sort_album, sort_disc, sort_track, sort_title, id)`.
+pub async fn search_tracks_keyset_snapshot(
+    pool: &SqlitePool,
+    q: &str,
+    limit: i64,
+    after: Option<&TrackKeysetCursor>,
+    expected_revision: Option<&str>,
+) -> Result<TracksKeysetSnapshotOutcome, DbError> {
+    let page_limit = limit.clamp(1, 500);
+    let fetch_limit = page_limit + 1;
+    let pattern = format!("%{}%", q.trim());
+
+    let mut tx = pool.begin().await?;
+    let total_all: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&mut *tx)
+        .await?;
+    let seq: i64 = sqlx::query_scalar("SELECT catalog_seq FROM catalog_meta WHERE id = 1")
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(0);
+    let catalog_revision = format!("cat-seq-{seq}-n-{total_all}");
+
+    if let Some(exp_rev) = expected_revision {
+        if exp_rev != catalog_revision {
+            tx.commit().await?;
+            return Ok(TracksKeysetSnapshotOutcome::StaleCursor {
+                expected_revision: exp_rev.to_string(),
+                actual_revision: catalog_revision,
+            });
+        }
+    }
+
+    let matched_total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tracks
+         WHERE title LIKE ?1 COLLATE NOCASE
+            OR artist LIKE ?1 COLLATE NOCASE
+            OR album LIKE ?1 COLLATE NOCASE
+            OR album_artist LIKE ?1 COLLATE NOCASE",
+    )
+    .bind(&pattern)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let rows = if let Some(k) = after {
+        sqlx::query(
+            "SELECT id, title, artist, album, album_artist, duration_ms, file_path, format,
+                    sample_rate, bit_depth, channels, artwork_id, genre, year, track_number,
+                    disc_number, content_hash, starred, rating, starred_at,
+                    replaygain_track_gain, replaygain_track_peak, created_at, updated_at
+             FROM tracks
+             WHERE (title LIKE ?1 COLLATE NOCASE
+                    OR artist LIKE ?1 COLLATE NOCASE
+                    OR album LIKE ?1 COLLATE NOCASE
+                    OR album_artist LIKE ?1 COLLATE NOCASE)
+               AND (sort_artist, sort_album, sort_disc, sort_track, sort_title, id) > (?2, ?3, ?4, ?5, ?6, ?7)
+             ORDER BY sort_artist ASC, sort_album ASC, sort_disc ASC, sort_track ASC, sort_title ASC, id ASC
+             LIMIT ?8",
+        )
+        .bind(&pattern)
+        .bind(&k.sort_artist)
+        .bind(&k.sort_album)
+        .bind(k.sort_disc)
+        .bind(k.sort_track)
+        .bind(&k.sort_title)
+        .bind(&k.id)
+        .bind(fetch_limit)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT id, title, artist, album, album_artist, duration_ms, file_path, format,
+                    sample_rate, bit_depth, channels, artwork_id, genre, year, track_number,
+                    disc_number, content_hash, starred, rating, starred_at,
+                    replaygain_track_gain, replaygain_track_peak, created_at, updated_at
+             FROM tracks
+             WHERE title LIKE ?1 COLLATE NOCASE
+                OR artist LIKE ?1 COLLATE NOCASE
+                OR album LIKE ?1 COLLATE NOCASE
+                OR album_artist LIKE ?1 COLLATE NOCASE
+             ORDER BY sort_artist ASC, sort_album ASC, sort_disc ASC, sort_track ASC, sort_title ASC, id ASC
+             LIMIT ?2",
+        )
+        .bind(&pattern)
+        .bind(fetch_limit)
+        .fetch_all(&mut *tx)
+        .await?
+    };
+    tx.commit().await?;
+
+    let mut tracks: Vec<Track> = rows.iter().map(row_to_track).collect();
+    let has_more = (tracks.len() as i64) > page_limit;
+    if has_more {
+        tracks.truncate(page_limit as usize);
+    }
+    let next_keyset = if has_more {
+        tracks.last().map(TrackKeysetCursor::from_track)
+    } else {
+        None
+    };
+
+    Ok(TracksKeysetSnapshotOutcome::Ok {
+        tracks,
+        total: matched_total,
+        catalog_revision,
+        has_more,
+        next_keyset,
+    })
+}
+
 #[derive(Debug)]
 pub enum AlbumsKeysetSnapshotOutcome {
     Ok {

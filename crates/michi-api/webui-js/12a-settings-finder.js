@@ -176,13 +176,13 @@ const QH_FIND_ITEMS = [
   },
   {
     "tab": "library",
-    "selector": "#settings-file-input",
+    "selector": "#qh-settings-open-transfers",
     "title": "qh.operation.import",
     "aliases": "Import music Importar música"
   },
   {
     "tab": "library",
-    "selector": "#sync-playlist-name",
+    "selector": "#qh-settings-open-playlists",
     "title": "qh.operation.playlist",
     "aliases": "Create playlist Crear lista de reproducción"
   },

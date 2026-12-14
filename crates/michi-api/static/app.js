@@ -229,10 +229,14 @@ const MichiAPI = {
   playlists() { return this.request('/api/v1/playlists'); },
   playlist(id) { return this.request('/api/v1/playlists/' + id); },
   playlistTracks(id) { return this.request('/api/v1/playlists/' + id + '/tracks'); },
-  createPlaylist(name, description) {
+  createPlaylist(name, description, trackIds) {
+    const body = { name, description };
+    if (Array.isArray(trackIds) && trackIds.length > 0) {
+      body.track_ids = trackIds;
+    }
     return this.request('/api/v1/playlists', {
       method: 'POST',
-      body: { name, description }
+      body
     });
   },
   updatePlaylist(id, name, description) {
@@ -6114,40 +6118,57 @@ function qhPlaylistMetadata(p){return qhValidTrackId(p?.id)&&typeof p.name==='st
 function qhPlaylistFieldsEqual(p,name,description){return qhPlaylistMetadata(p)&&p.name===name&&(p.description??'')===description;}
 function qhResetPlaylistEditor(restore=false){
   const old=qhPlaylistEditor;qhPlaylistEditor=null;const form=$('#qh-playlist-editor');if(form){form.hidden=true;form.reset();}
-  for(const id of ['#qh-playlist-name','#qh-playlist-description','#qh-playlist-create-submit','#qh-playlist-update-submit','#qh-playlist-cancel']){const el=$(id);if(el)el.disabled=false;}
+  for(const id of ['#qh-playlist-name','#qh-playlist-description','#qh-playlist-create-submit','#qh-playlist-update-submit','#qh-playlist-cancel','#qh-picker-query','#sync-playlist-tracks']){const el=$(id);if(el)el.disabled=false;}
+  const tracks=$('#sync-playlist-tracks');if(tracks)tracks.value='';
+  const picker=$('#qh-playlist-picker');if(picker)picker.replaceChildren();
+  const pickerQuery=$('#qh-picker-query');if(pickerQuery)pickerQuery.value='';
+  const pickerCount=$('#qh-picker-count');if(pickerCount)pickerCount.textContent='0';
   const message=$('#qh-playlist-editor-result');if(message)qhLocaleValue(message,'');
   if(restore){const target=old?.trigger?.isConnected?old.trigger:$('#qh-playlist-new');target?.focus();}
 }
-function qhOpenPlaylistEditor(p,trigger){
+function qhOpenPlaylistEditor(p,trigger,withSongs=false){
   if(!canPerformProtectedAction()||qhPlaylistWrite||!$('#qh-playlist-editor')||(p&&!qhPlaylistMetadata(p)))return;
-  if(qhPlaylistEditor){$('#qh-playlist-name')?.focus();return;}
-  if(p&&$('#playlist-tab-browse')?.classList.contains('hidden')) switchPlaylistTab('browse');
+  if(qhPlaylistEditor&&!withSongs){$('#qh-playlist-name')?.focus();return;}
+  if($('#playlist-tab-browse')?.classList.contains('hidden')) switchPlaylistTab('browse');
   qhResetPlaylistEditor();
-  qhPlaylistEditor={epoch:qhLibraryEpoch,original:p?{id:p.id,name:p.name,description:p.description??''}:null,trigger};
+  qhPlaylistEditor={epoch:qhLibraryEpoch,original:p?{id:p.id,name:p.name,description:p.description??''}:null,trigger,withSongs:!!withSongs&&!p};
   const name=$('#qh-playlist-name'),desc=$('#qh-playlist-description');name.value=p?.name??'';desc.value=p?.description??'';
   // Preserve the server's Smart playlist provenance marker; metadata editing cannot erase it.
   desc.readOnly=!!p&&typeof p.description==='string'&&p.description.startsWith('Smart playlist');
+  const songsBox=$('#qh-playlist-composer-songs');if(songsBox)songsBox.hidden=!!p;
   $('#qh-playlist-create-submit').hidden=!!p;$('#qh-playlist-update-submit').hidden=!p;
-  const title=$('#qh-playlist-editor-title');title.dataset.i18n=p?'qh.playlist.edit':'qh.playlist.new_empty';qhLocaleText(title,title.dataset.i18n);$('#qh-playlist-editor').hidden=false;name.focus();
+  const title=$('#qh-playlist-editor-title');
+  title.dataset.i18n=p?'qh.playlist.edit':(withSongs?'qh.playlist.choose_songs':'qh.playlist.new_empty');
+  qhLocaleText(title,title.dataset.i18n);$('#qh-playlist-editor').hidden=false;name.focus();
 }
-async function qhCreatePlaylistRecord(name, description) {
-  const response = await MichiAPI.createPlaylist(name, description);
+function qhOpenPlaylistComposerWithSongs(){
+  if(!canPerformProtectedAction())return;
+  switchPlaylistTab('browse');
+  qhOpenPlaylistEditor(null,$('#qh-playlist-new-songs'),true);
+}
+async function qhCreatePlaylistRecord(name, description, trackIds) {
+  const response = Array.isArray(trackIds) && trackIds.length > 0
+    ? await MichiAPI.createPlaylist(name, description, trackIds)
+    : await MichiAPI.createPlaylist(name, description);
   const playlist = response?.playlist || null;
   const id = response?.id || playlist?.id || null;
   return { response, playlist, id };
 }
 
-async function createPlaylist(name, description) {
+async function createPlaylist(name, description, trackIds) {
   if(!canPerformProtectedAction()||qhPlaylistWrite)return;
   name=typeof name==='string'?name.trim():'';description=typeof description==='string'?description:'';
+  const ids=Array.isArray(trackIds)?trackIds.map(v=>typeof v==='string'?v.trim():'').filter(Boolean):[];
   if(!name)return;
+  if(ids.some(id=>!qhValidTrackId(id))){showToast(t('qh.legacy.valid_uuid'),true,'qh.legacy.valid_uuid');return;}
   const epoch=qhLibraryEpoch,token={};qhPlaylistWrite=token;const current=()=>qhLinkCurrent(epoch)&&qhPlaylistWrite===token;
   try{
-    const created=await qhCreatePlaylistRecord(name,description);if(!current())return;
+    const created=await qhCreatePlaylistRecord(name,description,ids);if(!current())return;
     const p=created.playlist;if(!qhPlaylistFieldsEqual(p,name,description))throw Error('Unconfirmed playlist creation');
     const read=await MichiAPI.playlist(p.id);if(!current())return;
     if(read?.playlist?.id!==p.id||!qhPlaylistFieldsEqual(read.playlist,name,description))throw Error('Unconfirmed playlist readback');
-    showToast(t('toast.created'),false,'toast.created');await loadPlaylists();return current()?read.playlist:undefined;
+    showToast(ids.length?t('qh.legacy.playlist_created',{name,n:ids.length}):t('toast.created'),false,ids.length?'qh.legacy.playlist_created':'toast.created',ids.length?{name,n:ids.length}:undefined);
+    await loadPlaylists();return current()?read.playlist:undefined;
   }catch(_){if(current()){showToast(t('qh.music.playlist_uncertain'),true,'qh.music.playlist_uncertain');await loadPlaylists();}}
   finally{if(qhPlaylistWrite===token)qhPlaylistWrite=null;}
 }
@@ -6180,9 +6201,11 @@ async function qhSubmitPlaylistEditor(event){
   if(!editor||editor.epoch!==qhLibraryEpoch||qhPlaylistWrite||editor.submitted||!canPerformProtectedAction())return;
   const name=$('#qh-playlist-name').value.trim(),description=$('#qh-playlist-description').value;
   if(!name){showToast(t('error.please_enter_name'),true,'error.please_enter_name');return;}
+  const trackIds=!editor.original?($('#sync-playlist-tracks')?.value||'').split(/\r?\n/).map(v=>v.trim()).filter(Boolean):[];
+  if(trackIds.some(id=>!qhValidTrackId(id))){showToast(t('qh.legacy.valid_uuid'),true,'qh.legacy.valid_uuid');return;}
   editor.submitted=true;const form=$('#qh-playlist-editor');for(const el of form.querySelectorAll('input,textarea,button'))el.disabled=true;
   qhLocaleText($('#qh-playlist-editor-result'),'common.loading');
-  const result=editor.original?await updatePlaylist(editor.original.id,{name,description},editor.original):await createPlaylist(name,description);
+  const result=editor.original?await updatePlaylist(editor.original.id,{name,description},editor.original):await createPlaylist(name,description,trackIds);
   if(qhPlaylistEditor!==editor||!qhLinkCurrent(editor.epoch))return;
   if(result){qhResetPlaylistEditor(true);return;}
   // A network error may have committed. Do not retry an ambiguous mutation from the same form.
@@ -6706,6 +6729,12 @@ async function uploadFile(){
   finally{if(qhUploadOp===operation){qhUploadOp=null;qhUploadControls();}}
 }
 
+function qhFocusTransferUpload(){
+  const panel=$('#qh-transfer-upload-panel')||$('#qh-transfer-center-panel');
+  if(panel&&typeof panel.scrollIntoView==='function')panel.scrollIntoView({block:'nearest'});
+  const input=$('#settings-file-input');if(input&&!input.disabled)input.focus();
+}
+
 let qhLocalPlaylistGeneration=0, qhLocalPlaylistBusy=false;
 let qhPickerRead=0;const qhSelectedTracks=new Map();
 function qhPickerRender(tracks){
@@ -6717,8 +6746,11 @@ function qhPickerRender(tracks){
     const check=document.createElement('input');check.type='checkbox';check.checked=qhSelectedTracks.has(track.id);
     const copy=document.createElement('span');copy.textContent=[track.title,track.artist,track.album].filter(Boolean).join(' · ')||track.id;
     check.addEventListener('change',()=>{if(AuthSession.state!=='authenticated'||qhLocalPlaylistBusy||!check.isConnected){check.checked=qhSelectedTracks.has(track.id);return;}const target=$('#sync-playlist-tracks');if(!target)return;
-      // The advanced field is the canonical list of requested IDs; preserve manually entered IDs.
-      const ids=new Set(target.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean));if(check.checked){ids.add(track.id);qhSelectedTracks.set(track.id,track);}else{ids.delete(track.id);qhSelectedTracks.delete(track.id);}target.value=[...ids].join('\n');if(status)status.textContent=String(ids.size);
+      // Preserve ordered selection & duplicate track IDs entered in the advanced field.
+      const ids=target.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+      if(check.checked){ids.push(track.id);qhSelectedTracks.set(track.id,track);}
+      else{const idx=ids.indexOf(track.id);if(idx>=0)ids.splice(idx,1);if(!ids.includes(track.id))qhSelectedTracks.delete(track.id);}
+      target.value=ids.join('\n');if(status)status.textContent=String(ids.length);
     });row.append(check,copy);box.append(row);
   }
 }
@@ -6736,16 +6768,16 @@ function qhResetPicker(){++qhPickerRead;qhSelectedTracks.clear();for(const id of
 
 function resetLocalPlaylistCreation() {
   ++qhLocalPlaylistGeneration; qhLocalPlaylistBusy=false;
-  const button=$('#qh-local-playlist-create'); if(button) button.disabled=false;
-  const result=$('#sync-playlist-result'); if(result) result.textContent='';
-  const name=$('#sync-playlist-name'); if(name) name.value='';
+  const button=$('#qh-local-playlist-create')||$('#qh-playlist-create-submit'); if(button) button.disabled=false;
+  const result=$('#sync-playlist-result')||$('#qh-playlist-editor-result'); if(result) result.textContent='';
+  const name=$('#sync-playlist-name')||$('#qh-playlist-name'); if(name) name.value='';
   const tracks=$('#sync-playlist-tracks'); if(tracks) tracks.value=''; qhResetPicker();
 }
 async function syncPlaylist() {
   if (!canPerformProtectedAction() || qhLocalPlaylistBusy) return;
-  var nameInput = $('#sync-playlist-name');
+  var nameInput = $('#sync-playlist-name') || $('#qh-playlist-name');
   var tracksInput = $('#sync-playlist-tracks');
-  var resEl = $('#sync-playlist-result');
+  var resEl = $('#sync-playlist-result') || $('#qh-playlist-editor-result');
 
   var name = nameInput ? nameInput.value.trim() : '';
   var tracksText = tracksInput ? tracksInput.value.trim() : '';
@@ -7400,13 +7432,13 @@ const QH_FIND_ITEMS = [
   },
   {
     "tab": "library",
-    "selector": "#settings-file-input",
+    "selector": "#qh-settings-open-transfers",
     "title": "qh.operation.import",
     "aliases": "Import music Importar música"
   },
   {
     "tab": "library",
-    "selector": "#sync-playlist-name",
+    "selector": "#qh-settings-open-playlists",
     "title": "qh.operation.playlist",
     "aliases": "Create playlist Crear lista de reproducción"
   },
@@ -8594,7 +8626,7 @@ const QH_STATIC_ACTIONS=Object.freeze({
   'discover-devices-false': function(event) { discoverDevices(false); },
   'test-michi-link': function(event) { testMichiLink(); },
   'play-pause': function(event) { playPause(); },
-  'show-section-settings-qh-find-navigate-library-settings-file-input': function(event) { showSection('settings');qhFindNavigate('library','#settings-file-input'); },
+  'qh-open-transfer-center-upload': function(event) { showSection('michilink'); if (typeof loadTransferCenter === 'function') loadTransferCenter(); qhFocusTransferUpload(); },
   'generate-home-enrollment-qr': function(event) { generateHomeEnrollmentQr(); },
   'refresh-home-enrollment-requests': function(event) { refreshHomeEnrollmentRequests(); },
   'load-pairing-sessions': function(event) { loadPairingSessions(); },
@@ -8602,7 +8634,7 @@ const QH_STATIC_ACTIONS=Object.freeze({
   'copy-server-url': function(event) { copyServerUrl(); },
   'load-air-cat-status': function(event) { loadAirCatStatus(); },
   'load-discovery-diagnostics': function(event) { loadDiscoveryDiagnostics(); },
-  'show-section-settings-qh-find-navigate-library-sync-playlist-name': function(event) { showSection('settings');qhFindNavigate('library','#sync-playlist-name'); },
+  'qh-open-playlist-composer-songs': function(event) { showSection('playlists'); qhOpenPlaylistComposerWithSongs(); qhLoadPlaylistPicker(); },
   'create-smart-playlist': function(event) { createSmartPlaylist(); },
   'download-backup': function(event) { downloadBackup(); },
   'add-source': function(event) { addSource(); },
@@ -8611,7 +8643,6 @@ const QH_STATIC_ACTIONS=Object.freeze({
   'set-theme-system-true': function(event) { setTheme('system', true); },
   'upload-file': function(event) { uploadFile(); },
   'qh-load-playlist-picker': function(event) { qhLoadPlaylistPicker(); },
-  'sync-playlist': function(event) { syncPlaylist(); },
   'qh-fill-handoff': function(event) { qhFillHandoff(); },
   'show-output-selector-modal-true': function(event) { showOutputSelectorModal(true); },
   'qh-confirm-handoff': function(event) { qhConfirmHandoff(); },

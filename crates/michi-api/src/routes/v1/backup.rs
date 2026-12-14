@@ -17,10 +17,34 @@ fn v1_error(
     )
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupPlaylistEntry {
+    pub entry_id: Uuid,
+    pub track_id: Uuid,
+    pub position: i64,
+    pub added_at: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BackupPlaylist {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
     pub name: String,
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_public: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<BackupPlaylistEntry>>,
     pub tracks: Vec<michi_core::Track>,
 }
 
@@ -38,6 +62,8 @@ pub struct BackupPayload {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BackupHistoryEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub track_id: String,
     pub played_at: String,
     pub timestamp: String,
@@ -46,7 +72,11 @@ pub struct BackupHistoryEntry {
 pub async fn build_backup_payload(
     state: &AppState,
 ) -> Result<BackupPayload, (StatusCode, Json<serde_json::Value>)> {
-    let tracks = michi_db::list_tracks(&state.db).await.map_err(|e| {
+    use sqlx::Row;
+
+    // LC-DEF-05 / TC04: Capture entire logical backup inside a single SQLite read transaction
+    // so tracks, playlists, entries, starred tracks, and play history form a consistent snapshot with zero N+1 queries.
+    let mut tx = state.db.begin().await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DATABASE_ERROR",
@@ -54,49 +84,30 @@ pub async fn build_backup_payload(
         )
     })?;
 
-    let playlists_raw = michi_db::list_playlists(&state.db, None)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
+    let tracks = michi_db::list_tracks_tx(&mut tx).await.map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &e.to_string(),
+        )
+    })?;
 
-    let mut playlists = Vec::with_capacity(playlists_raw.len());
-    for pl in &playlists_raw {
-        // EX-07: Single JOIN query via get_playlist_tracks — eliminates N+1 get_track queries.
-        let track_rows = michi_db::get_playlist_tracks(&state.db, &pl.id)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &e.to_string(),
-                )
-            })?;
-        let playlist_tracks: Vec<michi_core::Track> =
-            track_rows.into_iter().map(|(_, t)| t).collect();
-        playlists.push(BackupPlaylist {
-            name: pl.name.clone(),
-            description: pl.description.clone(),
-            tracks: playlist_tracks,
-        });
+    let mut track_by_id =
+        std::collections::HashMap::<Uuid, michi_core::Track>::with_capacity(tracks.len());
+    let mut starred_tracks = Vec::new();
+    for track in &tracks {
+        if track.starred {
+            starred_tracks.push(track.clone());
+        }
+        track_by_id.insert(track.id, track.clone());
     }
 
-    let starred_tracks = michi_db::get_starred_tracks(&state.db).await.map_err(|e| {
-        v1_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DATABASE_ERROR",
-            &e.to_string(),
-        )
-    })?;
-
-    let play_history_rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT track_id, played_at FROM play_history ORDER BY played_at DESC LIMIT 10000",
+    let playlist_rows = sqlx::query(
+        "SELECT id, name, description, user_id, COALESCE(version, 1) AS version,
+                share_code, is_public, created_at, updated_at
+         FROM playlists ORDER BY name COLLATE NOCASE ASC",
     )
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| {
         v1_error(
@@ -106,11 +117,95 @@ pub async fn build_backup_payload(
         )
     })?;
 
+    // Single bulk query for all playlist_tracks rows (zero N+1)
+    let entry_rows = sqlx::query(
+        "SELECT id, playlist_id, track_id, position, added_at
+         FROM playlist_tracks
+         ORDER BY playlist_id ASC, position ASC, added_at ASC",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &e.to_string(),
+        )
+    })?;
+
+    let mut entries_by_playlist =
+        std::collections::HashMap::<Uuid, Vec<BackupPlaylistEntry>>::new();
+    for er in &entry_rows {
+        let Ok(entry_id) = Uuid::parse_str(er.get::<&str, _>("id")) else {
+            continue;
+        };
+        let Ok(pl_id) = Uuid::parse_str(er.get::<&str, _>("playlist_id")) else {
+            continue;
+        };
+        let Ok(track_id) = Uuid::parse_str(er.get::<&str, _>("track_id")) else {
+            continue;
+        };
+        entries_by_playlist
+            .entry(pl_id)
+            .or_default()
+            .push(BackupPlaylistEntry {
+                entry_id,
+                track_id,
+                position: er.get("position"),
+                added_at: er.get("added_at"),
+            });
+    }
+
+    let mut playlists = Vec::with_capacity(playlist_rows.len());
+    for pr in &playlist_rows {
+        let pl_id = Uuid::parse_str(pr.get::<&str, _>("id")).unwrap_or(Uuid::nil());
+        let pl_entries = entries_by_playlist.remove(&pl_id).unwrap_or_default();
+        let pl_tracks: Vec<michi_core::Track> = pl_entries
+            .iter()
+            .filter_map(|e| track_by_id.get(&e.track_id).cloned())
+            .collect();
+        playlists.push(BackupPlaylist {
+            id: Some(pl_id),
+            name: pr.get("name"),
+            description: pr.get("description"),
+            owner_user_id: pr.try_get::<Option<String>, _>("user_id").ok().flatten(),
+            version: Some(pr.get("version")),
+            share_code: pr.get("share_code"),
+            is_public: Some(pr.get::<i64, _>("is_public") != 0),
+            created_at: Some(pr.get("created_at")),
+            updated_at: Some(pr.get("updated_at")),
+            entries: Some(pl_entries),
+            tracks: pl_tracks,
+        });
+    }
+
+    let play_history_rows: Vec<(Option<String>, String, String)> = sqlx::query_as(
+        "SELECT id, track_id, played_at FROM play_history ORDER BY played_at DESC LIMIT 10000",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &e.to_string(),
+        )
+    })?;
+
+    tx.commit().await.map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &e.to_string(),
+        )
+    })?;
+
     let play_history: Vec<BackupHistoryEntry> = play_history_rows
         .into_iter()
-        .map(|(track_id, played_at)| {
+        .map(|(id, track_id, played_at)| {
             let timestamp = played_at.clone();
             BackupHistoryEntry {
+                id,
                 track_id,
                 played_at,
                 timestamp,
@@ -189,13 +284,15 @@ struct RestoreCounts {
     playlists: u64,
     starred: u64,
     history: u64,
+    restore_mode: &'static str,
 }
 
-/// EX-07: Validate restore payload BEFORE executing any destructive delete.
+/// EX-07 / LC-DEF-05: Validate restore payload BEFORE executing any destructive delete.
 fn validate_restore_payload(
     body: &RestoreBody,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     let mut path_to_id = std::collections::HashMap::<&str, Uuid>::new();
+    let mut known_track_ids = std::collections::HashSet::<Uuid>::new();
     for track in body
         .tracks
         .iter()
@@ -218,7 +315,11 @@ fn validate_restore_payload(
                 ));
             }
         }
+        known_track_ids.insert(track.id);
     }
+
+    let mut seen_playlist_ids = std::collections::HashSet::<Uuid>::new();
+    let mut seen_entry_ids = std::collections::HashSet::<Uuid>::new();
     for pl in &body.playlists {
         if pl.name.trim().is_empty() {
             return Err(v1_error(
@@ -226,6 +327,41 @@ fn validate_restore_payload(
                 "INVALID_RESTORE_PAYLOAD",
                 "restore payload contains a playlist with an empty name",
             ));
+        }
+        if let Some(pid) = pl.id {
+            if !seen_playlist_ids.insert(pid) {
+                return Err(v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_RESTORE_PAYLOAD",
+                    "restore payload contains duplicate playlist IDs",
+                ));
+            }
+        }
+        if let Some(ref entries) = pl.entries {
+            let mut seen_positions = std::collections::HashSet::<i64>::new();
+            for entry in entries {
+                if !seen_entry_ids.insert(entry.entry_id) {
+                    return Err(v1_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_RESTORE_PAYLOAD",
+                        "restore payload contains duplicate playlist entry_id values",
+                    ));
+                }
+                if !seen_positions.insert(entry.position) {
+                    return Err(v1_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_RESTORE_PAYLOAD",
+                        "restore payload contains duplicate entry positions in a playlist",
+                    ));
+                }
+                if !known_track_ids.contains(&entry.track_id) {
+                    return Err(v1_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_RESTORE_PAYLOAD",
+                        "restore payload contains a playlist entry referencing an unknown track_id",
+                    ));
+                }
+            }
         }
     }
     for entry in &body.play_history {
@@ -240,15 +376,55 @@ fn validate_restore_payload(
     Ok(())
 }
 
-/// EX-07: Single transactional restore authority shared by `/api/v1/backup/restore` and
-/// `/api/v1/backup/bundle`. Propagates all errors, restores tracks/playlists/starred/history,
-/// records a durable `restore_reset` journal marker, and NEVER mutates revocations/grants/Home trust.
+/// EX-07 / LC-DEF-05 (TC04): Single transactional restore authority shared by `/api/v1/backup/restore`
+/// and `/api/v1/backup/bundle`.
+/// - Preserves exact `playlist_id`, `entry_id`, `position`, duplicate occurrences, monotonic `version`,
+///   and valid owner metadata when present (`restore_mode = "identity_preserving"`).
+/// - Explicitly classifies legacy ID-less backups as `"legacy_import_reconstructed"`.
+/// - NEVER reactivates revoked grants, Home revocations, or disabled playlist shares.
+/// - Propagates all SQL/FK errors (no silent `INSERT OR IGNORE`) and records a durable `restore_reset` marker.
 async fn execute_restore_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     body: &RestoreBody,
     clear_existing: bool,
     clear_auth_sessions: bool,
 ) -> Result<RestoreCounts, (StatusCode, Json<serde_json::Value>)> {
+    use sqlx::Row;
+
+    // Snapshot existing playlist versions & explicitly disabled shares BEFORE clearing so restore:
+    // 1) keeps playlist.version strictly monotonic (never rolls back CAS revision);
+    // 2) NEVER reactivates a share that was explicitly revoked/disabled on this server.
+    let existing_pl_rows =
+        sqlx::query("SELECT id, COALESCE(version, 1) AS version, is_public FROM playlists")
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed to read existing playlist revisions before restore: {e}"),
+                )
+            })?;
+    let mut existing_versions = std::collections::HashMap::<Uuid, i64>::new();
+    let mut revoked_shares = std::collections::HashSet::<Uuid>::new();
+    for r in &existing_pl_rows {
+        if let Ok(pid) = Uuid::parse_str(r.get::<&str, _>("id")) {
+            existing_versions.insert(pid, r.get("version"));
+            if r.get::<i64, _>("is_public") == 0 {
+                revoked_shares.insert(pid);
+            }
+        }
+    }
+
+    // Collect existing valid user IDs so cross-server restore never violates playlists.user_id FK.
+    let valid_user_ids: std::collections::HashSet<String> =
+        sqlx::query_scalar("SELECT CAST(id AS TEXT) FROM users")
+            .fetch_all(&mut **tx)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
     if clear_existing {
         sqlx::query("DELETE FROM playlist_tracks")
             .execute(&mut **tx)
@@ -301,11 +477,17 @@ async fn execute_restore_in_tx(
         }
     }
 
+    let is_identity_preserving = body.playlists.iter().all(|pl| pl.id.is_some());
     let mut counts = RestoreCounts {
         tracks: 0,
         playlists: 0,
         starred: 0,
         history: 0,
+        restore_mode: if is_identity_preserving {
+            "identity_preserving"
+        } else {
+            "legacy_import_reconstructed"
+        },
     };
 
     for track in &body.tracks {
@@ -319,25 +501,8 @@ async fn execute_restore_in_tx(
         counts.tracks += 1;
     }
 
+    let now_iso = chrono::Utc::now().to_rfc3339();
     for pl in &body.playlists {
-        let playlist = michi_db::create_playlist_tx(
-            tx,
-            &michi_core::PlaylistCreate {
-                name: pl.name.clone(),
-                description: pl.description.clone(),
-            },
-            None,
-        )
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &format!("failed to restore playlist {}: {e}", pl.name),
-            )
-        })?;
-        counts.playlists += 1;
-
         for track in &pl.tracks {
             michi_db::upsert_track_tx(tx, track).await.map_err(|e| {
                 v1_error(
@@ -346,18 +511,168 @@ async fn execute_restore_in_tx(
                     &format!("failed to upsert playlist track {}: {e}", track.id),
                 )
             })?;
-            michi_db::add_track_to_playlist_tx(tx, &playlist.id, &track.id)
+        }
+
+        if let Some(pl_id) = pl.id {
+            // Preserve exact playlist_id, monotonic revision, owner (when valid), and non-revoked share state.
+            let backup_ver = pl.version.unwrap_or(1).max(1);
+            let final_ver = existing_versions
+                .get(&pl_id)
+                .map(|&prev| backup_ver.max(prev + 1))
+                .unwrap_or(backup_ver);
+            let owner_uid = pl
+                .owner_user_id
+                .as_ref()
+                .filter(|uid| valid_user_ids.contains(uid.as_str()))
+                .cloned();
+            let (share_code, is_public) = if revoked_shares.contains(&pl_id) {
+                (None, 0i64)
+            } else if pl.is_public.unwrap_or(false) && pl.share_code.is_some() {
+                (pl.share_code.clone(), 1i64)
+            } else {
+                (None, 0i64)
+            };
+            let created_at = pl.created_at.as_deref().unwrap_or(&now_iso);
+            let updated_at = pl.updated_at.as_deref().unwrap_or(&now_iso);
+            let entry_count = pl
+                .entries
+                .as_ref()
+                .map(|e| e.len())
+                .unwrap_or(pl.tracks.len()) as i64;
+
+            sqlx::query(
+                "INSERT INTO playlists (
+                    id, name, description, track_count, created_at, updated_at,
+                    user_id, share_code, is_public, version
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    description = excluded.description,
+                    track_count = excluded.track_count,
+                    updated_at = excluded.updated_at,
+                    user_id = excluded.user_id,
+                    share_code = excluded.share_code,
+                    is_public = excluded.is_public,
+                    version = MAX(playlists.version + 1, excluded.version)",
+            )
+            .bind(pl_id.to_string())
+            .bind(&pl.name)
+            .bind(&pl.description)
+            .bind(entry_count)
+            .bind(created_at)
+            .bind(updated_at)
+            .bind(&owner_uid)
+            .bind(&share_code)
+            .bind(is_public)
+            .bind(final_ver)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed to restore playlist {} ({}): {e}", pl.name, pl_id),
+                )
+            })?;
+
+            if !clear_existing {
+                sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
+                    .bind(pl_id.to_string())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &format!("failed to clear existing playlist_tracks for {pl_id}: {e}"),
+                        )
+                    })?;
+            }
+
+            if let Some(ref entries) = pl.entries {
+                for entry in entries {
+                    sqlx::query(
+                        "INSERT INTO playlist_tracks (id, playlist_id, track_id, position, added_at)
+                         VALUES (?, ?, ?, ?, ?)",
+                    )
+                    .bind(entry.entry_id.to_string())
+                    .bind(pl_id.to_string())
+                    .bind(entry.track_id.to_string())
+                    .bind(entry.position)
+                    .bind(&entry.added_at)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &format!(
+                                "failed to restore playlist entry {} in playlist {}: {e}",
+                                entry.entry_id, pl_id
+                            ),
+                        )
+                    })?;
+                }
+            } else {
+                for track in &pl.tracks {
+                    michi_db::add_track_to_playlist_tx(tx, &pl_id, &track.id)
+                        .await
+                        .map_err(|e| {
+                            v1_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "DATABASE_ERROR",
+                                &format!(
+                                    "failed to add track {} to playlist {}: {e}",
+                                    track.id, pl.name
+                                ),
+                            )
+                        })?;
+                }
+            }
+            michi_db::record_change_tx(tx, "playlist", &pl_id.to_string(), "restore", None)
                 .await
                 .map_err(|e| {
                     v1_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "DATABASE_ERROR",
-                        &format!(
-                            "failed to add track {} to playlist {}: {e}",
-                            track.id, pl.name
-                        ),
+                        &format!("failed to record playlist restore change: {e}"),
                     )
                 })?;
+            counts.playlists += 1;
+        } else {
+            // Legacy ID-less backup: portable import with regenerated playlist & entry IDs.
+            let playlist = michi_db::create_playlist_tx(
+                tx,
+                &michi_core::PlaylistCreate {
+                    name: pl.name.clone(),
+                    description: pl.description.clone(),
+                },
+                None,
+            )
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed to restore legacy playlist {}: {e}", pl.name),
+                )
+            })?;
+            counts.playlists += 1;
+
+            for track in &pl.tracks {
+                michi_db::add_track_to_playlist_tx(tx, &playlist.id, &track.id)
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &format!(
+                                "failed to add track {} to playlist {}: {e}",
+                                track.id, pl.name
+                            ),
+                        )
+                    })?;
+            }
         }
     }
 
@@ -381,26 +696,39 @@ async fn execute_restore_in_tx(
         counts.starred += 1;
     }
 
+    let mut seen_history = std::collections::HashSet::<(String, String)>::new();
     for entry in &body.play_history {
-        let res =
-            sqlx::query("INSERT OR IGNORE INTO play_history (track_id, played_at) VALUES (?, ?)")
-                .bind(&entry.track_id)
-                .bind(&entry.played_at)
-                .execute(&mut **tx)
-                .await
-                .map_err(|e| {
-                    v1_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "DATABASE_ERROR",
-                        &format!("failed to restore play history entry: {e}"),
-                    )
-                })?;
-        if res.rows_affected() > 0 {
-            counts.history += 1;
+        let key = (entry.track_id.clone(), entry.played_at.clone());
+        if !seen_history.insert(key) {
+            continue;
         }
+        let hist_id = entry
+            .id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        // Strict INSERT (no INSERT OR IGNORE): any FK violation or invalid reference fails closed & rolls back tx!
+        sqlx::query("INSERT INTO play_history (id, track_id, played_at) VALUES (?, ?, ?)")
+            .bind(&hist_id)
+            .bind(&entry.track_id)
+            .bind(&entry.played_at)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "RESTORE_HISTORY_INTEGRITY_ERROR",
+                    &format!(
+                        "failed to restore play_history entry for track {}: {e}",
+                        entry.track_id
+                    ),
+                )
+            })?;
+        counts.history += 1;
     }
 
-    // Durable reset marker so sync/delta consumers detect catalog restore cleanly.
+    // Durable reset marker so sync/delta consumers detect catalog restore cleanly (`ResetRequired`).
     michi_db::record_change_tx(tx, "catalog", "all", "restore_reset", None)
         .await
         .map_err(|e| {
@@ -471,6 +799,7 @@ pub async fn restore_handler(
 
     Ok(Json(serde_json::json!({
         "status": "restored",
+        "restore_mode": counts.restore_mode,
         "tracks": counts.tracks,
         "playlists": counts.playlists,
         "starred": counts.starred,
@@ -1292,6 +1621,7 @@ pub async fn restore_backup_bundle_handler(
     Ok(Json(serde_json::json!({
         "status": "restored",
         "version": 2,
+        "restore_mode": counts.restore_mode,
         "tracks_restored": counts.tracks,
         "playlists_restored": counts.playlists,
         "starred_restored": counts.starred,

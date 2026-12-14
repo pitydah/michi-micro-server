@@ -615,19 +615,31 @@ pub(crate) async fn revalidate_principal_at_mutation_boundary(
             })),
         ));
     }
-    if let Ok(policies) = michi_db::get_global_hub_policies(&state.db).await {
-        if let Err(reason) = check_global_policy_for_scope(&policies, required_scope) {
-            return Err((
-                StatusCode::FORBIDDEN,
+    let policies = michi_db::get_global_hub_policies(&state.db)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
                     "error": {
-                        "code": "GLOBAL_POLICY_DISABLED",
-                        "message": reason,
-                        "details": { "required_scope": required_scope.as_str() }
+                        "code": "ACL_STORE_UNAVAILABLE",
+                        "message": "unable to verify global Hub policies at mutation boundary",
+                        "details": {}
                     }
                 })),
-            ));
-        }
+            )
+        })?;
+    if let Err(reason) = check_global_policy_for_scope(&policies, required_scope) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": {
+                    "code": "GLOBAL_POLICY_DISABLED",
+                    "message": reason,
+                    "details": { "required_scope": required_scope.as_str() }
+                }
+            })),
+        ));
     }
     Ok(fresh)
 }

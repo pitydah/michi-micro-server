@@ -664,8 +664,8 @@
     {
       "id": "sync.playlist_sync",
       "surface": "sync",
-      "element": "button[data-qh-click='sync-playlist']",
-      "frontend_handler": "syncPlaylist",
+      "element": "button[data-qh-click='qh-open-playlist-composer-songs']",
+      "frontend_handler": "qhOpenPlaylistComposerWithSongs",
       "authority": "server",
       "endpoint": {
         "method": "POST",

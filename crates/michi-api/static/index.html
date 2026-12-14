@@ -145,7 +145,7 @@
                 <h3 data-i18n="qh.operation.scan">Update library</h3>
                 <div class="qh-empty-actions">
                     <button type="button" class="btn btn-primary qh-scan-action" data-qh-click="handle-scan" data-i18n="qh.operation.scan">Update library</button>
-                    <button type="button" class="btn btn-ghost" data-qh-click="show-section-settings-qh-find-navigate-library-settings-file-input" data-i18n="qh.operation.import">Import music</button>
+                    <button type="button" class="btn btn-ghost" data-qh-click="qh-open-transfer-center-upload" data-i18n="qh.operation.import">Import music</button>
                 </div>
                 <div class="qh-scan-result" role="status" aria-live="polite"></div>
             </div>
@@ -424,6 +424,16 @@
                         <button type="button" class="btn btn-sm btn-ghost" id="qh-transfer-inspect-btn" data-qh-click="inspect-aircat-push-session" data-i18n="qh.transfers.inspect">Inspect session</button>
                     </div>
                     <div id="qh-transfer-session-result" class="panel-result" role="status" aria-live="polite"></div>
+                    <div class="qh-transfer-upload-section qh-mt-4" id="qh-transfer-upload-panel">
+                        <div class="panel-header" data-i18n="qh.legacy.upload">Upload File</div>
+                        <p id="qh-upload-truth-help" class="qh-muted-help" data-i18n="qh.legacy.upload_scope_help">Uploaded files are staged in server cache (/cache/uploads). When your music library (/music) is mounted read-only, use permanent import or add files to your music folder and run Update library.</p>
+                        <div class="panel-row"><label for="settings-file-input" class="panel-label" data-i18n="qh.ui.import_file">File</label><input type="file" id="settings-file-input" class="panel-input"></div>
+                        <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-secondary btn-sm" id="qh-upload-submit" data-qh-click="upload-file" data-i18n="qh.legacy.upload">Upload</button></div>
+                        <div id="upload-progress-wrap" class="settings-progress-wrap hidden">
+                            <div class="progress-bar"><div class="fill" id="upload-progress-fill"></div></div>
+                            <span class="settings-progress-text" id="upload-progress-text" role="status" aria-live="polite"></span>
+                        </div>
+                    </div>
                 </div>
                 <details class="qh-link-details qh-legacy-disclosure" id="qh-legacy-compat-details">
                     <summary data-i18n="qh.compat.legacy_disclosure">Legacy pairing (compatibility only)</summary>
@@ -454,13 +464,20 @@
             </div>
             <div class="tab-content active" id="playlist-tab-browse" role="tabpanel" aria-labelledby="qh-playlist-tab-browse">
                 <div class="section">
-                    <div class="section-header"><h3 data-i18n="qh.legacy.all_playlists">All Playlists</h3><span class="sub" id="playlist-count">--</span><div class="section-actions"><button type="button" class="btn btn-primary" id="qh-playlist-new" data-i18n="qh.playlist.new_empty">New empty playlist</button><button type="button" class="btn btn-ghost" data-qh-click="show-section-settings-qh-find-navigate-library-sync-playlist-name" data-i18n="qh.playlist.choose_songs">Create with songs</button></div></div>
+                    <div class="section-header"><h3 data-i18n="qh.legacy.all_playlists">All Playlists</h3><span class="sub" id="playlist-count">--</span><div class="section-actions"><button type="button" class="btn btn-primary" id="qh-playlist-new" data-i18n="qh.playlist.new_empty">New empty playlist</button><button type="button" class="btn btn-ghost" id="qh-playlist-new-songs" data-qh-click="qh-open-playlist-composer-songs" data-i18n="qh.playlist.choose_songs">Create with songs</button></div></div>
                     <form id="qh-playlist-editor" class="panel qh-playlist-editor" hidden aria-labelledby="qh-playlist-editor-title">
                         <h4 id="qh-playlist-editor-title" data-i18n="qh.playlist.new_empty">New empty playlist</h4>
                         <label for="qh-playlist-name" data-i18n="qh.legacy.playlist_name">Playlist name</label>
                         <input id="qh-playlist-name" class="panel-input" type="text" required maxlength="200">
                         <label for="qh-playlist-description" data-i18n="qh.playlist.description">Description</label>
                         <textarea id="qh-playlist-description" class="panel-input" rows="3" maxlength="1000"></textarea>
+                        <div id="qh-playlist-composer-songs" class="qh-picker">
+                            <label for="qh-picker-query" data-i18n="search_placeholder">Search your library</label>
+                            <div class="qh-picker-search"><input id="qh-picker-query" type="search" class="panel-input" data-i18n="search_placeholder" placeholder="Search your library" data-qh-keydown="if-event-key-enter-event-prevent-default-qh-load-playlist-picker"><button type="button" class="btn btn-ghost" data-qh-click="qh-load-playlist-picker" data-i18n="qh.feature.search">Search</button></div>
+                            <div class="qh-picker-note"><span data-i18n="qh.music.show_limit">Up to 100 songs per result</span> · <span data-i18n="qh.music.selected">Selected</span>: <span id="qh-picker-count" role="status">0</span></div>
+                            <div id="qh-playlist-picker"></div>
+                            <details id="qh-playlist-track-ids-details"><summary data-i18n="qh.legacy.track_ids_advanced">Track IDs (advanced)</summary><div class="panel-row"><label class="panel-label" for="sync-playlist-tracks" data-i18n="qh.legacy.track_ids">Track IDs</label><textarea id="sync-playlist-tracks" class="panel-input qh-track-ids-input" placeholder="One UUID per line" data-i18n="qh.legacy.valid_uuid" rows="3" data-qh-change="qh-reset-picker"></textarea></div></details>
+                        </div>
                         <div class="qh-playlist-editor-actions">
                             <button type="button" class="btn btn-ghost" id="qh-playlist-cancel" data-i18n="common.cancel">Cancel</button>
                             <button type="submit" class="btn btn-primary" id="qh-playlist-create-submit" data-qh-action="playlists.create" data-i18n="qh.operation.playlist">Create playlist</button>
@@ -710,28 +727,13 @@
                             </div>
                             <p data-i18n="qh.legacy.formats_excluded" class="qh-format-help">AIFF, DSF and DFF are excluded. Use Michi Music Server for those formats.</p>
                         </div>
-                        <div class="panel">
-                            <div class="panel-header" data-i18n="qh.legacy.upload">Upload File</div>
-                            <p id="qh-upload-truth-help" class="qh-muted-help" data-i18n="qh.legacy.upload_scope_help">Uploaded files are staged in server cache (/cache/uploads). When your music library (/music) is mounted read-only, use permanent import or add files to your music folder and run Update library.</p>
-                            <div class="panel-row"><label for="settings-file-input" class="panel-label" data-i18n="qh.ui.import_file">File</label><input type="file" id="settings-file-input" class="panel-input"></div>
-                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-primary btn-sm" id="qh-upload-submit" data-qh-click="upload-file" data-i18n="qh.legacy.upload">Upload</button></div>
-                            <div id="upload-progress-wrap" class="settings-progress-wrap hidden">
-                                <div class="progress-bar"><div class="fill" id="upload-progress-fill"></div></div>
-                                <span class="settings-progress-text" id="upload-progress-text" role="status" aria-live="polite"></span>
+                        <div class="panel" id="qh-settings-library-shortcuts">
+                            <div class="panel-header" data-i18n="qh.transfers.title">Transfers &amp; activity</div>
+                            <p class="qh-muted-help" data-i18n="qh.transfers.help">Inspect AirCat Push receipts, AirCat Pull policy, Sync peers and local uploads without conflating staged files with published tracks.</p>
+                            <div class="panel-row qh-inline-form-row">
+                                <button type="button" class="btn btn-ghost btn-sm" id="qh-settings-open-transfers" data-qh-click="qh-open-transfer-center-upload" data-i18n="qh.legacy.upload">Upload File</button>
+                                <button type="button" class="btn btn-ghost btn-sm" id="qh-settings-open-playlists" data-qh-click="qh-open-playlist-composer-songs" data-i18n="qh.playlist.choose_songs">Create with songs</button>
                             </div>
-                        </div>
-                        <div class="panel">
-                            <div class="panel-header" data-i18n="qh.operation.playlist">Create playlist</div>
-                            <div class="panel-row"><label for="sync-playlist-name" class="panel-label" data-i18n="qh.chain.name">Name</label><input type="text" id="sync-playlist-name" class="panel-input" placeholder="Playlist name" data-i18n="qh.legacy.playlist_name"></div>
-                            <div class="qh-picker">
-                                <label for="qh-picker-query" data-i18n="search_placeholder">Search your library</label>
-                                <div class="qh-picker-search"><input id="qh-picker-query" type="search" class="panel-input" data-i18n="search_placeholder" placeholder="Search your library" data-qh-keydown="if-event-key-enter-event-prevent-default-qh-load-playlist-picker"><button type="button" class="btn btn-ghost" data-qh-click="qh-load-playlist-picker" data-i18n="qh.feature.search">Search</button></div>
-                                <div class="qh-picker-note"><span data-i18n="qh.music.show_limit">Up to 100 songs per result</span> · <span data-i18n="qh.music.selected">Selected</span>: <span id="qh-picker-count" role="status">0</span></div>
-                                <div id="qh-playlist-picker"></div>
-                            </div>
-                            <details><summary data-i18n="qh.legacy.track_ids_advanced">Track IDs (advanced)</summary><div class="panel-row"><label class="panel-label" for="sync-playlist-tracks" data-i18n="qh.legacy.track_ids">Track IDs</label><textarea id="sync-playlist-tracks" class="panel-input qh-track-ids-input" placeholder="One UUID per line" data-i18n="qh.legacy.valid_uuid" rows="3" data-qh-change="qh-reset-picker"></textarea></div></details>
-                            <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-primary btn-sm" id="qh-local-playlist-create" data-qh-click="sync-playlist" data-i18n="qh.operation.playlist">Create playlist</button></div>
-                            <div id="sync-playlist-result" class="panel-result" role="status" aria-live="polite"></div>
                         </div>
                     </div>
 

@@ -931,78 +931,202 @@ pub async fn search_handler(
         })));
     }
 
-    let (_, catalog_revision) = michi_db::count_tracks_and_revision(&state.db)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
-
-    let offset = if let Some(ref raw_cursor) = query.cursor {
-        match decode_and_verify_hmac_cursor::<i64>(
-            raw_cursor,
-            &state.cursor_hmac_key,
-            &server_id,
-            "/api/v1/search",
-            &q_trimmed.to_lowercase(),
-            "search_v1",
-            &scope_hash,
-        )? {
-            DecodedCursor::LegacyNumericOffset(off) => off,
-            DecodedCursor::AuthenticatedKeyset {
-                expected_revision,
-                keyset,
-                ..
-            } => {
-                if expected_revision != catalog_revision {
-                    return Err(v1_error_with_details(
-                        StatusCode::CONFLICT,
-                        "STALE_CURSOR",
-                        "catalog changed since cursor was issued; restart search from page 1",
-                        serde_json::json!({
-                            "cursor_catalog_revision": expected_revision,
-                            "actual_catalog_revision": catalog_revision,
-                        }),
-                    ));
+    let filter_key = q_trimmed.to_lowercase();
+    let (tracks, total, offset, has_more, catalog_revision, next_cursor_token) =
+        if let Some(ref raw_cursor) = query.cursor {
+            match decode_and_verify_hmac_cursor::<michi_db::TrackKeysetCursor>(
+                raw_cursor,
+                &state.cursor_hmac_key,
+                &server_id,
+                "/api/v1/search",
+                &filter_key,
+                "search_v2",
+                &scope_hash,
+            )? {
+                DecodedCursor::LegacyNumericOffset(off) => {
+                    let (_, rev) = michi_db::count_tracks_and_revision(&state.db)
+                        .await
+                        .map_err(|e| {
+                            v1_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "DATABASE_ERROR",
+                                &e.to_string(),
+                            )
+                        })?;
+                    let (tracks, total) =
+                        michi_db::search_tracks_paged(&state.db, q_trimmed, limit, off)
+                            .await
+                            .map_err(|e| {
+                                v1_error(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "DATABASE_ERROR",
+                                    &e.to_string(),
+                                )
+                            })?;
+                    let returned = tracks.len() as i64;
+                    let has_more = off.saturating_add(returned) < total;
+                    let next_tok = if has_more {
+                        tracks.last().map(|last| {
+                            encode_hmac_keyset_cursor(
+                                &state.cursor_hmac_key,
+                                &server_id,
+                                "/api/v1/search",
+                                &filter_key,
+                                "search_v2",
+                                &rev,
+                                &scope_hash,
+                                off.saturating_add(returned),
+                                michi_db::TrackKeysetCursor::from_track(last),
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    (tracks, total, off, has_more, rev, next_tok)
                 }
-                keyset.max(0)
+                DecodedCursor::AuthenticatedKeyset {
+                    expected_revision,
+                    approx_off,
+                    keyset,
+                } => {
+                    match michi_db::search_tracks_keyset_snapshot(
+                        &state.db,
+                        q_trimmed,
+                        limit,
+                        Some(&keyset),
+                        Some(&expected_revision),
+                    )
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &e.to_string(),
+                        )
+                    })? {
+                        michi_db::TracksKeysetSnapshotOutcome::StaleCursor {
+                            expected_revision,
+                            actual_revision,
+                        } => {
+                            return Err(v1_error_with_details(
+                            StatusCode::CONFLICT,
+                            "STALE_CURSOR",
+                            "catalog changed since cursor was issued; restart search from page 1",
+                            serde_json::json!({
+                                "cursor_catalog_revision": expected_revision,
+                                "actual_catalog_revision": actual_revision,
+                            }),
+                        ));
+                        }
+                        michi_db::TracksKeysetSnapshotOutcome::Ok {
+                            tracks,
+                            total,
+                            catalog_revision,
+                            has_more,
+                            next_keyset,
+                        } => {
+                            let next_off = approx_off.saturating_add(tracks.len() as i64);
+                            let next_tok = next_keyset.map(|nk| {
+                                encode_hmac_keyset_cursor(
+                                    &state.cursor_hmac_key,
+                                    &server_id,
+                                    "/api/v1/search",
+                                    &filter_key,
+                                    "search_v2",
+                                    &catalog_revision,
+                                    &scope_hash,
+                                    next_off,
+                                    nk,
+                                )
+                            });
+                            (
+                                tracks,
+                                total,
+                                approx_off,
+                                has_more,
+                                catalog_revision,
+                                next_tok,
+                            )
+                        }
+                    }
+                }
             }
-        }
-    } else {
-        query.offset.unwrap_or(0).max(0)
-    };
-
-    let (tracks, total) = michi_db::search_tracks_paged(&state.db, q_trimmed, limit, offset)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
-
-    let returned = tracks.len() as i64;
-    let has_more = offset.saturating_add(returned) < total;
-    let next_cursor_token = if has_more {
-        let next_off = offset.saturating_add(returned);
-        Some(encode_hmac_keyset_cursor(
-            &state.cursor_hmac_key,
-            &server_id,
-            "/api/v1/search",
-            &q_trimmed.to_lowercase(),
-            "search_v1",
-            &catalog_revision,
-            &scope_hash,
-            next_off,
-            next_off,
-        ))
-    } else {
-        None
-    };
+        } else if let Some(explicit_off) = query.offset.filter(|&o| o > 0) {
+            let (_, rev) = michi_db::count_tracks_and_revision(&state.db)
+                .await
+                .map_err(|e| {
+                    v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DATABASE_ERROR",
+                        &e.to_string(),
+                    )
+                })?;
+            let (tracks, total) =
+                michi_db::search_tracks_paged(&state.db, q_trimmed, limit, explicit_off)
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "DATABASE_ERROR",
+                            &e.to_string(),
+                        )
+                    })?;
+            let returned = tracks.len() as i64;
+            let has_more = explicit_off.saturating_add(returned) < total;
+            let next_tok = if has_more {
+                tracks.last().map(|last| {
+                    encode_hmac_keyset_cursor(
+                        &state.cursor_hmac_key,
+                        &server_id,
+                        "/api/v1/search",
+                        &filter_key,
+                        "search_v2",
+                        &rev,
+                        &scope_hash,
+                        explicit_off.saturating_add(returned),
+                        michi_db::TrackKeysetCursor::from_track(last),
+                    )
+                })
+            } else {
+                None
+            };
+            (tracks, total, explicit_off, has_more, rev, next_tok)
+        } else {
+            match michi_db::search_tracks_keyset_snapshot(&state.db, q_trimmed, limit, None, None)
+                .await
+                .map_err(|e| {
+                    v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DATABASE_ERROR",
+                        &e.to_string(),
+                    )
+                })? {
+                michi_db::TracksKeysetSnapshotOutcome::Ok {
+                    tracks,
+                    total,
+                    catalog_revision,
+                    has_more,
+                    next_keyset,
+                } => {
+                    let next_off = tracks.len() as i64;
+                    let next_tok = next_keyset.map(|nk| {
+                        encode_hmac_keyset_cursor(
+                            &state.cursor_hmac_key,
+                            &server_id,
+                            "/api/v1/search",
+                            &filter_key,
+                            "search_v2",
+                            &catalog_revision,
+                            &scope_hash,
+                            next_off,
+                            nk,
+                        )
+                    });
+                    (tracks, total, 0, has_more, catalog_revision, next_tok)
+                }
+                michi_db::TracksKeysetSnapshotOutcome::StaleCursor { .. } => unreachable!(),
+            }
+        };
     let safe_tracks: Vec<serde_json::Value> = tracks.into_iter().map(track_to_safe_json).collect();
 
     Ok(Json(serde_json::json!({

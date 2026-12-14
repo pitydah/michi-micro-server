@@ -208,7 +208,7 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), DbError> {
     run_migrations_on_conn(&mut conn).await
 }
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 60;
+pub const CURRENT_SCHEMA_VERSION: i64 = 61;
 
 async fn run_migrations_on_conn(conn: &mut sqlx::SqliteConnection) -> Result<(), DbError> {
     // R6-E02: Non-destructive pre-migration integrity & anti-downgrade guard.
@@ -533,8 +533,98 @@ async fn run_migrations_on_conn(conn: &mut sqlx::SqliteConnection) -> Result<(),
             migration_060
         );
     }
+    if current < 61 {
+        run_migration_step!(
+            conn,
+            61,
+            "LC-R6.1-TC02/TC03 durable monotonic change_journal seq/meta and import_file_journal state machine",
+            migration_061
+        );
+    }
 
-    info!("database schema at version 60");
+    info!("database schema at version 61");
+    Ok(())
+}
+
+async fn migration_061(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), DbError> {
+    let cols: Vec<(i64, String, String, i64, Option<String>, i64)> =
+        sqlx::query_as("PRAGMA table_info(change_journal)")
+            .fetch_all(&mut **tx)
+            .await?;
+    let has_seq = cols.iter().any(|(_, name, _, _, _, _)| name == "seq");
+    if !has_seq {
+        sqlx::query("ALTER TABLE change_journal ADD COLUMN seq INTEGER")
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query("UPDATE change_journal SET seq = rowid WHERE seq IS NULL")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("CREATE UNIQUE INDEX IF NOT EXISTS idx_change_journal_seq ON change_journal(seq)")
+        .execute(&mut **tx)
+        .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS change_journal_meta (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            next_seq INTEGER NOT NULL,
+            min_retained_seq INTEGER NOT NULL,
+            last_reset_seq INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    let (max_seq, min_seq): (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT MAX(seq), MIN(seq) FROM change_journal")
+            .fetch_one(&mut **tx)
+            .await?;
+    let last_reset_seq: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(seq), 0) FROM change_journal WHERE action IN ('delete_all', 'restore_reset')",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let next_seq = max_seq.unwrap_or(0) + 1;
+    let min_retained = min_seq.unwrap_or(1);
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT OR IGNORE INTO change_journal_meta (id, next_seq, min_retained_seq, last_reset_seq, updated_at)
+         VALUES (1, ?, ?, ?, ?)",
+    )
+    .bind(next_seq)
+    .bind(min_retained)
+    .bind(last_reset_seq)
+    .bind(&now)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS import_file_journal (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            op_id TEXT NOT NULL UNIQUE,
+            filename TEXT NOT NULL,
+            staged_rel_path TEXT NOT NULL,
+            dest_path TEXT NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            byte_len INTEGER NOT NULL,
+            phase TEXT NOT NULL,
+            owned_device_inode TEXT,
+            reused_foreign INTEGER NOT NULL DEFAULT 0,
+            indexed_track_id TEXT,
+            error_code TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )",
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_import_file_journal_session ON import_file_journal(session_id, phase)",
+    )
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -4687,6 +4777,20 @@ pub async fn get_artist_tracks_paged(
     Ok(rows.iter().map(row_to_track).collect())
 }
 
+pub async fn get_random_tracks(pool: &SqlitePool, limit: i64) -> Result<Vec<Track>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, title, artist, album, album_artist, duration_ms, file_path, \
+         format, sample_rate, bit_depth, channels, artwork_id, genre, year, \
+         track_number, disc_number, content_hash, file_size, file_mtime_ns, starred, rating, starred_at, replaygain_track_gain, replaygain_track_peak, created_at, updated_at \
+         FROM tracks ORDER BY RANDOM() LIMIT ?",
+    )
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows.iter().map(row_to_track).collect())
+}
+
 // ── Playback Chains ──────────────────────────────────────────────
 
 pub async fn create_chain(
@@ -5487,35 +5591,66 @@ pub async fn upsert_track_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     track: &Track,
 ) -> Result<(), DbError> {
-    let id = track.id.to_string();
+    upsert_track_tx_returning_id(tx, track).await.map(|_| ())
+}
+
+/// TC02 / R6-E01: Canonical track upsert authority inside an active write transaction.
+///
+/// - If `track.file_path` already exists, preserves its existing `tracks.id` (never breaks FKs
+///   or AirCat/Import track IDs) and clears stale `content_hash` on size/mtime drift.
+/// - If `track.file_path` is new and proposed `track.id` collides with a *distinct* `file_path`
+///   (e.g. two legitimate roots sharing the same relative path), allocates a unique persisted UUID
+///   instead of failing the batch, and returns the authoritative stored `Uuid`.
+pub async fn upsert_track_tx_returning_id(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    track: &Track,
+) -> Result<Uuid, DbError> {
     let format = track.format.as_str();
     let now = track.updated_at.to_rfc3339();
     let created = track.created_at.to_rfc3339();
     let artwork_id = track.artwork_id.map(|u| u.to_string());
 
-    // R6-E01: Preserve existing `tracks.id` on `file_path` conflict (never break FKs or AirCat/Import IDs)
-    // and clear stale `content_hash` when file_size or file_mtime_ns changes without a fresh hash.
     let existing_id_for_path: Option<String> =
         sqlx::query_scalar("SELECT id FROM tracks WHERE file_path = ?")
             .bind(&track.file_path)
             .fetch_optional(&mut **tx)
             .await?;
 
-    if existing_id_for_path.is_none() {
-        // Guard against silent cross-root PK collision when two distinct file_paths derive the same track_id.
-        let existing_path_for_id: Option<String> =
-            sqlx::query_scalar("SELECT file_path FROM tracks WHERE id = ?")
-                .bind(&id)
-                .fetch_optional(&mut **tx)
-                .await?;
-        if let Some(other_path) = existing_path_for_id {
-            if other_path != track.file_path {
-                return Err(DbError::InvalidData(format!(
-                    "track_id collision: id {id} already belongs to a different file_path"
-                )));
+    let effective_uuid = if let Some(ref existing_str) = existing_id_for_path {
+        Uuid::parse_str(existing_str).unwrap_or(track.id)
+    } else {
+        let mut candidate = track.id;
+        let mut resolved = None;
+        for attempt in 0..8 {
+            let cand_str = candidate.to_string();
+            let existing_path_for_id: Option<String> =
+                sqlx::query_scalar("SELECT file_path FROM tracks WHERE id = ?")
+                    .bind(&cand_str)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            match existing_path_for_id {
+                None => {
+                    resolved = Some(candidate);
+                    break;
+                }
+                Some(other_path) if other_path == track.file_path => {
+                    resolved = Some(candidate);
+                    break;
+                }
+                Some(_) => {
+                    if attempt == 7 {
+                        return Err(DbError::InvalidData(format!(
+                            "unable to allocate unique track_id after collision retries for {}",
+                            track.file_path
+                        )));
+                    }
+                    candidate = Uuid::new_v4();
+                }
             }
         }
-    }
+        resolved.unwrap_or(track.id)
+    };
+    let id = effective_uuid.to_string();
 
     sqlx::query(
         "INSERT INTO tracks (id, title, artist, album, album_artist, duration_ms, file_path, format, sample_rate, bit_depth, channels, artwork_id, genre, year, track_number, disc_number, content_hash, file_size, file_mtime_ns, created_at, updated_at)
@@ -5569,10 +5704,32 @@ pub async fn upsert_track_tx(
     .await?;
 
     // EX-01: Record change_journal entry inside the SAME SQLite transaction using the authoritative PK.
-    let stored_id = existing_id_for_path.as_deref().unwrap_or(&id);
-    record_change_tx(tx, "track", stored_id, "upsert", None).await?;
+    record_change_tx(tx, "track", &id, "upsert", None).await?;
 
-    Ok(())
+    Ok(effective_uuid)
+}
+
+pub async fn upsert_track_returning_id(pool: &SqlitePool, track: &Track) -> Result<Uuid, DbError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let stored_id = upsert_track_tx_returning_id(&mut tx, track).await?;
+    tx.commit().await?;
+    Ok(stored_id)
+}
+
+pub async fn upsert_tracks_returning_ids(
+    pool: &SqlitePool,
+    tracks: &[Track],
+) -> Result<Vec<Uuid>, DbError> {
+    if tracks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut ids = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        ids.push(upsert_track_tx_returning_id(&mut tx, track).await?);
+    }
+    tx.commit().await?;
+    Ok(ids)
 }
 
 pub async fn upsert_tracks(pool: &SqlitePool, tracks: &[Track]) -> Result<usize, DbError> {
@@ -5597,6 +5754,18 @@ pub async fn list_tracks(pool: &SqlitePool) -> Result<Vec<Track>, DbError> {
     let tracks = rows.iter().map(row_to_track).collect();
 
     Ok(tracks)
+}
+
+pub async fn list_tracks_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<Vec<Track>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, title, artist, album, album_artist, duration_ms, file_path, format, sample_rate, bit_depth, channels, artwork_id, genre, year, track_number, disc_number, content_hash, file_size, file_mtime_ns, starred, rating, starred_at, replaygain_track_gain, replaygain_track_peak, created_at, updated_at FROM tracks ORDER BY title ASC",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+
+    Ok(rows.iter().map(row_to_track).collect())
 }
 
 pub async fn search_tracks(pool: &SqlitePool, q: &str) -> Result<Vec<Track>, DbError> {
@@ -6083,6 +6252,55 @@ pub async fn get_all_tracks_manifest(
         .collect())
 }
 
+pub type ManifestTrackTuple = (
+    Uuid,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    String,
+);
+
+/// TC02: SQL-bounded manifest page + consistent total count inside a single read transaction
+/// (eliminates full-library `get_all_tracks_manifest` materialization on paginated Sync routes).
+pub async fn get_tracks_manifest_paged(
+    pool: &SqlitePool,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ManifestTrackTuple>, i64), DbError> {
+    let mut tx = pool.begin().await?;
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&mut *tx)
+        .await?;
+    let rows = sqlx::query(
+        "SELECT id, file_path, title, artist, album, duration_ms, artwork_id
+         FROM tracks ORDER BY file_path ASC LIMIT ? OFFSET ?",
+    )
+    .bind(limit.clamp(1, 5000))
+    .bind(offset.max(0))
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let items = rows
+        .iter()
+        .map(|r| {
+            let id = Uuid::parse_str(r.get::<&str, _>("id")).unwrap_or(Uuid::nil());
+            (
+                id,
+                r.get::<&str, _>("file_path").to_string(),
+                r.get::<Option<String>, _>("title"),
+                r.get::<Option<String>, _>("artist"),
+                r.get::<Option<String>, _>("album"),
+                r.get::<Option<i64>, _>("duration_ms"),
+                r.get::<Option<String>, _>("artwork_id").unwrap_or_default(),
+            )
+        })
+        .collect();
+    Ok((items, total))
+}
+
 pub async fn update_track(
     pool: &SqlitePool,
     id: &Uuid,
@@ -6090,6 +6308,7 @@ pub async fn update_track(
 ) -> Result<bool, DbError> {
     let id_str = id.to_string();
     let now = Utc::now().to_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let rows_affected = sqlx::query(
         "UPDATE tracks SET
@@ -6114,14 +6333,15 @@ pub async fn update_track(
     .bind(update.channels.map(|v| v as i64))
     .bind(&now)
     .bind(&id_str)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
 
     let affected = rows_affected > 0;
     if affected {
-        let _ = record_change(pool, "track", &id_str, "update", None).await;
+        record_change_tx(&mut tx, "track", &id_str, "update", None).await?;
     }
+    tx.commit().await?;
     Ok(affected)
 }
 
@@ -6342,8 +6562,17 @@ pub async fn list_expired_import_sessions(
     pool: &SqlitePool,
     cutoff: &str,
 ) -> Result<Vec<Uuid>, DbError> {
+    // LC-DEF-03 / TC03: Never expire sessions actively committing or with active/pending/reconciliation journal entries.
     let rows = sqlx::query(
-        "SELECT session_id FROM import_sessions WHERE expires_at < ? AND status NOT IN ('committed', 'completed', 'rolled_back', 'expired')",
+        "SELECT s.session_id
+         FROM import_sessions s
+         WHERE s.expires_at < ?
+           AND s.status NOT IN ('committing', 'committed', 'completed', 'rolled_back', 'expired')
+           AND NOT EXISTS (
+               SELECT 1 FROM import_file_journal j
+               WHERE j.session_id = s.session_id
+                 AND j.phase IN ('INTENT_RESERVED', 'TEMP_SYNCED', 'PUBLISH_INTENT', 'FILE_VISIBLE', 'INDEX_PENDING', 'RECONCILIATION_REQUIRED')
+           )",
     )
     .bind(cutoff)
     .fetch_all(pool)
@@ -6354,14 +6583,308 @@ pub async fn list_expired_import_sessions(
         .collect())
 }
 
-pub async fn expire_import_session(pool: &SqlitePool, session_id: &Uuid) -> Result<(), DbError> {
-    sqlx::query(
-        "UPDATE import_sessions SET status = 'expired', status_text = 'expired' WHERE session_id = ? AND status NOT IN ('committed', 'completed', 'rolled_back', 'expired')",
+pub async fn expire_import_session(pool: &SqlitePool, session_id: &Uuid) -> Result<bool, DbError> {
+    let res = sqlx::query(
+        "UPDATE import_sessions
+         SET status = 'expired', status_text = 'expired'
+         WHERE session_id = ?
+           AND status NOT IN ('committing', 'committed', 'completed', 'rolled_back', 'expired')
+           AND NOT EXISTS (
+               SELECT 1 FROM import_file_journal j
+               WHERE j.session_id = import_sessions.session_id
+                 AND j.phase IN ('INTENT_RESERVED', 'TEMP_SYNCED', 'PUBLISH_INTENT', 'FILE_VISIBLE', 'INDEX_PENDING', 'RECONCILIATION_REQUIRED')
+           )",
     )
     .bind(session_id.to_string())
     .execute(pool)
     .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportCommitClaim {
+    Claimed,
+    AlreadyCommitting,
+    AlreadyCommitted,
+    Closed(String),
+    NotFound,
+}
+
+/// LC-DEF-03 / TC03: Atomically claims an import session for commit via BEGIN IMMEDIATE CAS.
+/// Prevents double concurrent commits and commit-vs-rollback/expiry races.
+pub async fn try_claim_import_session_for_commit(
+    pool: &SqlitePool,
+    session_id: &Uuid,
+) -> Result<ImportCommitClaim, DbError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM import_sessions WHERE session_id = ?")
+            .bind(session_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(st) = status else {
+        tx.rollback().await?;
+        return Ok(ImportCommitClaim::NotFound);
+    };
+    let outcome = match st.as_str() {
+        "committed" | "completed" => ImportCommitClaim::AlreadyCommitted,
+        "committing" => ImportCommitClaim::AlreadyCommitting,
+        "rolled_back" | "expired" | "failed" => ImportCommitClaim::Closed(st),
+        _ => {
+            sqlx::query(
+                "UPDATE import_sessions
+                 SET status = 'committing', status_text = 'committing', error_message = NULL
+                 WHERE session_id = ?",
+            )
+            .bind(session_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+            ImportCommitClaim::Claimed
+        }
+    };
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ImportFileJournalRow {
+    pub id: i64,
+    pub session_id: String,
+    pub op_id: String,
+    pub filename: String,
+    pub staged_rel_path: String,
+    pub dest_path: String,
+    pub content_sha256: String,
+    pub byte_len: i64,
+    pub phase: String,
+    pub owned_device_inode: Option<String>,
+    pub reused_foreign: bool,
+    pub indexed_track_id: Option<String>,
+    pub error_code: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn row_to_import_file_journal(row: &sqlx::sqlite::SqliteRow) -> ImportFileJournalRow {
+    ImportFileJournalRow {
+        id: row.get("id"),
+        session_id: row.get("session_id"),
+        op_id: row.get("op_id"),
+        filename: row.get("filename"),
+        staged_rel_path: row.get("staged_rel_path"),
+        dest_path: row.get("dest_path"),
+        content_sha256: row.get("content_sha256"),
+        byte_len: row.get("byte_len"),
+        phase: row.get("phase"),
+        owned_device_inode: row.get("owned_device_inode"),
+        reused_foreign: row.get::<i64, _>("reused_foreign") != 0,
+        indexed_track_id: row.get("indexed_track_id"),
+        error_code: row.get("error_code"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_import_file_journal_entry(
+    pool: &SqlitePool,
+    session_id: &Uuid,
+    op_id: &str,
+    filename: &str,
+    staged_rel_path: &str,
+    dest_path: &str,
+    content_sha256: &str,
+    byte_len: i64,
+    phase: &str,
+    owned_device_inode: Option<&str>,
+    reused_foreign: bool,
+    error_code: Option<&str>,
+) -> Result<(), DbError> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO import_file_journal (
+            session_id, op_id, filename, staged_rel_path, dest_path,
+            content_sha256, byte_len, phase, owned_device_inode, reused_foreign,
+            error_code, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(op_id) DO UPDATE SET
+            phase = excluded.phase,
+            owned_device_inode = COALESCE(excluded.owned_device_inode, import_file_journal.owned_device_inode),
+            reused_foreign = excluded.reused_foreign,
+            error_code = excluded.error_code,
+            updated_at = excluded.updated_at",
+    )
+    .bind(session_id.to_string())
+    .bind(op_id)
+    .bind(filename)
+    .bind(staged_rel_path)
+    .bind(dest_path)
+    .bind(content_sha256)
+    .bind(byte_len)
+    .bind(phase)
+    .bind(owned_device_inode)
+    .bind(if reused_foreign { 1i64 } else { 0i64 })
+    .bind(error_code)
+    .bind(&now)
+    .bind(&now)
+    .execute(pool)
+    .await?;
     Ok(())
+}
+
+pub async fn update_import_file_journal_phase(
+    pool: &SqlitePool,
+    op_id: &str,
+    phase: &str,
+    owned_device_inode: Option<&str>,
+    reused_foreign: Option<bool>,
+    indexed_track_id: Option<&Uuid>,
+    error_code: Option<&str>,
+) -> Result<(), DbError> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE import_file_journal
+         SET phase = ?,
+             owned_device_inode = COALESCE(?, owned_device_inode),
+             reused_foreign = COALESCE(?, reused_foreign),
+             indexed_track_id = COALESCE(?, indexed_track_id),
+             error_code = ?,
+             updated_at = ?
+         WHERE op_id = ?",
+    )
+    .bind(phase)
+    .bind(owned_device_inode)
+    .bind(reused_foreign.map(|v| if v { 1i64 } else { 0i64 }))
+    .bind(indexed_track_id.map(|id| id.to_string()))
+    .bind(error_code)
+    .bind(&now)
+    .bind(op_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_import_file_journal_by_op(
+    pool: &SqlitePool,
+    op_id: &str,
+) -> Result<Option<ImportFileJournalRow>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, session_id, op_id, filename, staged_rel_path, dest_path, content_sha256,
+                byte_len, phase, owned_device_inode, reused_foreign, indexed_track_id, error_code,
+                created_at, updated_at
+         FROM import_file_journal WHERE op_id = ?",
+    )
+    .bind(op_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_import_file_journal))
+}
+
+pub async fn list_import_file_journal_for_session(
+    pool: &SqlitePool,
+    session_id: &Uuid,
+) -> Result<Vec<ImportFileJournalRow>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, session_id, op_id, filename, staged_rel_path, dest_path, content_sha256,
+                byte_len, phase, owned_device_inode, reused_foreign, indexed_track_id, error_code,
+                created_at, updated_at
+         FROM import_file_journal WHERE session_id = ? ORDER BY id ASC",
+    )
+    .bind(session_id.to_string())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_import_file_journal).collect())
+}
+
+pub async fn list_incomplete_import_journal_sessions(
+    pool: &SqlitePool,
+) -> Result<Vec<Uuid>, DbError> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT session_id FROM (
+             SELECT session_id FROM import_sessions WHERE status = 'committing'
+             UNION
+             SELECT session_id FROM import_file_journal
+             WHERE phase IN ('INTENT_RESERVED', 'TEMP_SYNCED', 'PUBLISH_INTENT', 'FILE_VISIBLE', 'INDEX_PENDING')
+         )",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|s| Uuid::parse_str(&s).ok())
+        .collect())
+}
+
+/// LC-DEF-03 / TC03: Atomically upserts all scanned tracks for an import session (preserving
+/// TC02 cross-root PK resolution), updates `import_file_journal` rows to `INDEXED`/`REUSED_EXISTING`
+/// with the authoritative `indexed_track_id`, and transitions `import_sessions` to `committed`
+/// inside a single `BEGIN IMMEDIATE` transaction.
+pub async fn commit_import_session_tracks_atomic(
+    pool: &SqlitePool,
+    session_id: &Uuid,
+    op_tracks: &[(String, bool, Track)],
+) -> Result<Vec<(String, Uuid)>, DbError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM import_sessions WHERE session_id = ?")
+            .bind(session_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+    match status.as_deref() {
+        Some("committing") => {}
+        Some("committed" | "completed") => {
+            tx.rollback().await?;
+            return Err(DbError::InvalidData(
+                "import session already committed".to_string(),
+            ));
+        }
+        Some(other) => {
+            tx.rollback().await?;
+            return Err(DbError::InvalidData(format!(
+                "import session in non-committing state: {other}"
+            )));
+        }
+        None => {
+            tx.rollback().await?;
+            return Err(DbError::InvalidData("import session not found".to_string()));
+        }
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let mut resolved = Vec::with_capacity(op_tracks.len());
+    for (op_id, reused_foreign, track) in op_tracks {
+        let resolved_id = upsert_track_tx_returning_id(&mut tx, track).await?;
+        let final_phase = if *reused_foreign {
+            "REUSED_EXISTING"
+        } else {
+            "INDEXED"
+        };
+        sqlx::query(
+            "UPDATE import_file_journal
+             SET phase = ?, indexed_track_id = ?, error_code = NULL, updated_at = ?
+             WHERE op_id = ? AND session_id = ?",
+        )
+        .bind(final_phase)
+        .bind(resolved_id.to_string())
+        .bind(&now)
+        .bind(op_id)
+        .bind(session_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        resolved.push((op_id.clone(), resolved_id));
+    }
+
+    sqlx::query(
+        "UPDATE import_sessions
+         SET status = 'committed', status_text = 'committed', error_message = NULL
+         WHERE session_id = ?",
+    )
+    .bind(session_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(resolved)
 }
 
 // --- Receiver functions ---
@@ -8981,6 +9504,35 @@ pub async fn update_episode_progress(
 
 // ── Mount Guard ─────────────────────────────────────────────────
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalDeltaStatus {
+    Continuation,
+    NoMore,
+    ResetRequired,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct JournalEntry {
+    pub seq: i64,
+    pub id: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub action: String,
+    pub diff_json: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct JournalDeltaPage {
+    pub status: JournalDeltaStatus,
+    pub entries: Vec<JournalEntry>,
+    pub next_seq: i64,
+    pub high_watermark_seq: i64,
+    pub last_reset_seq: i64,
+    pub min_retained_seq: i64,
+}
+
 pub async fn record_change_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     entity_type: &str,
@@ -8990,8 +9542,22 @@ pub async fn record_change_tx(
 ) -> Result<(), DbError> {
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
+    let is_reset = matches!(action, "delete_all" | "restore_reset");
+    let seq: i64 = sqlx::query_scalar(
+        "UPDATE change_journal_meta
+         SET next_seq = next_seq + 1,
+             last_reset_seq = CASE WHEN ?1 THEN next_seq ELSE last_reset_seq END,
+             updated_at = ?2
+         WHERE id = 1
+         RETURNING next_seq - 1",
+    )
+    .bind(is_reset)
+    .bind(&now)
+    .fetch_one(&mut **tx)
+    .await?;
+
     sqlx::query(
-        "INSERT INTO change_journal (id, entity_type, entity_id, action, diff_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO change_journal (id, entity_type, entity_id, action, diff_json, created_at, seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(entity_type)
@@ -8999,6 +9565,7 @@ pub async fn record_change_tx(
     .bind(action)
     .bind(diff_json)
     .bind(&now)
+    .bind(seq)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -9011,20 +9578,118 @@ pub async fn record_change(
     action: &str,
     diff_json: Option<&str>,
 ) -> Result<(), DbError> {
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
-    sqlx::query(
-        "INSERT INTO change_journal (id, entity_type, entity_id, action, diff_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&id)
-    .bind(entity_type)
-    .bind(entity_id)
-    .bind(action)
-    .bind(diff_json)
-    .bind(&now)
-    .execute(pool)
-    .await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    record_change_tx(&mut tx, entity_type, entity_id, action, diff_json).await?;
+    tx.commit().await?;
     Ok(())
+}
+
+/// TC02: Internal durable monotonic delta reader (`change_journal.seq`).
+///
+/// Never relies on SQLite `rowid` or non-unique timestamps; detects `delete_all`,
+/// `restore_reset`, compacted retention boundaries, and out-of-range future cursors
+/// deterministically by returning `JournalDeltaStatus::ResetRequired`.
+pub async fn read_journal_delta_since(
+    pool: &SqlitePool,
+    since_seq: i64,
+    limit: i64,
+) -> Result<JournalDeltaPage, DbError> {
+    let page_limit = limit.clamp(1, 500);
+    let mut tx = pool.begin().await?;
+    let (next_alloc, min_retained_seq, last_reset_seq): (i64, i64, i64) = sqlx::query_as(
+        "SELECT next_seq, min_retained_seq, last_reset_seq FROM change_journal_meta WHERE id = 1",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let high_watermark_seq = (next_alloc - 1).max(0);
+
+    let needs_reset = since_seq < 0
+        || since_seq > high_watermark_seq
+        || (last_reset_seq > 0 && since_seq < last_reset_seq)
+        || (since_seq > 0 && since_seq + 1 < min_retained_seq);
+
+    if needs_reset {
+        tx.commit().await?;
+        return Ok(JournalDeltaPage {
+            status: JournalDeltaStatus::ResetRequired,
+            entries: Vec::new(),
+            next_seq: high_watermark_seq,
+            high_watermark_seq,
+            last_reset_seq,
+            min_retained_seq,
+        });
+    }
+
+    let rows = sqlx::query(
+        "SELECT seq, id, entity_type, entity_id, action, diff_json, created_at
+         FROM change_journal
+         WHERE seq > ?
+         ORDER BY seq ASC
+         LIMIT ?",
+    )
+    .bind(since_seq)
+    .bind(page_limit + 1)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let mut entries: Vec<JournalEntry> = rows
+        .iter()
+        .map(|r| JournalEntry {
+            seq: r.get("seq"),
+            id: r.get("id"),
+            entity_type: r.get("entity_type"),
+            entity_id: r.get("entity_id"),
+            action: r.get("action"),
+            diff_json: r.get("diff_json"),
+            created_at: r.get("created_at"),
+        })
+        .collect();
+
+    let has_more = (entries.len() as i64) > page_limit;
+    if has_more {
+        entries.truncate(page_limit as usize);
+    }
+    let next_seq = entries.last().map(|e| e.seq).unwrap_or(since_seq);
+    let status = if has_more {
+        JournalDeltaStatus::Continuation
+    } else {
+        JournalDeltaStatus::NoMore
+    };
+
+    Ok(JournalDeltaPage {
+        status,
+        entries,
+        next_seq,
+        high_watermark_seq,
+        last_reset_seq,
+        min_retained_seq,
+    })
+}
+
+/// TC02: Retention pruner that preserves high-watermark and advances `min_retained_seq`
+/// atomically so older cursors receive `ResetRequired` instead of silent gaps.
+pub async fn prune_change_journal_before(
+    pool: &SqlitePool,
+    retain_from_seq: i64,
+) -> Result<u64, DbError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let res = sqlx::query("DELETE FROM change_journal WHERE seq < ?")
+        .bind(retain_from_seq)
+        .execute(&mut *tx)
+        .await?;
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE change_journal_meta
+         SET min_retained_seq = MAX(min_retained_seq, ?1), updated_at = ?2
+         WHERE id = 1",
+    )
+    .bind(retain_from_seq)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(res.rows_affected())
 }
 
 pub async fn check_mount_health(paths: &[std::path::PathBuf]) -> Vec<(String, String, String)> {

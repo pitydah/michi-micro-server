@@ -409,7 +409,7 @@
       "test_function": "test_sync_actions_contract",
       "auth": "protected",
       "auth_condition": null,
-      "frontend_handler": "syncPlaylist"
+      "frontend_handler": "qhOpenPlaylistComposerWithSongs"
     },
     "sync.peer_add": {
       "test_id": "WEBUI-ACT-SY-003",

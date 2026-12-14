@@ -743,7 +743,7 @@ def test_g202_16_18_19_20_real_backend_ro_upload_and_m01_library(browser):
                 [shutil.which("ffmpeg"), "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.2", "-c:a", "pcm_s16le", str(sample_upload)],
                 check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            page.evaluate("() => { showSection('settings'); switchSettingsTab('library'); }")
+            page.evaluate("() => { showSection('michilink'); qhFocusTransferUpload(); }")
             page.wait_for_timeout(150)
             page.set_input_files("#settings-file-input", str(sample_upload))
             page.locator("#qh-upload-submit").click()

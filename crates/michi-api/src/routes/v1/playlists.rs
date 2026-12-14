@@ -81,7 +81,7 @@ fn map_cas_error(
     }
 }
 
-fn check_playlist_resource(
+pub(crate) fn check_playlist_resource(
     principal: Option<&AuthenticatedPrincipal>,
     id: &Uuid,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
@@ -95,6 +95,38 @@ fn check_playlist_resource(
         }
     }
     Ok(())
+}
+
+/// TC01: Shared linearizable authorization + revocation barrier for ALL playlist mutations
+/// (v1, legacy `/api/playlists/*`, M3U import, share toggle, smart playlist, sync playlist).
+///
+/// Acquires the per-principal + global-policy read fence (`PublicationFence::lock_publish`)
+/// BEFORE revalidating the live DB ACL/revocation state so a confirmed revocation cannot race
+/// ahead of an already-admitted mutation.
+pub(crate) async fn authorize_playlist_mutation(
+    state: &AppState,
+    principal: Option<&AuthenticatedPrincipal>,
+    required_scope: AccessScope,
+    target_playlist: Option<&Uuid>,
+    require_unrestricted_for_create: bool,
+) -> Result<Option<crate::PublishFenceGuard>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(p) = principal else {
+        return Ok(None);
+    };
+    let guard = state.publication_fence.lock_publish(&p.principal_id).await;
+    let fresh =
+        crate::auth::revalidate_principal_at_mutation_boundary(state, p, required_scope).await?;
+    if let Some(id) = target_playlist {
+        check_playlist_resource(Some(&fresh), id)?;
+    }
+    if require_unrestricted_for_create && fresh.resources.playlists.is_some() && !fresh.is_admin() {
+        return Err(v1_error(
+            StatusCode::FORBIDDEN,
+            "RESOURCE_NOT_ALLOWED",
+            "resource-restricted playlist grant cannot create new playlists",
+        ));
+    }
+    Ok(Some(guard))
 }
 
 fn playlist_etag(id: &Uuid, version: i64) -> String {
@@ -248,6 +280,9 @@ pub async fn playlists_handler(
 pub struct CreatePlaylistBody {
     pub name: String,
     pub description: Option<String>,
+    /// TC01 / LC-04: Optional atomic initial tracks created inside a single DB transaction.
+    #[serde(default)]
+    pub track_ids: Option<Vec<Uuid>>,
 }
 
 pub async fn create_playlist_handler(
@@ -255,21 +290,6 @@ pub async fn create_playlist_handler(
     principal: Option<axum::extract::Extension<AuthenticatedPrincipal>>,
     Json(body): Json<CreatePlaylistBody>,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
-    if let Some(axum::extract::Extension(ref p)) = principal {
-        let fresh = crate::auth::revalidate_principal_at_mutation_boundary(
-            &state,
-            p,
-            AccessScope::PlaylistWrite,
-        )
-        .await?;
-        if fresh.resources.playlists.is_some() && !fresh.is_admin() {
-            return Err(v1_error(
-                StatusCode::FORBIDDEN,
-                "RESOURCE_NOT_ALLOWED",
-                "resource-restricted playlist grant cannot create new playlists",
-            ));
-        }
-    }
     if body.name.trim().is_empty() {
         return Err(v1_error(
             StatusCode::BAD_REQUEST,
@@ -277,24 +297,73 @@ pub async fn create_playlist_handler(
             "playlist name is required",
         ));
     }
+    let _fence = authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        AccessScope::PlaylistWrite,
+        None,
+        true,
+    )
+    .await?;
     let input = michi_core::PlaylistCreate {
         name: body.name.trim().to_string(),
         description: body.description,
     };
-    let playlist = michi_db::create_playlist(&state.db, &input, None)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
-    let version = michi_db::get_playlist_version(&state.db, &playlist.id)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(1);
+    let (playlist, version) = if let Some(ref tids) = body.track_ids {
+        if !tids.is_empty() {
+            let (pl, ver, _) = michi_db::create_playlist_with_tracks(&state.db, &input, None, tids)
+                .await
+                .map_err(|e| map_cas_error(e, &Uuid::nil()))?;
+            (pl, ver)
+        } else {
+            let pl = michi_db::create_playlist(&state.db, &input, None)
+                .await
+                .map_err(|e| {
+                    v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DATABASE_ERROR",
+                        &e.to_string(),
+                    )
+                })?;
+            let ver = michi_db::get_playlist_version(&state.db, &pl.id)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(1);
+            (pl, ver)
+        }
+    } else {
+        let pl = michi_db::create_playlist(&state.db, &input, None)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &e.to_string(),
+                )
+            })?;
+        let ver = michi_db::get_playlist_version(&state.db, &pl.id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(1);
+        (pl, ver)
+    };
+    drop(_fence);
+
+    let safe_tracks: Vec<serde_json::Value> = if playlist.track_count > 0 {
+        michi_db::get_playlist_tracks_paged(&state.db, &playlist.id, 500, 0)
+            .await
+            .map(|(rows, _)| {
+                rows.into_iter()
+                    .map(|(pt, t)| playlist_track_safe_json(&pt, t))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     let _ = state.tx.send(
         serde_json::json!({
             "type": "playlist_updated",
@@ -318,7 +387,7 @@ pub async fn create_playlist_handler(
             "name": playlist.name,
             "description": playlist.description,
             "track_count": playlist.track_count,
-            "tracks": [],
+            "tracks": safe_tracks,
             "updated_at": playlist.updated_at,
             "version": version,
         })),
@@ -412,16 +481,15 @@ pub async fn update_playlist_handler(
     headers: HeaderMap,
     Json(body): Json<UpdatePlaylistBody>,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
-    if let Some(axum::extract::Extension(ref p)) = principal {
-        let fresh = crate::auth::revalidate_principal_at_mutation_boundary(
-            &state,
-            p,
-            AccessScope::PlaylistWrite,
-        )
-        .await?;
-        check_playlist_resource(Some(&fresh), &id)?;
-    }
     let expected = parse_if_match_version(&headers, body.expected_version)?;
+    let _fence = authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        AccessScope::PlaylistWrite,
+        Some(&id),
+        false,
+    )
+    .await?;
 
     let name_ref = body.name.as_deref();
     let desc_ref = body.description.as_deref().map(Some);
@@ -429,6 +497,7 @@ pub async fn update_playlist_handler(
         michi_db::update_playlist_cas(&state.db, &id, expected, name_ref, desc_ref)
             .await
             .map_err(|e| map_cas_error(e, &id))?;
+    drop(_fence);
 
     // Emit event strictly POST-COMMIT (R3-A02)
     let _ = state.tx.send(
@@ -467,19 +536,19 @@ pub async fn delete_playlist_handler(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    if let Some(axum::extract::Extension(ref p)) = principal {
-        let fresh = crate::auth::revalidate_principal_at_mutation_boundary(
-            &state,
-            p,
-            AccessScope::PlaylistWrite,
-        )
-        .await?;
-        check_playlist_resource(Some(&fresh), &id)?;
-    }
     let expected = parse_if_match_version(&headers, None)?;
+    let _fence = authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        AccessScope::PlaylistWrite,
+        Some(&id),
+        false,
+    )
+    .await?;
     michi_db::delete_playlist_cas(&state.db, &id, expected)
         .await
         .map_err(|e| map_cas_error(e, &id))?;
+    drop(_fence);
 
     let _ = state.tx.send(
         serde_json::json!({
@@ -580,20 +649,20 @@ pub async fn replace_playlist_tracks_handler(
     headers: HeaderMap,
     Json(body): Json<ReplacePlaylistTracksBody>,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
-    if let Some(axum::extract::Extension(ref p)) = principal {
-        let fresh = crate::auth::revalidate_principal_at_mutation_boundary(
-            &state,
-            p,
-            AccessScope::PlaylistWrite,
-        )
-        .await?;
-        check_playlist_resource(Some(&fresh), &id)?;
-    }
     let expected = parse_if_match_version(&headers, body.expected_version)?;
+    let _fence = authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        AccessScope::PlaylistWrite,
+        Some(&id),
+        false,
+    )
+    .await?;
 
     let version = michi_db::replace_playlist_tracks_cas(&state.db, &id, expected, &body.track_ids)
         .await
         .map_err(|e| map_cas_error(e, &id))?;
+    drop(_fence);
 
     let playlist = michi_db::get_playlist(&state.db, &id)
         .await
@@ -651,20 +720,20 @@ pub async fn add_playlist_track_handler(
     Path((playlist_id, track_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
-    if let Some(axum::extract::Extension(ref p)) = principal {
-        let fresh = crate::auth::revalidate_principal_at_mutation_boundary(
-            &state,
-            p,
-            AccessScope::PlaylistWrite,
-        )
-        .await?;
-        check_playlist_resource(Some(&fresh), &playlist_id)?;
-    }
     let expected = parse_if_match_version(&headers, None)?;
+    let _fence = authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        AccessScope::PlaylistWrite,
+        Some(&playlist_id),
+        false,
+    )
+    .await?;
     let (pt, version) =
         michi_db::add_track_to_playlist_cas(&state.db, &playlist_id, &track_id, expected)
             .await
             .map_err(|e| map_cas_error(e, &playlist_id))?;
+    drop(_fence);
 
     let _ = state.tx.send(
         serde_json::json!({
@@ -697,20 +766,20 @@ pub async fn remove_playlist_track_handler(
     Path((playlist_id, track_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
-    if let Some(axum::extract::Extension(ref p)) = principal {
-        let fresh = crate::auth::revalidate_principal_at_mutation_boundary(
-            &state,
-            p,
-            AccessScope::PlaylistWrite,
-        )
-        .await?;
-        check_playlist_resource(Some(&fresh), &playlist_id)?;
-    }
     let expected = parse_if_match_version(&headers, None)?;
+    let _fence = authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        AccessScope::PlaylistWrite,
+        Some(&playlist_id),
+        false,
+    )
+    .await?;
     let (deleted, version) =
         michi_db::remove_playlist_entry_cas(&state.db, &playlist_id, &track_id, false, expected)
             .await
             .map_err(|e| map_cas_error(e, &playlist_id))?;
+    drop(_fence);
 
     if deleted {
         let _ = state.tx.send(
@@ -747,20 +816,20 @@ pub async fn remove_playlist_entry_handler(
     Path((playlist_id, entry_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
-    if let Some(axum::extract::Extension(ref p)) = principal {
-        let fresh = crate::auth::revalidate_principal_at_mutation_boundary(
-            &state,
-            p,
-            AccessScope::PlaylistWrite,
-        )
-        .await?;
-        check_playlist_resource(Some(&fresh), &playlist_id)?;
-    }
     let expected = parse_if_match_version(&headers, None)?;
+    let _fence = authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        AccessScope::PlaylistWrite,
+        Some(&playlist_id),
+        false,
+    )
+    .await?;
     let (deleted, version) =
         michi_db::remove_playlist_entry_cas(&state.db, &playlist_id, &entry_id, true, expected)
             .await
             .map_err(|e| map_cas_error(e, &playlist_id))?;
+    drop(_fence);
 
     if deleted {
         let _ = state.tx.send(
@@ -805,16 +874,15 @@ pub async fn reorder_playlist_tracks_handler(
     headers: HeaderMap,
     Json(body): Json<ReorderPlaylistBody>,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
-    if let Some(axum::extract::Extension(ref p)) = principal {
-        let fresh = crate::auth::revalidate_principal_at_mutation_boundary(
-            &state,
-            p,
-            AccessScope::PlaylistWrite,
-        )
-        .await?;
-        check_playlist_resource(Some(&fresh), &id)?;
-    }
     let expected = parse_if_match_version(&headers, body.expected_version)?;
+    let _fence = authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        AccessScope::PlaylistWrite,
+        Some(&id),
+        false,
+    )
+    .await?;
 
     let version = if let Some(ref eids) = body.entry_ids {
         michi_db::reorder_playlist_entries_cas(&state.db, &id, expected, eids)
@@ -825,6 +893,7 @@ pub async fn reorder_playlist_tracks_handler(
             .await
             .map_err(|e| map_cas_error(e, &id))?
     };
+    drop(_fence);
 
     let _ = state.tx.send(
         serde_json::json!({
@@ -1095,6 +1164,7 @@ pub struct SmartPlaylistBody {
 
 pub async fn smart_playlist_handler(
     State(state): State<AppState>,
+    principal: Option<axum::extract::Extension<AuthenticatedPrincipal>>,
     Json(body): Json<SmartPlaylistBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if body.name.trim().is_empty() {
@@ -1104,6 +1174,14 @@ pub async fn smart_playlist_handler(
             "playlist name is required",
         ));
     }
+    let _fence = authorize_playlist_mutation(
+        &state,
+        principal.as_ref().map(|p| &p.0),
+        AccessScope::PlaylistWrite,
+        None,
+        true,
+    )
+    .await?;
 
     let limit = body
         .params
@@ -1223,23 +1301,11 @@ pub async fn smart_playlist_handler(
         description: Some(format!("Smart playlist: {}", body.rule)),
     };
 
-    let playlist = michi_db::create_playlist(&state.db, &input, None)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
-
-    let version = if !track_ids.is_empty() {
-        michi_db::replace_playlist_tracks_cas(&state.db, &playlist.id, None, &track_ids)
+    let (playlist, version, tracks_added) =
+        michi_db::create_playlist_with_tracks(&state.db, &input, None, &track_ids)
             .await
-            .unwrap_or(1)
-    } else {
-        1
-    };
+            .map_err(|e| map_cas_error(e, &Uuid::nil()))?;
+    drop(_fence);
 
     let _ = state.tx.send(
         serde_json::json!({
@@ -1252,7 +1318,7 @@ pub async fn smart_playlist_handler(
 
     Ok(Json(serde_json::json!({
         "playlist": playlist_with_version_json(&playlist, version),
-        "tracks_added": track_ids.len(),
+        "tracks_added": tracks_added,
         "rule": body.rule,
         "version": version,
     })))

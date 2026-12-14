@@ -101,15 +101,16 @@ EXPECTED=json.loads(r'''{
       "playPause"
     ]
   ],
-  "show-section-settings-qh-find-navigate-library-settings-file-input": [
+  "qh-open-transfer-center-upload": [
     [
       "showSection",
-      "settings"
+      "michilink"
     ],
     [
-      "qhFindNavigate",
-      "library",
-      "#settings-file-input"
+      "loadTransferCenter"
+    ],
+    [
+      "qhFocusTransferUpload"
     ]
   ],
   "generate-home-enrollment-qr": [
@@ -147,15 +148,16 @@ EXPECTED=json.loads(r'''{
       "loadDiscoveryDiagnostics"
     ]
   ],
-  "show-section-settings-qh-find-navigate-library-sync-playlist-name": [
+  "qh-open-playlist-composer-songs": [
     [
       "showSection",
-      "settings"
+      "playlists"
     ],
     [
-      "qhFindNavigate",
-      "library",
-      "#sync-playlist-name"
+      "qhOpenPlaylistComposerWithSongs"
+    ],
+    [
+      "qhLoadPlaylistPicker"
     ]
   ],
   "create-smart-playlist": [
@@ -202,11 +204,6 @@ EXPECTED=json.loads(r'''{
   "qh-load-playlist-picker": [
     [
       "qhLoadPlaylistPicker"
-    ]
-  ],
-  "sync-playlist": [
-    [
-      "syncPlaylist"
     ]
   ],
   "qh-fill-handoff": [
@@ -407,7 +404,7 @@ def main():
         browser=p.chromium.launch(executable_path=os.environ.get('MICHI_CHROMIUM','/usr/bin/chromium'),args=['--no-sandbox'])
         page=browser.new_page();page.set_content(HTML);page.add_script_tag(content=stubs+registry+'\nqhBindStaticActions();qhBindStaticActions();')
         tested=page.evaluate('''expected=>{let n=0;for(const node of document.querySelectorAll('[data-qh-click]')){const key=node.dataset.qhClick;if(!Object.hasOwn(expected,key))continue;calls.length=0;node.dispatchEvent(new Event('click',{bubbles:false,cancelable:true}));if(JSON.stringify(calls)!==JSON.stringify(expected[key]))throw Error(key+' '+JSON.stringify(calls));n++;}return n;}''',EXPECTED)
-        assert tested==80,tested
+        assert tested==81,tested
         assert page.evaluate("()=>{const b=document.createElement('button');b.dataset.qhClick='constructor';document.body.append(b);qhBindStaticActions();calls.length=0;b.click();return calls.length===0;}")
         page.close()
         for width,theme in [(390,'dark'),(1440,'light')]:
@@ -421,5 +418,5 @@ def main():
             page.locator('#page-library .auth-required-gate button').click();assert page.evaluate('authOpens')==1
             page.close()
         browser.close()
-    print('PASS 80 migrated DOM dispatches; 3 negative validator checks; unknown key inert; 8 dynamic rating/auth assertions; fixed CSS type tokens')
+    print('PASS 81 migrated DOM dispatches; 3 negative validator checks; unknown key inert; 8 dynamic rating/auth assertions; fixed CSS type tokens')
 if __name__=='__main__':main()

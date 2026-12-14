@@ -6,7 +6,7 @@ Verifies the exact certified AMD64 container image over strict TLS (`curl --cace
 - `/test_pcm` -> 404 (no test API in release image)
 - `/static/app.js` strong ETag + conditional `If-None-Match` -> 304 Not Modified
 - Unauthenticated `/api/v1/tracks` -> 401 fail-closed
-- SQLite schema migration version == 60 with R4 keyset indexes
+- SQLite schema migration version == 61 with R4 keyset & LC-R6.1 journal indexes
 - AirCat Push into read-only `/music:ro` -> HTTP 202 `IMPORT_PENDING` (not published)
 - Explicit retry (`POST /api/v1/aircat/push/:id/retry` with `target_root_alias=import_0`) -> HTTP 200 `PUBLISHED`
 """
@@ -285,7 +285,7 @@ def main() -> int:
             if st_ret != 200 or ret_session.get("state") != "PUBLISHED":
                 raise SystemExit(f"FAIL: retry to import_0 expected 200 PUBLISHED, got {st_ret} {ret_json}")
 
-            # 7. Verify SQLite migration version == 60
+            # 7. Verify SQLite migration version == 61
             db_path = cfg / "michi.db"
             con = sqlite3.connect(str(db_path))
             try:
@@ -298,10 +298,12 @@ def main() -> int:
                 "idx_tracks_album_keyset_r4",
                 "idx_catalog_albums_keyset_r4",
                 "idx_aircat_push_journal_cursor",
+                "idx_change_journal_seq",
+                "idx_import_file_journal_session",
             }
             missing_idxs = sorted(required_idxs - idxs)
-            if max_ver != 60 or missing_idxs:
-                raise SystemExit(f"FAIL: expected schema 60 + R4 indexes, got {max_ver}, missing={missing_idxs}")
+            if max_ver != 61 or missing_idxs:
+                raise SystemExit(f"FAIL: expected schema 61 + R4/R6.1 indexes, got {max_ver}, missing={missing_idxs}")
 
             report = {
                 "schema": "michi.k22_r4.docker_smoke.v1",

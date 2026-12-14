@@ -229,10 +229,14 @@ const MichiAPI = {
   playlists() { return this.request('/api/v1/playlists'); },
   playlist(id) { return this.request('/api/v1/playlists/' + id); },
   playlistTracks(id) { return this.request('/api/v1/playlists/' + id + '/tracks'); },
-  createPlaylist(name, description) {
+  createPlaylist(name, description, trackIds) {
+    const body = { name, description };
+    if (Array.isArray(trackIds) && trackIds.length > 0) {
+      body.track_ids = trackIds;
+    }
     return this.request('/api/v1/playlists', {
       method: 'POST',
-      body: { name, description }
+      body
     });
   },
   updatePlaylist(id, name, description) {

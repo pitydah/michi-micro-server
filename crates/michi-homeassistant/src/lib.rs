@@ -1,13 +1,37 @@
-use std::sync::{OnceLock, RwLock};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use michi_config::Config;
-use michi_playback::{PlaybackEngineHandle, PlaybackLifecycle};
+use michi_playback::PlaybackEngineHandle;
 use rumqttc::{AsyncClient, MqttOptions, Packet, QoS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use tracing::{debug, error, info, warn};
+
+/// Typed Home Assistant MQTT playback commands routed through the server's unified
+/// musical command authority (LC-DEF-01 / TC05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HaPlaybackCommand {
+    PlayPause,
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Previous,
+    SetVolume(u8),
+}
+
+/// Port implemented by `michi-api`'s unified musical command authority so Home Assistant MQTT
+/// NEVER bypasses module gates, queue serialization, error propagation, or projection sync.
+pub trait HaPlaybackCommander: Send + Sync {
+    fn execute<'a>(
+        &'a self,
+        cmd: HaPlaybackCommand,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HaRuntimeStatus {
@@ -294,70 +318,48 @@ async fn publish_states(
     }
 }
 
-async fn handle_command(topic: &str, payload: &str, engine: &PlaybackEngineHandle) {
+/// Parses an incoming Home Assistant MQTT command topic/payload and delegates strictly to the
+/// unified musical command authority (LC-DEF-01 / TC05). Returns `Ok(())` ONLY when the authority
+/// confirms the transition; callers must NOT publish updated state on `Err`.
+pub async fn dispatch_ha_command(
+    topic: &str,
+    payload: &str,
+    commander: &dyn HaPlaybackCommander,
+) -> Result<(), String> {
     let cmd = topic.trim_start_matches("michi/").trim_end_matches("/cmd");
 
     info!("received HA MQTT command: {} (payload: '{}')", cmd, payload);
 
-    match cmd {
-        "play_pause" => {
-            if let Ok(snap) = engine.snapshot().await {
-                let is_flowing = matches!(
-                    snap.lifecycle,
-                    PlaybackLifecycle::AudioFlowing | PlaybackLifecycle::Playing
-                );
-                if is_flowing {
-                    if let Err(e) = engine.pause().await {
-                        warn!("HA play_pause -> pause error: {e}");
-                    }
-                } else if let Err(e) = engine.resume().await {
-                    warn!("HA play_pause -> resume error: {e}");
-                }
-            }
-        }
-        "play" => {
-            if let Err(e) = engine.resume().await {
-                warn!("HA play -> resume error: {e}");
-            }
-        }
-        "pause" => {
-            if let Err(e) = engine.pause().await {
-                warn!("HA pause error: {e}");
-            }
-        }
-        "stop" => {
-            if let Err(e) = engine.stop().await {
-                warn!("HA stop error: {e}");
-            }
-        }
-        "next_track" | "next" => {
-            if let Err(e) = engine.next().await {
-                warn!("HA next error: {e}");
-            }
-        }
-        "previous_track" | "previous" => {
-            if let Err(e) = engine.previous().await {
-                warn!("HA previous error: {e}");
-            }
-        }
+    let parsed = match cmd {
+        "play_pause" => HaPlaybackCommand::PlayPause,
+        "play" => HaPlaybackCommand::Play,
+        "pause" => HaPlaybackCommand::Pause,
+        "stop" => HaPlaybackCommand::Stop,
+        "next_track" | "next" => HaPlaybackCommand::Next,
+        "previous_track" | "previous" => HaPlaybackCommand::Previous,
         "volume_set" => {
             if let Ok(val) = payload.trim().parse::<f64>() {
-                let vol_u8 = (val.round() as u8).min(100);
-                if let Err(e) = engine.set_volume(vol_u8).await {
-                    warn!("HA volume_set error: {e}");
+                if !val.is_finite() || !(0.0..=100.0).contains(&val) {
+                    warn!("HA volume_set out of range: {}", payload);
+                    return Err(format!("invalid volume_set payload: {payload}"));
                 }
-            } else if let Ok(val) = payload.trim().parse::<u8>() {
-                if let Err(e) = engine.set_volume(val.min(100)).await {
-                    warn!("HA volume_set error: {e}");
-                }
+                HaPlaybackCommand::SetVolume((val.round() as u8).min(100))
             } else {
                 warn!("HA volume_set invalid payload: {}", payload);
+                return Err(format!("invalid volume_set payload: {payload}"));
             }
         }
         _ => {
             warn!("unknown HA command: {}", cmd);
+            return Err(format!("unknown HA command: {cmd}"));
         }
+    };
+
+    if let Err(e) = commander.execute(parsed).await {
+        warn!("HA command '{cmd}' rejected by playback authority: {e}");
+        return Err(e);
     }
+    Ok(())
 }
 
 async fn mqtt_connect(
@@ -461,7 +463,12 @@ impl MqttAckTracker {
     }
 }
 
-pub async fn run(config: Config, engine: PlaybackEngineHandle, db: SqlitePool) {
+pub async fn run(
+    config: Config,
+    engine: PlaybackEngineHandle,
+    db: SqlitePool,
+    commander: Arc<dyn HaPlaybackCommander>,
+) {
     let host = match std::env::var("MICHI_MQTT_HOST") {
         Ok(h) => h,
         Err(_) => {
@@ -544,12 +551,22 @@ pub async fn run(config: Config, engine: PlaybackEngineHandle, db: SqlitePool) {
                             payload.chars().take(100).collect::<String>()
                         );
                         if topic.starts_with("michi/") {
-                            handle_command(&topic, &payload, &engine).await;
-                            // Immediately enqueue updated states after command execution
-                            if let Err(e) = publish_states(&client, &engine, &db).await {
-                                warn!("failed to enqueue updated states after MQTT command: {e}");
+                            match dispatch_ha_command(&topic, &payload, commander.as_ref()).await {
+                                Ok(()) => {
+                                    // Publish updated MQTT states ONLY after the unified authority confirms execution.
+                                    if let Err(e) = publish_states(&client, &engine, &db).await {
+                                        warn!(
+                                            "failed to enqueue updated states after MQTT command: {e}"
+                                        );
+                                    }
+                                    last_state_publish = tokio::time::Instant::now();
+                                }
+                                Err(e) => {
+                                    warn!(
+                                        "skipping post-command MQTT state publish because command failed: {e}"
+                                    );
+                                }
                             }
-                            last_state_publish = tokio::time::Instant::now();
                         }
                     }
                     rumqttc::Event::Incoming(Packet::ConnAck(_)) => {
@@ -760,5 +777,66 @@ mod tests {
                 entity.object_id
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_tc05_dispatch_ha_command_routes_via_authority_and_propagates_errors() {
+        use std::sync::Mutex;
+
+        struct RecordingCommander {
+            received: Mutex<Vec<HaPlaybackCommand>>,
+            reject_next: Mutex<bool>,
+        }
+        impl HaPlaybackCommander for RecordingCommander {
+            fn execute<'a>(
+                &'a self,
+                cmd: HaPlaybackCommand,
+            ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+                Box::pin(async move {
+                    if *self.reject_next.lock().unwrap() {
+                        return Err("MODULE_DISABLED: playback disabled".to_string());
+                    }
+                    self.received.lock().unwrap().push(cmd);
+                    Ok(())
+                })
+            }
+        }
+
+        let cmdr = RecordingCommander {
+            received: Mutex::new(Vec::new()),
+            reject_next: Mutex::new(false),
+        };
+        dispatch_ha_command("michi/play_pause/cmd", "", &cmdr)
+            .await
+            .unwrap();
+        dispatch_ha_command("michi/volume_set/cmd", "73", &cmdr)
+            .await
+            .unwrap();
+        dispatch_ha_command("michi/next_track/cmd", "", &cmdr)
+            .await
+            .unwrap();
+        assert_eq!(
+            *cmdr.received.lock().unwrap(),
+            vec![
+                HaPlaybackCommand::PlayPause,
+                HaPlaybackCommand::SetVolume(73),
+                HaPlaybackCommand::Next
+            ]
+        );
+
+        // Out-of-range volume or unknown topic must be rejected
+        assert!(dispatch_ha_command("michi/volume_set/cmd", "150", &cmdr)
+            .await
+            .is_err());
+        assert!(dispatch_ha_command("michi/unknown/cmd", "", &cmdr)
+            .await
+            .is_err());
+
+        // Authority rejection must propagate (caller skips false state publish)
+        *cmdr.reject_next.lock().unwrap() = true;
+        let err = dispatch_ha_command("michi/pause/cmd", "", &cmdr)
+            .await
+            .unwrap_err();
+        assert!(err.contains("MODULE_DISABLED"));
     }
 }

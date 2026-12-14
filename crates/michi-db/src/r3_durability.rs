@@ -1916,18 +1916,28 @@ pub async fn index_published_aircat_track_atomic(
         }
         Uuid::parse_str(&existing_id).unwrap_or(track.id)
     } else {
-        // R6-E01: Guard against cross-root PK collision before inserting.
-        let existing_path_for_id: Option<String> =
-            sqlx::query_scalar("SELECT file_path FROM tracks WHERE id = ?")
-                .bind(track.id.to_string())
-                .fetch_optional(&mut *tx)
-                .await?;
-        if let Some(other_path) = existing_path_for_id {
-            if other_path != track.file_path {
-                return Err(DbError::InvalidData(format!(
-                    "REFUSING_TRACK_ID_COLLISION: id {} already belongs to {}",
-                    track.id, other_path
-                )));
+        // TC02 / R6-E01: Resolve legitimate cross-root PK collision (two distinct roots with same
+        // relative path) by assigning a unique persisted UUID instead of failing AirCat publication.
+        let mut resolved_track_id = track.id;
+        for attempt in 0..8 {
+            let cand_str = resolved_track_id.to_string();
+            let existing_path_for_id: Option<String> =
+                sqlx::query_scalar("SELECT file_path FROM tracks WHERE id = ?")
+                    .bind(&cand_str)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            match existing_path_for_id {
+                None => break,
+                Some(other_path) if other_path == track.file_path => break,
+                Some(_) => {
+                    if attempt == 7 {
+                        return Err(DbError::InvalidData(format!(
+                            "REFUSING_TRACK_ID_COLLISION: unable to allocate unique track_id for {}",
+                            track.file_path
+                        )));
+                    }
+                    resolved_track_id = Uuid::new_v4();
+                }
             }
         }
         let (album_id, legacy_alias_id, release_key, album_title, album_artist_eff) =
@@ -1944,7 +1954,7 @@ pub async fn index_published_aircat_track_atomic(
                 disc_number, content_hash, file_size, file_mtime_ns, created_at, updated_at, album_id
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(track.id.to_string())
+        .bind(resolved_track_id.to_string())
         .bind(&track.title)
         .bind(&track.artist)
         .bind(&track.album)
@@ -1980,7 +1990,7 @@ pub async fn index_published_aircat_track_atomic(
         )
         .await?;
 
-        track.id
+        resolved_track_id
     };
 
     let track_id_str = final_track_id.to_string();
