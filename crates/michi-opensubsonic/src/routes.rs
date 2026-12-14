@@ -7,11 +7,23 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::auth::check_auth;
 use crate::errors;
 use crate::models::{json_err, json_ok, SubsonicQuery, SubsonicResponse};
+
+/// Port delegating OpenSubsonic `startScan` strictly to the server's unified `ScanCoordinator`
+/// (LC-DEF-04 / TC06 — eliminates OpenSubsonic's independent scan/reconcile task).
+pub trait ScanTrigger: Send + Sync {
+    /// Triggers an asynchronous library scan via `ScanCoordinator`.
+    /// Returns `Ok(true)` if a new scan was started, `Ok(false)` if one was already running
+    /// (with a coalesced follow-up scheduled).
+    fn trigger_scan(&self) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + '_>>;
+}
 
 #[derive(Clone, Default)]
 pub struct ScanStatusProvider {
@@ -28,6 +40,7 @@ pub struct OsAppState {
     pub auth_password: Option<String>,
     pub auth_enabled: bool,
     pub scan_status: ScanStatusProvider,
+    pub scan_trigger: Option<Arc<dyn ScanTrigger>>,
 }
 
 pub fn router(state: OsAppState) -> Router {
@@ -305,14 +318,13 @@ async fn stream(
         .map_err(|e| json_err(errors::GENERIC, &format!("db error: {e}")))?
         .ok_or_else(|| json_err(errors::NOT_FOUND, "track not found"))?;
 
-    let (path, _file) = michi_streaming::open_track_file_async(&state.music_paths, &track)
+    // LC-20 / TC06: Reuse the single safely-opened tokio::fs::File handle from michi_streaming
+    // directly (eliminating double open and TOCTOU path re-open).
+    let (_path, mut file) = michi_streaming::open_track_file_async(&state.music_paths, &track)
         .await
         .map_err(|_| json_err(errors::NOT_FOUND, "file not found"))?;
 
     let mime = track.format.mime_type();
-    let mut file = tokio::fs::File::open(&path)
-        .await
-        .map_err(|_| json_err(errors::GENERIC, "cannot open file"))?;
 
     let file_size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
 
@@ -372,13 +384,10 @@ async fn download(
         .map_err(|e| json_err(errors::GENERIC, &format!("db error: {e}")))?
         .ok_or_else(|| json_err(errors::NOT_FOUND, "track not found"))?;
 
-    let (path, _file) = michi_streaming::open_track_file_async(&state.music_paths, &track)
+    // LC-20 / TC06: Reuse the single safely-opened tokio::fs::File handle directly.
+    let (_path, file) = michi_streaming::open_track_file_async(&state.music_paths, &track)
         .await
         .map_err(|_| json_err(errors::NOT_FOUND, "file not found"))?;
-
-    let file = tokio::fs::File::open(&path)
-        .await
-        .map_err(|_| json_err(errors::GENERIC, "cannot open file"))?;
 
     let file_size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
     let filename = format!("{}.{}", track.id, track.format.as_str());
@@ -660,63 +669,30 @@ async fn start_scan(
     Query(query): Query<SubsonicQuery>,
 ) -> Result<Json<SubsonicResponse>, (StatusCode, Json<SubsonicResponse>)> {
     check_auth(&state, &query).await?;
-    let music_paths = state.music_paths.clone();
-    let db = state.db.clone();
-    let scan_status = state.scan_status.clone();
 
-    let acquired = scan_status
-        .scanning
-        .compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-        )
-        .is_ok();
+    // LC-DEF-04 / TC06: Delegate strictly to the server's unified ScanCoordinator (zero independent scanner task).
+    let Some(trigger) = state.scan_trigger.as_ref() else {
+        return Err(json_err(
+            errors::GENERIC,
+            "scan coordinator trigger is not configured",
+        ));
+    };
+    let started = trigger
+        .trigger_scan()
+        .await
+        .map_err(|e| json_err(errors::GENERIC, &format!("failed to start scan: {e}")))?;
 
-    if !acquired {
-        let count = michi_db::count_tracks(&state.db).await.unwrap_or(0);
+    let current_count = michi_db::count_tracks(&state.db).await.unwrap_or(0);
+    if !started {
         return Ok(json_ok(Some(json!({
             "scanStatus": {
                 "scanning": true,
-                "count": count,
+                "count": current_count,
                 "alreadyRunning": true
             }
         }))));
     }
 
-    tokio::spawn(async move {
-        // LC-19: Root-aware mount-safe scan & reconciliation (never deletes catalog rows on missing mount).
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let mut total_count = 0u64;
-        for root in &music_paths {
-            let probe = root.clone();
-            let available = tokio::task::spawn_blocking(move || std::fs::read_dir(&probe).is_ok())
-                .await
-                .unwrap_or(false);
-            if !available {
-                let _ = michi_db::update_mount_state(
-                    &db,
-                    &root.display().to_string(),
-                    "unavailable",
-                    "root unavailable during OpenSubsonic scan",
-                )
-                .await;
-                continue;
-            }
-            let scan_res = michi_scanner::scan_root_cancellable(root, cancel.clone()).await;
-            total_count = total_count.saturating_add(scan_res.tracks().len() as u64);
-            let _ = michi_scanner::reconcile_root(&db, root, &scan_res, &cancel).await;
-        }
-        scan_status
-            .last_scan_count
-            .store(total_count, std::sync::atomic::Ordering::SeqCst);
-        scan_status
-            .scanning
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-    });
-
-    let current_count = michi_db::count_tracks(&state.db).await.unwrap_or(0);
     Ok(json_ok(Some(json!({
         "scanStatus": {
             "scanning": true,

@@ -162,8 +162,85 @@ pub struct AppState {
     /// Dedicated 32-byte server-local HMAC-SHA256 key for authenticating opaque pagination
     /// cursors (`cur2_*`), strictly isolated from Home/Link Ed25519 identity keys (R4-B02).
     pub cursor_hmac_key: Arc<[u8; 32]>,
-    /// Unified root-aware library scan coordinator shared across legacy, v1, jobs, and OpenSubsonic (LC-19).
+    /// Unified root-aware library scan coordinator shared across all 6 scan inputs (LC-19 / TC06).
     pub scan_coordinator: Arc<scan_coordinator::ScanCoordinator>,
+    /// Honest runtime health metrics for outbound sync peer workers (R6-E04 / TC06).
+    pub sync_peer_health: Arc<SyncPeerHealth>,
+}
+
+/// Real sync peer connection health state used by the server watchdog (R6-E04 / TC06).
+/// Never infers sync health from local WebSocket subscriber counts.
+#[derive(Debug, Default)]
+pub struct SyncPeerHealth {
+    configured_peers: std::sync::atomic::AtomicUsize,
+    connected_peers: std::sync::atomic::AtomicUsize,
+    consecutive_failures: std::sync::atomic::AtomicU64,
+    last_error: std::sync::RwLock<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncPeerHealthSnapshot {
+    pub configured_peers: usize,
+    pub connected_peers: usize,
+    pub consecutive_failures: u64,
+    pub last_error: Option<String>,
+}
+
+impl SyncPeerHealth {
+    pub fn new(configured_peers: usize) -> Self {
+        Self {
+            configured_peers: std::sync::atomic::AtomicUsize::new(configured_peers),
+            connected_peers: std::sync::atomic::AtomicUsize::new(0),
+            consecutive_failures: std::sync::atomic::AtomicU64::new(0),
+            last_error: std::sync::RwLock::new(None),
+        }
+    }
+
+    pub fn set_configured_peers(&self, count: usize) {
+        self.configured_peers
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn on_peer_connected(&self) {
+        self.connected_peers
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.consecutive_failures
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut err) = self.last_error.write() {
+            *err = None;
+        }
+    }
+
+    pub fn on_peer_disconnected(&self) {
+        let _ = self.connected_peers.fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |cur| Some(cur.saturating_sub(1)),
+        );
+    }
+
+    pub fn on_peer_failure(&self, reason: impl Into<String>) {
+        self.consecutive_failures
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut err) = self.last_error.write() {
+            *err = Some(reason.into());
+        }
+    }
+
+    pub fn snapshot(&self) -> SyncPeerHealthSnapshot {
+        SyncPeerHealthSnapshot {
+            configured_peers: self
+                .configured_peers
+                .load(std::sync::atomic::Ordering::SeqCst),
+            connected_peers: self
+                .connected_peers
+                .load(std::sync::atomic::Ordering::SeqCst),
+            consecutive_failures: self
+                .consecutive_failures
+                .load(std::sync::atomic::Ordering::SeqCst),
+            last_error: self.last_error.read().ok().and_then(|g| g.clone()),
+        }
+    }
 }
 
 /// Linearizable revocation/publication fence (R4-A04).
@@ -1972,6 +2049,7 @@ impl AppState {
         };
 
         let config_path_for_hmac = config.config_path.clone();
+        let sync_peers_count = config.sync_peers.len();
         let state = Self {
             config,
             db,
@@ -2019,6 +2097,7 @@ impl AppState {
             publication_fence: Arc::new(PublicationFence::new()),
             cursor_hmac_key: Arc::new(load_or_create_cursor_hmac_key(&config_path_for_hmac)),
             scan_coordinator: Arc::new(scan_coordinator::ScanCoordinator::new()),
+            sync_peer_health: Arc::new(SyncPeerHealth::new(sync_peers_count)),
         };
 
         state.spawn_background_tasks();
@@ -2130,14 +2209,14 @@ impl AppState {
             }
         }));
 
-        // Daily library integrity & reconciliation cron (solo si scan habilitado)
-
+        // Daily library integrity & reconciliation cron — routed strictly via unified ScanCoordinator (LC-DEF-04 / TC06)
         let integrity_db = db.clone();
         let integrity_paths = self.config.music_paths.clone();
-        let integrity_profile = self.config.resource_profile;
         let integrity_shutdown = shutdown.clone();
         let integrity_dm = dm.clone();
         let integrity_tokens = self.module_tokens.clone();
+        let integrity_coord = self.scan_coordinator.clone();
+        let integrity_tx = self.tx.clone();
         self.track_task(tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(86400));
             interval.tick().await;
@@ -2157,23 +2236,17 @@ impl AppState {
                         if current_cancel.is_cancelled() {
                             continue;
                         }
-                        let _concurrency = integrity_profile.scan_concurrency();
-                        for path in &integrity_paths {
-                            if current_cancel.is_cancelled() {
-                                break;
-                            }
-                            let scan_res = michi_scanner::scan_root_cancellable(
-                                path,
-                                current_cancel.clone(),
-                            )
-                            .await;
-                            let _ = michi_scanner::reconcile_root(
+                        if let Err(e) = integrity_coord
+                            .run_library_scan(
                                 &integrity_db,
-                                path,
-                                &scan_res,
-                                &current_cancel,
+                                &integrity_paths,
+                                current_cancel,
+                                Some(&integrity_tx),
+                                None,
                             )
-                            .await;
+                            .await
+                        {
+                            warn!(error = %e, "daily integrity scan via ScanCoordinator failed");
                         }
                     }
                 }
@@ -2181,12 +2254,14 @@ impl AppState {
             info!("integrity cron stopped");
         }));
 
-        // Inotify file system watcher (respeta módulo scan con re-habilitación dinámica)
+        // Inotify file system watcher (respeta módulo scan con re-habilitación dinámica via ScanCoordinator)
         let watch_paths = self.config.music_paths.clone();
         let watch_db = db.clone();
         let watch_shutdown = shutdown.clone();
         let watch_dm = dm.clone();
         let watch_tokens = self.module_tokens.clone();
+        let watch_coord = self.scan_coordinator.clone();
+        let watch_tx = self.tx.clone();
         self.track_task(tokio::spawn(async move {
             if !watch_paths.is_empty() {
                 let watcher = michi_scanner::watcher::LibraryWatcher::new(
@@ -2220,24 +2295,19 @@ impl AppState {
                     } else {
                         if was_disabled {
                             info!(
-                                "scan module re-enabled; reconciling library roots with filesystem"
+                                "scan module re-enabled; reconciling library roots via ScanCoordinator"
                             );
-                            for path in &watch_paths {
-                                if current_cancel.is_cancelled() {
-                                    break;
-                                }
-                                let scan_res = michi_scanner::scan_root_cancellable(
-                                    path,
-                                    current_cancel.clone(),
-                                )
-                                .await;
-                                let _ = michi_scanner::reconcile_root(
+                            if let Err(e) = watch_coord
+                                .run_library_scan(
                                     &watch_db,
-                                    path,
-                                    &scan_res,
-                                    &current_cancel,
+                                    &watch_paths,
+                                    current_cancel.clone(),
+                                    Some(&watch_tx),
+                                    None,
                                 )
-                                .await;
+                                .await
+                            {
+                                warn!(error = %e, "watcher re-enable reconciliation failed");
                             }
                             was_disabled = false;
                         }
@@ -2991,6 +3061,7 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
                                     };
                                     if identified {
                                         attempt = 0;
+                                        peer_state.sync_peer_health.on_peer_connected();
                                         let send = async move {
                                             loop {
                                                 tokio::select! {
@@ -3057,19 +3128,26 @@ pub fn start_sync_peers(state: &AppState, cancel_token: CancellationToken) {
                                             }
                                         };
                                         wait_sync_peer_io(send, receive, &peer_shutdown, &peer_cancel).await;
+                                        peer_state.sync_peer_health.on_peer_disconnected();
                                     } else {
+                                        peer_state.sync_peer_health.on_peer_failure("sync peer identification failed");
                                         warn!("Sync peer identification could not be sent");
                                     }
                                 }
                                 Ok(Err(e)) => {
                                     // Do not log a handshake response, headers or credentials.
                                     if let tokio_tungstenite::tungstenite::Error::Http(response) = &e {
+                                        peer_state.sync_peer_health.on_peer_failure(format!("handshake rejected HTTP {}", response.status().as_u16()));
                                         warn!(status = response.status().as_u16(), "Sync peer handshake rejected");
                                     } else {
+                                        peer_state.sync_peer_health.on_peer_failure("transport or TLS verification failed");
                                         warn!("Sync peer connection failed (transport or TLS verification)");
                                     }
                                 }
-                                Err(_) => warn!("Sync peer connection timed out"),
+                                Err(_) => {
+                                    peer_state.sync_peer_health.on_peer_failure("connection timed out");
+                                    warn!("Sync peer connection timed out");
+                                }
                             }
 
                             attempt += 1;

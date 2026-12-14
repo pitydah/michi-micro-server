@@ -174,7 +174,8 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
         tracing::error!("runtime bootstrap failed: {}", e);
     }
 
-    // R6-E04: Real Sync watchdog reflecting live disabled_modules, runtime error state, and configured peers.
+    // R6-E04 / TC06: Real Sync watchdog reflecting live disabled_modules, runtime errors, and actual
+    // peer connectivity (NEVER infers healthy sync from local WebSocket subscriber counts).
     let sync_h = sync_health.clone();
     let sync_state = state.clone();
     tokio::spawn(async move {
@@ -195,11 +196,16 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
                 sync_h.set_state(WorkerState::Failed).await;
                 continue;
             }
-            if sync_state.config.sync_peers.is_empty() && sync_state.sync_tx.receiver_count() == 0 {
+            let peer_snap = sync_state.sync_peer_health.snapshot();
+            if peer_snap.configured_peers == 0 {
                 sync_h.set_state(WorkerState::Idle).await;
-            } else {
+            } else if peer_snap.connected_peers > 0 {
                 sync_h.set_state(WorkerState::Running).await;
                 sync_h.tick().await;
+            } else if peer_snap.consecutive_failures > 0 {
+                sync_h.set_state(WorkerState::Failed).await;
+            } else {
+                sync_h.set_state(WorkerState::Idle).await;
             }
         }
     });
@@ -242,6 +248,9 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
                     scanning,
                     last_scan_count,
                 },
+                scan_trigger: Some(std::sync::Arc::new(
+                    michi_api::scan_coordinator::AppStateScanTrigger::new(state.clone()),
+                )),
             });
         info!("OpenSubsonic compatibility API enabled at /rest/*");
         app.merge(os_router)

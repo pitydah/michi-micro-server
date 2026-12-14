@@ -2882,3 +2882,152 @@ async fn test_tc05_unified_playback_command_authority_legacy_ha_rooms_and_revoca
         "TC05: revoked principal must not mutate playback engine"
     );
 }
+
+/// TC06 — LC-DEF-04 / LC-19 / LC-20 / R6-E04:
+/// Proves:
+/// 1) 6 concurrent scan callers coalesce into bounded passes (<= 2 total passes, NEVER N redundant scans);
+/// 2) RAII `ActiveScanGuard` always resets `is_scanning() == false` even if a scan future is aborted mid-flight;
+/// 3) OpenSubsonic `startScan` delegates strictly to `AppStateScanTrigger` -> `state.scan_coordinator`
+///    and respects disabled `scan` module fail-closed;
+/// 4) Missing/unavailable mount never deletes existing catalog tracks;
+/// 5) `SyncPeerHealth` tracks real peer connectivity vs failures (never using subscriber count).
+#[tokio::test]
+async fn test_tc06_unified_scan_coordinator_coalescing_raii_opensubsonic_trigger_and_sync_health() {
+    use michi_opensubsonic::routes::ScanTrigger;
+
+    let (_app, state, _, _, _) = make_auth_app().await;
+    let music_root = state.config.music_paths[0].clone();
+
+    // Seed a real WAV file in music_root
+    let wav_path = music_root.join("tc06_scan_song.wav");
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&36u32.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&44100u32.to_le_bytes());
+    wav.extend_from_slice(&88200u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&0u32.to_le_bytes());
+    std::fs::write(&wav_path, &wav).unwrap();
+
+    // 1. Concurrent 6-caller storm coalesces into at most 2 passes (ZERO redundant per-waiter scans!)
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let futs: Vec<_> = (0..6)
+        .map(|_| {
+            let coord = state.scan_coordinator.clone();
+            let db = state.db.clone();
+            let paths = state.config.music_paths.clone();
+            let c = cancel.clone();
+            async move { coord.run_library_scan(&db, &paths, c, None, None).await }
+        })
+        .collect();
+    let results = futures_util::future::join_all(futs).await;
+    for res in &results {
+        let out = res.as_ref().expect("coalesced scan must succeed");
+        assert!(!out.cancelled);
+        assert_eq!(out.scanned, 1);
+    }
+    let passes = state.scan_coordinator.total_passes_executed();
+    assert!(
+        (1..=2).contains(&passes),
+        "TC06: 6 concurrent scan callers must coalesce into 1-2 passes (got {passes})"
+    );
+    assert!(
+        !state.scan_coordinator.is_scanning(),
+        "TC06: scanning flag must be false after completion"
+    );
+
+    // 2. Aborting an in-flight scan future MUST release ActiveScanGuard cleanly (never wedged!)
+    let abort_coord = state.scan_coordinator.clone();
+    let abort_db = state.db.clone();
+    let abort_paths = state.config.music_paths.clone();
+    let handle = tokio::spawn(async move {
+        let _ = abort_coord
+            .run_library_scan(
+                &abort_db,
+                &abort_paths,
+                tokio_util::sync::CancellationToken::new(),
+                None,
+                None,
+            )
+            .await;
+    });
+    handle.abort();
+    let _ = handle.await;
+    assert!(
+        !state.scan_coordinator.is_scanning(),
+        "TC06: aborted scan must release RAII ActiveScanGuard cleanly"
+    );
+
+    // 3. OpenSubsonic AppStateScanTrigger delegates to ScanCoordinator and respects disabled `scan` module
+    let trigger = michi_api::scan_coordinator::AppStateScanTrigger::new(state.clone());
+    state
+        .disabled_modules
+        .write()
+        .await
+        .insert("scan".to_string());
+    assert!(
+        trigger.trigger_scan().await.is_err(),
+        "TC06: OpenSubsonic scan trigger must fail closed when scan module is disabled"
+    );
+    state.disabled_modules.write().await.remove("scan");
+
+    let before_os_passes = state.scan_coordinator.total_passes_executed();
+    let started = trigger
+        .trigger_scan()
+        .await
+        .expect("OpenSubsonic scan trigger must succeed");
+    assert!(started);
+    // Wait briefly for background coordinator pass to complete
+    for _ in 0..40 {
+        if state.scan_coordinator.total_passes_executed() > before_os_passes
+            && !state.scan_coordinator.is_scanning()
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        state.scan_coordinator.total_passes_executed() > before_os_passes,
+        "TC06: OpenSubsonic startScan must execute through ScanCoordinator"
+    );
+
+    // 4. Mount guard: missing/unmounted root NEVER deletes existing catalog tracks!
+    let missing_root = music_root.join("nonexistent_offline_mount");
+    let out_missing = state
+        .scan_coordinator
+        .run_library_scan(
+            &state.db,
+            &[missing_root],
+            tokio_util::sync::CancellationToken::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out_missing.skipped_unavailable_roots, 1);
+    assert_eq!(
+        michi_db::count_tracks(&state.db).await.unwrap(),
+        1,
+        "TC06: unavailable mount must preserve existing catalog rows"
+    );
+
+    // 5. Honest SyncPeerHealth transitions (unconfigured idle vs connected vs unreachable failure)
+    let health = michi_api::SyncPeerHealth::new(0);
+    assert_eq!(health.snapshot().configured_peers, 0);
+    assert_eq!(health.snapshot().connected_peers, 0);
+    health.set_configured_peers(1);
+    health.on_peer_failure("connection refused");
+    assert_eq!(health.snapshot().consecutive_failures, 1);
+    assert_eq!(health.snapshot().connected_peers, 0);
+    health.on_peer_connected();
+    assert_eq!(health.snapshot().connected_peers, 1);
+    assert_eq!(health.snapshot().consecutive_failures, 0);
+    health.on_peer_disconnected();
+    assert_eq!(health.snapshot().connected_peers, 0);
+}

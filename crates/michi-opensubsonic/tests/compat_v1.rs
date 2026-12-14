@@ -52,6 +52,28 @@ async fn setup_test_env() -> (axum::Router, sqlx::SqlitePool, ScanStatusProvider
         .await
         .unwrap();
 
+    struct MockScanTrigger {
+        scanning: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl michi_opensubsonic::routes::ScanTrigger for MockScanTrigger {
+        fn trigger_scan(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send + '_>>
+        {
+            Box::pin(async move {
+                Ok(self
+                    .scanning
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                    )
+                    .is_ok())
+            })
+        }
+    }
+
     let scan_status = ScanStatusProvider::default();
     let state = OsAppState {
         db: pool.clone(),
@@ -61,6 +83,9 @@ async fn setup_test_env() -> (axum::Router, sqlx::SqlitePool, ScanStatusProvider
         auth_password: Some("secret123".to_string()),
         auth_enabled: true,
         scan_status: scan_status.clone(),
+        scan_trigger: Some(std::sync::Arc::new(MockScanTrigger {
+            scanning: scan_status.scanning.clone(),
+        })),
     };
 
     let app = router(state);
