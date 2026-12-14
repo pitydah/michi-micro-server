@@ -1341,6 +1341,17 @@ pub async fn disable_share_handler(
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/shared/{code}",
+    tag = "Playlists",
+    params(("code" = String, Path, description = "Public playlist share code")),
+    responses(
+        (status = 200, description = "Shared playlist (minimal public DTO)", body = SharedPlaylist),
+        (status = 404, description = "Share code not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    )
+)]
 pub async fn shared_playlist_handler(
     State(state): State<AppState>,
     Path(code): Path<String>,

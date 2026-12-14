@@ -1336,3 +1336,134 @@ async fn test_p5_lc09_atomic_sync_pairing_single_use_under_concurrency() {
         "LC-09: atomic confirm must register exactly one sync_devices row"
     );
 }
+
+/// P6 — LC-14, LC-15, LC-12:
+/// 1. `MichiClient` communicates cleanly against live `/api/v1/*` endpoints and deserializes
+///    `SafeTrack` (zero `file_path`) across tracks, search, single track, albums, and playlists.
+/// 2. `/api-docs/openapi.json` publishes `SafeTrack` / `SharedTrack` (never raw `Track` or
+///    `file_path`) and documents share endpoints accurately.
+#[tokio::test]
+async fn test_p6_sdk_v1_roundtrip_and_openapi_safe_schemas() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let tid = seed_track(&state.db, "/music/p6_sdk_track.flac", "P6 SDK Track").await;
+
+    // 1. Verify OpenAPI JSON schema safety (LC-15 & LC-12)
+    let mut oa_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api-docs/openapi.json")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    oa_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            45123,
+        ))));
+    let oa_resp = app.clone().oneshot(oa_req).await.unwrap();
+    assert_eq!(oa_resp.status(), StatusCode::OK);
+    let oa_bytes = axum::body::to_bytes(oa_resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    let oa: Value = serde_json::from_slice(&oa_bytes).unwrap();
+    let schemas = oa["components"]["schemas"].as_object().unwrap();
+    assert!(
+        schemas.contains_key("SafeTrack"),
+        "LC-15: OpenAPI must document SafeTrack"
+    );
+    assert!(
+        schemas.contains_key("SharedTrack"),
+        "LC-15: OpenAPI must document SharedTrack"
+    );
+    assert!(
+        !schemas.contains_key("Track"),
+        "LC-15: OpenAPI must not expose raw internal Track schema"
+    );
+    for key in ["SafeTrack", "SharedTrack"] {
+        let props = schemas[key]["properties"].as_object().unwrap();
+        assert!(
+            !props.contains_key("file_path"),
+            "LC-15: {key} OpenAPI schema must never expose file_path"
+        );
+        assert!(
+            !props.contains_key("content_hash"),
+            "LC-15: {key} OpenAPI schema must never expose content_hash"
+        );
+    }
+    let paths = oa["paths"].as_object().unwrap();
+    assert!(
+        paths.contains_key("/api/playlists/{id}/share") && paths.contains_key("/api/shared/{code}"),
+        "LC-15: OpenAPI must document share endpoints"
+    );
+
+    // 2. Bind ephemeral HTTP server and exercise real MichiClient against /api/v1/*
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+
+    // Seed a known admin user with password so MichiClient::login works end-to-end
+    let hash = michi_api::auth::hash_password("P6TestPass123!").unwrap();
+    let p6_admin_id = Uuid::new_v4();
+    michi_db::create_user(&state.db, &p6_admin_id, "p6admin", &hash, true)
+        .await
+        .unwrap();
+
+    let mut client = michi_client::MichiClient::with_defaults();
+    let base_url = format!("http://{addr}");
+    let info = client
+        .connect(&base_url)
+        .await
+        .expect("connect should pass");
+    assert!(!info.api_version.is_empty());
+
+    client
+        .login("p6admin", "P6TestPass123!")
+        .await
+        .expect("login should pass");
+    assert!(client.is_authenticated());
+
+    let status = client.get_status().await.expect("v1 get_status");
+    assert!(
+        status.get("status").is_some() || status.get("tracks_count").is_some(),
+        "v1 get_status should return a JSON object: {status}"
+    );
+
+    let tracks = client.get_tracks().await.expect("v1 get_tracks");
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, tid);
+    assert_eq!(tracks[0].title.as_deref(), Some("P6 SDK Track"));
+
+    let found = client.search_tracks("P6 SDK").await.expect("v1 search");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, tid);
+
+    let one = client.get_track(tid).await.expect("v1 get_track");
+    assert_eq!(one.id, tid);
+
+    let albums = client.get_albums().await.expect("v1 get_albums");
+    assert_eq!(albums.len(), 1);
+
+    let created = client
+        .create_playlist(michi_core::PlaylistCreate {
+            name: "P6 Playlist".into(),
+            description: Some("Consolidated SDK".into()),
+        })
+        .await
+        .expect("v1 create_playlist");
+    let pls = client.get_playlists().await.expect("v1 get_playlists");
+    assert!(pls.iter().any(|p| p.id == created.id));
+
+    let artists = client
+        .get_artists()
+        .await
+        .expect("retained artists adapter");
+    assert_eq!(artists.len(), 1);
+
+    server_handle.abort();
+}

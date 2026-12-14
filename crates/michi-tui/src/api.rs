@@ -1,5 +1,5 @@
 use michi_client::MichiClient;
-use michi_core::{AlbumSummary, ArtistSummary, LibraryStats, Track};
+use michi_core::{AlbumSummary, ArtistSummary, LibraryStats, SafeTrack};
 use serde_json::Value;
 
 #[derive(Clone)]
@@ -26,7 +26,7 @@ impl ApiClient {
         self.inner.get_status().await.map_err(|e| e.to_string())
     }
 
-    pub async fn fetch_tracks(&self) -> Result<Vec<Track>, String> {
+    pub async fn fetch_tracks(&self) -> Result<Vec<SafeTrack>, String> {
         self.inner.get_tracks().await.map_err(|e| e.to_string())
     }
 
@@ -38,14 +38,14 @@ impl ApiClient {
         self.inner.get_artists().await.map_err(|e| e.to_string())
     }
 
-    pub async fn search(&self, query: &str) -> Result<Vec<Track>, String> {
+    pub async fn search(&self, query: &str) -> Result<Vec<SafeTrack>, String> {
         self.inner
             .search_tracks(query)
             .await
             .map_err(|e| e.to_string())
     }
 
-    pub async fn fetch_track(&self, id: &str) -> Result<Track, String> {
+    pub async fn fetch_track(&self, id: &str) -> Result<SafeTrack, String> {
         let uid = uuid::Uuid::parse_str(id).map_err(|e| format!("invalid UUID: {e}"))?;
         self.inner.get_track(uid).await.map_err(|e| e.to_string())
     }
@@ -61,18 +61,18 @@ impl ApiClient {
         if let Ok(uid) = uuid::Uuid::parse_str(id) {
             self.inner.stream_url(uid)
         } else {
-            format!("/api/stream/{id}")
+            format!("/api/v1/stream/{id}")
         }
     }
 
-    pub async fn fetch_album_tracks(&self, album: &str) -> Result<Vec<Track>, String> {
+    pub async fn fetch_album_tracks(&self, album: &str) -> Result<Vec<SafeTrack>, String> {
         self.inner
             .get_album_tracks(album)
             .await
             .map_err(|e| e.to_string())
     }
 
-    pub async fn fetch_artist_tracks(&self, artist: &str) -> Result<Vec<Track>, String> {
+    pub async fn fetch_artist_tracks(&self, artist: &str) -> Result<Vec<SafeTrack>, String> {
         self.inner
             .get_artist_tracks(artist)
             .await

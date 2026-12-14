@@ -20,13 +20,21 @@ pub enum PathError {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, ToSchema)]
 #[non_exhaustive]
 pub enum AudioFormat {
+    #[serde(alias = "mp3")]
     Mp3,
+    #[serde(alias = "flac")]
     Flac,
+    #[serde(alias = "ogg")]
     Ogg,
+    #[serde(alias = "opus")]
     Opus,
+    #[serde(alias = "aac")]
     Aac,
+    #[serde(alias = "m4a")]
     M4a,
+    #[serde(alias = "wav")]
     Wav,
+    #[serde(alias = "unknown")]
     Unknown,
 }
 

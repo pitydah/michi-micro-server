@@ -6,6 +6,11 @@ use crate::status;
 
 #[derive(OpenApi)]
 #[openapi(
+    info(
+        title = "Michi Micro Server API",
+        version = "1.0.0-rc.4",
+        description = "Canonical Michi Micro Server API. Primary client surface is `/api/v1/*` (Michi Link / MSH / AirCat / Home / Sync); documented `/api/*` routes are retained compatibility adapters projecting safe DTOs without exposing host `file_path`."
+    ),
     paths(
         crate::status::status_handler,
         crate::library::scan_handler,
@@ -31,6 +36,10 @@ use crate::status;
         crate::library::reorder_playlist_handler,
         crate::library::export_playlist_handler,
         crate::library::import_playlist_handler,
+        crate::library::get_share_handler,
+        crate::library::enable_share_handler,
+        crate::library::disable_share_handler,
+        crate::library::shared_playlist_handler,
         crate::library::get_playback_state_handler,
         crate::library::set_playback_state_handler,
         crate::stream::stream_handler,
@@ -51,6 +60,9 @@ use crate::status;
             library::ImportPlaylistResponse,
             library::ReorderPlaylistInput,
             library::SetPlaybackState,
+            library::ShareInfo,
+            library::SharedPlaylist,
+            library::MessageResponse,
             scrobble::RecordPlayRequest,
             scrobble::RecordPlayResponse,
             scrobble::PlayHistoryEntry,
