@@ -1860,21 +1860,6 @@ impl SyncManager {
         }
     }
 
-    pub async fn update_playback_state(&self, state: PlaybackState) -> Result<(), SyncError> {
-        let tid_str = state.track_id.map(|id| id.to_string());
-        sqlx::query(
-            "UPDATE playback_sessions SET current_track_id = ?, position_ms = ?, playing = ?, volume = ?, updated_at = ? WHERE id IN (SELECT id FROM playback_sessions ORDER BY updated_at DESC LIMIT 1)"
-        )
-        .bind(&tid_str)
-        .bind(state.position_ms.to_string())
-        .bind(state.playing)
-        .bind(state.volume)
-        .bind(state.updated_at.to_rfc3339())
-        .execute(&self.db_pool)
-        .await?;
-        Ok(())
-    }
-
     pub async fn initiate_handoff(
         &self,
         from_device: String,

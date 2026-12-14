@@ -153,18 +153,9 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
     let watchdog = Watchdog::new();
     watchdog.run().await;
 
-    let _sync_health = watchdog.register("sync_peer").await;
+    let sync_health = watchdog.register("sync_peer").await;
     let _ingest_health = watchdog.register("ingest").await;
     let _playback_health = watchdog.register("playback").await;
-
-    let sync_h = _sync_health.clone();
-    tokio::spawn(async move {
-        sync_h.set_state(WorkerState::Running).await;
-        loop {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            sync_h.tick().await;
-        }
-    });
 
     let admin_user_id = match michi_api::init_admin_user(&config, &pool).await {
         Ok(id) => id,
@@ -182,6 +173,36 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
     if let Err(e) = state.bootstrap_runtime().await {
         tracing::error!("runtime bootstrap failed: {}", e);
     }
+
+    // R6-E04: Real Sync watchdog reflecting live disabled_modules, runtime error state, and configured peers.
+    let sync_h = sync_health.clone();
+    let sync_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let disabled = sync_state.disabled_modules.read().await.contains("sync");
+            if disabled {
+                sync_h.set_state(WorkerState::Stopped).await;
+                continue;
+            }
+            let rt_err = sync_state
+                .module_runtime_info
+                .read()
+                .await
+                .get("sync")
+                .and_then(|i| i.last_error.clone());
+            if rt_err.is_some() {
+                sync_h.set_state(WorkerState::Failed).await;
+                continue;
+            }
+            if sync_state.config.sync_peers.is_empty() && sync_state.sync_tx.receiver_count() == 0 {
+                sync_h.set_state(WorkerState::Idle).await;
+            } else {
+                sync_h.set_state(WorkerState::Running).await;
+                sync_h.tick().await;
+            }
+        }
+    });
 
     let playback_h = _playback_health.clone();
     let playback_engine = state.playback_engine.clone();
@@ -208,6 +229,7 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
     let app = michi_api::create_router(state.clone());
 
     let app = if config.opensubsonic_enabled {
+        let (scanning, last_scan_count) = state.scan_coordinator.status_handles();
         let os_router =
             michi_opensubsonic::routes::router(michi_opensubsonic::routes::OsAppState {
                 db: state.db.clone(),
@@ -216,7 +238,10 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
                 auth_username: config.auth_username.clone(),
                 auth_password: config.auth_password.clone(),
                 auth_enabled: config.auth_enabled,
-                scan_status: michi_opensubsonic::routes::ScanStatusProvider::default(),
+                scan_status: michi_opensubsonic::routes::ScanStatusProvider {
+                    scanning,
+                    last_scan_count,
+                },
             });
         info!("OpenSubsonic compatibility API enabled at /rest/*");
         app.merge(os_router)

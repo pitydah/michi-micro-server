@@ -82,39 +82,39 @@ pub async fn scan_handler(
         }
     }
 
-    let _ = state.tx.send(r#"{"type":"scan_start"}"#.to_string());
-
     info!("scanning music library at {:?}", music_paths);
 
-    let tracks = michi_scanner::scan_directories_with_concurrency(
-        music_paths,
-        state.config.resource_profile.scan_concurrency(),
-    )
-    .await;
-    let scanned = tracks.len();
-
-    let saved = michi_db::upsert_tracks(&state.db, &tracks)
+    // LC-19: Delegate to the single root-aware ScanCoordinator.
+    let cancel = state
+        .module_tokens
+        .read()
+        .await
+        .get("scan")
+        .cloned()
+        .unwrap_or_default();
+    let outcome = state
+        .scan_coordinator
+        .run_library_scan(&state.db, music_paths, cancel, Some(&state.tx), None)
         .await
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ErrorResponse {
                     status: "error".to_string(),
-                    message: format!("database error: {e}"),
+                    message: format!("scan error: {e}"),
                 }),
             )
         })?;
 
-    info!("scan complete: {} tracks scanned, {} saved", scanned, saved);
-
-    let _ = state.tx.send(format!(
-        r#"{{"type":"scan_done","scanned":{scanned},"saved":{saved}}}"#
-    ));
+    info!(
+        "scan complete: {} tracks scanned, {} saved",
+        outcome.scanned, outcome.saved
+    );
 
     Ok(Json(ScanResponse {
         status: "ok".to_string(),
-        scanned,
-        saved,
+        scanned: outcome.scanned,
+        saved: outcome.saved,
     }))
 }
 
@@ -852,37 +852,47 @@ pub async fn set_playback_state_handler(
     State(state): State<AppState>,
     Json(input): Json<SetPlaybackState>,
 ) -> Result<Json<michi_sync::PlaybackState>, (StatusCode, Json<ErrorResponse>)> {
+    // LC-07: Enforce playback module fail-closed gate consistently with v1 playback authority.
+    if state.disabled_modules.read().await.contains("playback") {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse {
+                status: "error".into(),
+                message: "playback module is disabled".into(),
+            }),
+        ));
+    }
+
     if let Some(vol) = input.volume {
         let vol_u8 = (vol * 100.0).round().clamp(0.0, 100.0) as u8;
         let _ = state.playback_engine.set_volume(vol_u8).await;
     }
-    if let Some(tid) = input.track_id {
+
+    let resolved_track = if let Some(tid) = input.track_id {
         let resolver = michi_playback::SqliteTrackResolver::new(
             state.db.clone(),
             state.config.music_paths.clone(),
         );
-        if let Ok(track) = resolver.get_track(tid).await {
-            let _ = state
-                .playback_engine
-                .load_track(track, input.position_ms)
-                .await;
-        }
+        resolver.get_track(tid).await.ok()
+    } else {
+        None
+    };
+
+    if let Some(ref track) = resolved_track {
+        let _ = state
+            .playback_engine
+            .load_track(track.clone(), input.position_ms)
+            .await;
     }
     if input.playing {
         let selection_opt = state.playback_output_selection.read().await.clone();
         if let Some(selection) = selection_opt {
             if let Ok(plan) = crate::output::resolve_output(&selection, &state).await {
-                if let Some(tid) = input.track_id {
-                    let resolver = michi_playback::SqliteTrackResolver::new(
-                        state.db.clone(),
-                        state.config.music_paths.clone(),
-                    );
-                    if let Ok(track) = resolver.get_track(tid).await {
-                        let _ = state
-                            .playback_engine
-                            .play(track, plan.sinks, plan.description, input.position_ms)
-                            .await;
-                    }
+                if let Some(track) = resolved_track {
+                    let _ = state
+                        .playback_engine
+                        .play(track, plan.sinks, plan.description, input.position_ms)
+                        .await;
                 }
             }
         }
@@ -918,6 +928,7 @@ pub async fn set_playback_state_handler(
         lamport: Some(state.playback_projection.next_lamport()),
     };
 
+    *state.playback_state.write().await = out_state.clone();
     let _ = state.sync_tx.send(out_state.clone().into());
     Ok(Json(out_state))
 }

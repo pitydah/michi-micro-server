@@ -1029,3 +1029,212 @@ async fn test_p3_t06_durable_publish_no_clobber_inode_rollback_and_ro_import_ret
         assert!(music_root.join("ro_retry_test.wav").is_file());
     }
 }
+
+/// P4 — T07 / LC-19:
+/// Unified `ScanCoordinator` skips unavailable/offline mounts WITHOUT deleting existing catalog rows,
+/// supports real `CancellationToken` cancellation, and exposes shared status handles for OpenSubsonic.
+#[tokio::test]
+async fn test_p4_t07_unified_scan_coordinator_mount_guard_and_cancellation() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let offline_root = state.config.music_paths[0].join("nonexistent_offline_nas_mount");
+    let preserved_path = offline_root
+        .join("preserved.flac")
+        .to_string_lossy()
+        .to_string();
+    let tid = seed_track(&state.db, &preserved_path, "Offline NAS Song").await;
+
+    // 1. Run scan against unavailable mount -> skips root AND preserves existing DB track!
+    let outcome = state
+        .scan_coordinator
+        .run_library_scan(
+            &state.db,
+            std::slice::from_ref(&offline_root),
+            tokio_util::sync::CancellationToken::new(),
+            Some(&state.tx),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.skipped_unavailable_roots, 1);
+    assert!(!outcome.cancelled);
+    assert!(
+        michi_db::get_track(&state.db, &tid)
+            .await
+            .unwrap()
+            .is_some(),
+        "LC-19: scanning an offline mount MUST NOT delete existing catalog rows"
+    );
+
+    // 2. Pre-cancelled token returns immediately with cancelled=true
+    let cancel = tokio_util::sync::CancellationToken::new();
+    cancel.cancel();
+    let cancelled_out = state
+        .scan_coordinator
+        .run_library_scan(&state.db, &state.config.music_paths, cancel, None, None)
+        .await
+        .unwrap();
+    assert!(cancelled_out.cancelled);
+
+    // 3. V1 scan endpoint delegates to ScanCoordinator and updates shared status handles
+    let (st, val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/library/scan",
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["status"], "ok");
+    let (scanning_flag, _) = state.scan_coordinator.status_handles();
+    assert!(!scanning_flag.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// P4 — T09 / LC-20:
+/// Supervised FFmpeg transcode stream binds the concurrency semaphore permit until child exit,
+/// kills & reaps FFmpeg immediately on early drop (zero zombies), and legacy `/api/stream/:id`
+/// enforces the transcode concurrency limit fail-closed (503).
+#[tokio::test]
+async fn test_p4_t09_supervised_ffmpeg_drop_reaping_and_permit_lifecycle() {
+    use futures_util::StreamExt;
+    use std::sync::Arc;
+
+    // 1. Test SupervisedTranscodeStream kill + reap + permit hold on early drop (when ffmpeg is installed)
+    if michi_streaming::check_ffmpeg() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav_path = tmp.path().join("tone.wav");
+        // Generate a 5-second silent PCM WAV (~441KB) so ffmpeg stays running briefly
+        let num_samples: usize = 44100 * 5;
+        let data_bytes = (num_samples * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        wav.resize(44 + data_bytes as usize, 0u8);
+        std::fs::write(&wav_path, &wav).unwrap();
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = sem.clone().try_acquire_owned().unwrap();
+        assert_eq!(sem.available_permits(), 0);
+
+        let plan = michi_streaming::TranscodePlan {
+            codec: michi_streaming::TranscodeCodec::Mp3,
+            container: michi_streaming::TranscodeContainer::Mp3,
+            bitrate_bps: Some(128_000),
+            sample_rate_hz: None,
+            bit_depth: None,
+            channels: Some(2),
+        };
+        let mut stream =
+            michi_streaming::transcode_stream_with_plan_guarded(&wav_path, &plan, permit)
+                .await
+                .expect("ffmpeg transcode should spawn");
+        let pid = stream.child_id();
+        // Read just the first chunk, then drop stream early to simulate client disconnect!
+        let _first = stream.next().await;
+        assert_eq!(
+            sem.available_permits(),
+            0,
+            "permit must stay held while stream is live"
+        );
+        drop(stream);
+
+        // Reaper must kill + wait() FFmpeg and release the semaphore permit promptly!
+        let released = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if sem.available_permits() == 1 {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or(false);
+        assert!(
+            released,
+            "LC-20: semaphore permit must be released once FFmpeg is reaped"
+        );
+
+        #[cfg(target_os = "linux")]
+        if let Some(p) = pid {
+            // Confirm process is reaped (no zombie/running /proc/<pid>)
+            let proc_path = format!("/proc/{p}");
+            let gone = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if !std::path::Path::new(&proc_path).exists() {
+                        return true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap_or(false);
+            assert!(
+                gone,
+                "LC-20: FFmpeg child pid {p} must be killed and reaped (zero zombies)"
+            );
+        }
+    }
+
+    // 2. Legacy /api/stream/:id respects transcode_semaphore exhaustion (503) and playback module gate
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let audio_file = state.config.music_paths[0].join("sem_test.flac");
+    std::fs::write(&audio_file, b"fLaC0000000000000000").unwrap();
+    let tid = seed_track(&state.db, &audio_file.to_string_lossy(), "Sem Test").await;
+
+    // Exhaust all transcode permits
+    let mut held = Vec::new();
+    while let Ok(p) = state.transcode_semaphore.clone().try_acquire_owned() {
+        held.push(p);
+    }
+
+    if michi_streaming::check_ffmpeg() {
+        let mut req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/stream/{tid}?format=hls"))
+            .header("Authorization", format!("Bearer {admin_token}"))
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                45123,
+            ))));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "LC-20: legacy /api/stream/:id must return 503 when transcode semaphore is saturated"
+        );
+    }
+    drop(held);
+
+    // LC-07: Legacy POST /api/playback/state fails closed (503) when playback module is disabled
+    state
+        .disabled_modules
+        .write()
+        .await
+        .insert("playback".into());
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/state",
+        Some(&admin_token),
+        Some(json!({ "track_id": tid, "position_ms": 0, "playing": true })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "LC-07: legacy /api/playback/state must fail closed when playback module is disabled"
+    );
+}

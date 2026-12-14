@@ -217,23 +217,19 @@ pub async fn stream_handler(
             let file_path = std::path::Path::new(&track.file_path);
             let canonical = michi_streaming::validate_track_path(music_paths, file_path)
                 .map_err(|e| v1_error(StatusCode::NOT_FOUND, "FILE_NOT_FOUND", &e.to_string()))?;
-            let stream = michi_streaming::transcode_stream_with_plan(&canonical, &plan)
-                .await
-                .map_err(|e| {
-                    v1_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "TRANSCODING_FAILED",
-                        &e.to_string(),
-                    )
-                })?;
+            // LC-20: Bind OwnedSemaphorePermit into the SupervisedTranscodeStream so FFmpeg
+            // is killed+reaped on drop/EOF and the permit is NEVER released before child exit.
+            let monitored_stream =
+                michi_streaming::transcode_stream_with_plan_guarded(&canonical, &plan, permit)
+                    .await
+                    .map_err(|e| {
+                        v1_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "TRANSCODING_FAILED",
+                            &e.to_string(),
+                        )
+                    })?;
             let mime = decision.output_mime_type;
-
-            use futures_util::StreamExt;
-            let owned_permit = permit;
-            let monitored_stream = stream.map(move |chunk| {
-                let _keep_permit = &owned_permit;
-                chunk
-            });
 
             Ok(Response::builder()
                 .header(header::CONTENT_TYPE, mime)

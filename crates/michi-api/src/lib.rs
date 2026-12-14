@@ -40,6 +40,7 @@ mod players;
 pub mod pwa;
 mod rooms;
 pub mod root;
+pub mod scan_coordinator;
 mod scrobble;
 pub mod server_caps;
 mod static_files;
@@ -164,6 +165,8 @@ pub struct AppState {
     /// Dedicated 32-byte server-local HMAC-SHA256 key for authenticating opaque pagination
     /// cursors (`cur2_*`), strictly isolated from Home/Link Ed25519 identity keys (R4-B02).
     pub cursor_hmac_key: Arc<[u8; 32]>,
+    /// Unified root-aware library scan coordinator shared across legacy, v1, jobs, and OpenSubsonic (LC-19).
+    pub scan_coordinator: Arc<scan_coordinator::ScanCoordinator>,
 }
 
 /// Linearizable revocation/publication fence (R4-A04).
@@ -1961,6 +1964,7 @@ impl AppState {
             queue_coordinator: Arc::new(playback_queue::ActiveQueueCoordinator::new()),
             publication_fence: Arc::new(PublicationFence::new()),
             cursor_hmac_key: Arc::new(load_or_create_cursor_hmac_key(&config_path_for_hmac)),
+            scan_coordinator: Arc::new(scan_coordinator::ScanCoordinator::new()),
         };
 
         state.spawn_background_tasks();
@@ -2376,42 +2380,25 @@ async fn run_job_worker(
     }
     match kind {
         "scan" => {
-            tracing::info!("job {}: starting library scan", job_id);
-            let paths = &state.config.music_paths;
-            let mut total = 0usize;
-            for (index, path) in paths.iter().enumerate() {
-                if cancel.is_cancelled() {
-                    return Err("cancelled".into());
-                }
-                let probe_path = path.clone();
-                let available = tokio::task::spawn_blocking(move || {
-                    std::fs::read_dir(probe_path)
-                        .map(|_| ())
-                        .map_err(|error| error.to_string())
-                })
-                .await
-                .map_err(|error| format!("mount probe failed: {error}"))?;
-                if let Err(error) = available {
-                    let _ = michi_db::update_mount_state(
-                        db,
-                        &path.display().to_string(),
-                        "unavailable",
-                        &error,
-                    )
-                    .await;
-                    tracing::warn!(path = %path.display(), %error, "scan skipped unavailable mount");
-                    continue;
-                }
-                let scan_res = michi_scanner::scan_root_cancellable(path, cancel.clone()).await;
-                michi_scanner::reconcile_root(db, path, &scan_res, cancel)
-                    .await
-                    .map_err(|error| format!("reconcile error: {error}"))?;
-                total += scan_res.tracks().len();
-                let progress = (index + 1) as f64 / paths.len().max(1) as f64;
-                let _ = michi_db::update_job_progress(db, job_id, progress).await;
+            tracing::info!(
+                "job {}: starting library scan via unified ScanCoordinator",
+                job_id
+            );
+            let outcome = state
+                .scan_coordinator
+                .run_library_scan(
+                    db,
+                    &state.config.music_paths,
+                    cancel.clone(),
+                    Some(&state.tx),
+                    Some(job_id),
+                )
+                .await?;
+            if outcome.cancelled {
+                return Err("cancelled".into());
             }
             record_audit(db, "scan_completed", Some("library"), None, None).await;
-            Ok(format!("scanned {total} tracks"))
+            Ok(format!("scanned {} tracks", outcome.scanned))
         }
         "sync" => {
             tracing::info!("job {}: triggering sync", job_id);

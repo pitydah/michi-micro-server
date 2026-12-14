@@ -12,8 +12,7 @@ use uuid::Uuid;
 
 use crate::{library::ErrorResponse, AppState};
 use michi_streaming::{
-    check_ffmpeg, open_track_file_async, parse_range, transcode_stream, StreamError,
-    TranscodeFormat,
+    check_ffmpeg, open_track_file_async, parse_range, StreamError, TranscodeFormat,
 };
 
 #[derive(Debug, Deserialize)]
@@ -141,17 +140,24 @@ pub async fn stream_handler(
         if tf == TranscodeFormat::Hls {
             let cache_path = &state.config.cache_path;
             let track_id = id.to_string();
-            // Generate HLS segments if not already cached
-            let playlist_path =
-                michi_streaming::hls_output_dir(cache_path, &track_id).join("playlist.m3u8");
-            if !tokio::fs::try_exists(&playlist_path).await.unwrap_or(false) {
-                michi_streaming::generate_hls_playlist(&canonical, cache_path, &track_id)
-                    .await
-                    .map_err(|e| {
-                        tracing::error!("HLS generation failed: {e}");
-                        err_response(StatusCode::INTERNAL_SERVER_ERROR, "HLS generation failed")
-                    })?;
-            }
+            // LC-20: Acquire transcode permit around HLS generation & single-flight freshness check.
+            let _permit = state
+                .transcode_semaphore
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| {
+                    err_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "maximum concurrent transcodes reached; please retry later",
+                    )
+                })?;
+            michi_streaming::generate_hls_playlist(&canonical, cache_path, &track_id)
+                .await
+                .map_err(|e| {
+                    tracing::error!("HLS generation failed: {e}");
+                    err_response(StatusCode::INTERNAL_SERVER_ERROR, "HLS generation failed")
+                })?;
+            drop(_permit);
             let playlist = michi_streaming::read_hls_playlist(cache_path, &track_id)
                 .await
                 .map_err(|e| {
@@ -183,23 +189,51 @@ pub async fn stream_handler(
                 });
         }
 
-        let stream = transcode_stream(&canonical, &tf).await.map_err(|e| {
-            tracing::error!("transcoding failed: {e}");
-            err_response(StatusCode::INTERNAL_SERVER_ERROR, "transcoding failed")
-        })?;
+        // LC-20: Enforce the shared transcode concurrency semaphore and policy plan on legacy /api/stream/:id.
+        let decision = michi_streaming::resolve_stream_decision(
+            &track.format,
+            track.sample_rate,
+            track.bit_depth.map(|d| d as u32),
+            Some(format_str.as_str()),
+            state.config.stream_profile,
+            state.config.format_policy,
+            state.config.resource_profile,
+            state.config.max_remote_bitrate,
+        )
+        .map_err(|e| err_response(StatusCode::BAD_REQUEST, &e))?;
 
-        let body = Body::from_stream(stream);
-        let mime = tf.mime_type();
+        if let michi_streaming::StreamMode::Transcode(plan) = decision.mode {
+            let permit = state
+                .transcode_semaphore
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| {
+                    err_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "maximum concurrent transcodes reached; please retry later",
+                    )
+                })?;
+            let stream =
+                michi_streaming::transcode_stream_with_plan_guarded(&canonical, &plan, permit)
+                    .await
+                    .map_err(|e| {
+                        tracing::error!("transcoding failed: {e}");
+                        err_response(StatusCode::INTERNAL_SERVER_ERROR, "transcoding failed")
+                    })?;
 
-        let resp = Response::builder()
-            .header(header::CONTENT_TYPE, mime)
-            .body(body)
-            .map_err(|e| {
-                tracing::error!("failed to build response: {e}");
-                err_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
-            })?;
+            let body = Body::from_stream(stream);
+            let mime = decision.output_mime_type;
 
-        return Ok(resp);
+            let resp = Response::builder()
+                .header(header::CONTENT_TYPE, mime)
+                .body(body)
+                .map_err(|e| {
+                    tracing::error!("failed to build response: {e}");
+                    err_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
+                })?;
+
+            return Ok(resp);
+        }
     }
 
     let (_, file) = open_track_file_async(music_paths, &track)
