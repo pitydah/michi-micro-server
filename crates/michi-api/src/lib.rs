@@ -56,6 +56,7 @@ pub mod output;
 pub use output::{PlaybackOutputSelection, ResolvedOutputPlan};
 pub mod playback_projection;
 pub use playback_projection::PlaybackProjectionHealth;
+pub mod playback_authority;
 pub mod playback_queue;
 pub mod routes;
 pub use routes::v1::audit::record_audit;

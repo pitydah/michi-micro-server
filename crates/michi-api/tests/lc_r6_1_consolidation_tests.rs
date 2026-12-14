@@ -2669,3 +2669,216 @@ async fn test_tc04_identity_preserving_backup_restore_duplicate_entries_revocati
     assert_eq!(st_leg, StatusCode::OK, "legacy restore failed: {leg_body}");
     assert_eq!(leg_body["restore_mode"], "legacy_import_reconstructed");
 }
+
+/// TC05 — LC-DEF-01 / LC-07 / LC-08 / T07 / T08 / T09:
+/// Proves that legacy `/api/playback/state`, Home Assistant MQTT (`AppStateHaCommander`),
+/// and multiroom `POST /api/v1/rooms/:id/play` ALL execute through the single unified
+/// `playback_authority`:
+/// - Propagates missing track (`404`) and missing output (`409 NO_OUTPUT_SELECTED`) instead of silent 200;
+/// - Enforces disabled `playback` and `homeassistant` modules fail-closed;
+/// - Converges engine snapshot, `playback_state`, and monotonic `sync_tx` projection across origins;
+/// - Enforces live DB revocation barrier before engine mutation.
+#[tokio::test]
+async fn test_tc05_unified_playback_command_authority_legacy_ha_rooms_and_revocation() {
+    let (app, state, admin_token, user_token, user_id) = make_auth_app().await;
+    let mut sync_rx = state.sync_tx.subscribe();
+
+    // 1. Legacy POST /api/playback/state with missing track_id MUST fail closed (404), NOT silent 200
+    let (st_missing, body_missing) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/state",
+        Some(&admin_token),
+        Some(json!({
+            "track_id": Uuid::new_v4(),
+            "position_ms": 0,
+            "playing": false,
+            "volume": 0.5
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_missing,
+        StatusCode::NOT_FOUND,
+        "TC05: legacy /api/playback/state must propagate missing track error: {body_missing}"
+    );
+
+    // 2. Legacy POST /api/playback/state with playing=true and NO output selected MUST fail closed (409)
+    let (st_no_out, body_no_out) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/state",
+        Some(&admin_token),
+        Some(json!({
+            "position_ms": 0,
+            "playing": true
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_no_out,
+        StatusCode::CONFLICT,
+        "TC05: legacy /api/playback/state playing=true without output/track must fail closed: {body_no_out}"
+    );
+
+    // 3. Valid legacy volume + pause executes via authority and updates engine + sync_tx projection
+    let (st_vol, body_vol) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/state",
+        Some(&admin_token),
+        Some(json!({
+            "position_ms": 0,
+            "playing": false,
+            "volume": 0.42
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_vol,
+        StatusCode::OK,
+        "legacy volume/pause failed: {body_vol}"
+    );
+    assert_eq!(state.playback_engine.snapshot().await.unwrap().volume, 42);
+    let ev1 = tokio::time::timeout(std::time::Duration::from_secs(2), sync_rx.recv())
+        .await
+        .expect("sync_tx must emit confirmed state")
+        .unwrap();
+    let lamport1 = match ev1 {
+        michi_sync::SyncMessage::State { lamport, .. } => lamport.unwrap_or(0),
+        _ => 0,
+    };
+    assert!(lamport1 > 0);
+
+    // 4. Home Assistant MQTT routed via AppStateHaCommander converges on exact same authority!
+    let ha_cmdr = michi_api::playback_authority::AppStateHaCommander::new(state.clone());
+    michi_homeassistant::dispatch_ha_command("michi/volume_set/cmd", "67", &ha_cmdr)
+        .await
+        .expect("HA volume_set must succeed through unified authority");
+    assert_eq!(state.playback_engine.snapshot().await.unwrap().volume, 67);
+    let ev2 = tokio::time::timeout(std::time::Duration::from_secs(2), sync_rx.recv())
+        .await
+        .expect("sync_tx must emit HA confirmed state")
+        .unwrap();
+    let lamport2 = match ev2 {
+        michi_sync::SyncMessage::State { lamport, .. } => lamport.unwrap_or(0),
+        _ => 0,
+    };
+    assert!(
+        lamport2 > lamport1,
+        "TC05: interleaved Legacy -> HA commands must keep lamport strictly monotonic ({lamport2} > {lamport1})"
+    );
+
+    // HA play command without output/track MUST fail closed (no false confirmed state)
+    assert!(
+        michi_homeassistant::dispatch_ha_command("michi/play/cmd", "", &ha_cmdr)
+            .await
+            .is_err(),
+        "TC05: HA play with no loaded track/output must return error"
+    );
+
+    // Disabling `homeassistant` module rejects HA commands immediately without mutating engine!
+    state
+        .disabled_modules
+        .write()
+        .await
+        .insert("homeassistant".to_string());
+    let ha_disabled_err =
+        michi_homeassistant::dispatch_ha_command("michi/volume_set/cmd", "12", &ha_cmdr)
+            .await
+            .unwrap_err();
+    assert!(ha_disabled_err.contains("MODULE_DISABLED"));
+    assert_eq!(
+        state.playback_engine.snapshot().await.unwrap().volume,
+        67,
+        "TC05: disabled homeassistant module must not mutate engine volume"
+    );
+    state.disabled_modules.write().await.remove("homeassistant");
+
+    // 5. Disabling `playback` module rejects BOTH HA AND Rooms play fail-closed!
+    let tid = seed_track(&state.db, "/music/tc05_room.flac", "TC05 Room Track").await;
+    let room_id = Uuid::new_v4();
+    michi_db::save_room_group_db(
+        &state.db,
+        &room_id,
+        "TC05 Lounge",
+        "snapcast",
+        &[],
+        &std::collections::HashMap::new(),
+    )
+    .await
+    .unwrap();
+
+    state
+        .disabled_modules
+        .write()
+        .await
+        .insert("playback".to_string());
+    assert!(
+        michi_homeassistant::dispatch_ha_command("michi/volume_set/cmd", "15", &ha_cmdr)
+            .await
+            .unwrap_err()
+            .contains("MODULE_DISABLED")
+    );
+    let (st_room_dis, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/rooms/{room_id}/play"),
+        Some(&admin_token),
+        Some(json!({ "track_id": tid })),
+    )
+    .await;
+    assert_eq!(
+        st_room_dis,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "TC05: rooms play must fail closed (503) when playback module is disabled"
+    );
+    state.disabled_modules.write().await.remove("playback");
+
+    // 6. Revocation barrier: non-admin user granted playback.control succeeds, then after revocation returns 403
+    let pid = format!("user:{user_id}");
+    let (st_g, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/admin/access/grants/{pid}"),
+        Some(&admin_token),
+        Some(json!({ "scopes": ["playback.read", "playback.control"] })),
+    )
+    .await;
+    assert_eq!(st_g, StatusCode::OK);
+    let (st_u_ok, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/state",
+        Some(&user_token),
+        Some(json!({ "position_ms": 0, "playing": false, "volume": 0.55 })),
+    )
+    .await;
+    assert_eq!(st_u_ok, StatusCode::OK);
+    assert_eq!(state.playback_engine.snapshot().await.unwrap().volume, 55);
+
+    // Revoke grant -> subsequent legacy /api/playback/state returns 403 and does NOT mutate volume!
+    let (st_rev, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/admin/access/grants/{pid}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert!(st_rev.is_success());
+    let (st_u_denied, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/state",
+        Some(&user_token),
+        Some(json!({ "position_ms": 0, "playing": false, "volume": 0.11 })),
+    )
+    .await;
+    assert_eq!(st_u_denied, StatusCode::FORBIDDEN);
+    assert_eq!(
+        state.playback_engine.snapshot().await.unwrap().volume,
+        55,
+        "TC05: revoked principal must not mutate playback engine"
+    );
+}

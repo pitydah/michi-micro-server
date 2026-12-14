@@ -229,6 +229,10 @@ pub async fn toggle_module_handler(
             let ha_engine = state.playback_engine.clone();
             let ha_db = state.db.clone();
             let ha_dm = state.disabled_modules.clone();
+            let ha_commander: std::sync::Arc<dyn michi_homeassistant::HaPlaybackCommander> =
+                std::sync::Arc::new(crate::playback_authority::AppStateHaCommander::new(
+                    state.clone(),
+                ));
             let ha_cancel = new_token;
             let handle = tokio::spawn(async move {
                 tokio::select! {
@@ -239,7 +243,7 @@ pub async fn toggle_module_handler(
                         if ha_dm.read().await.contains("homeassistant") {
                             return;
                         }
-                        michi_homeassistant::run(ha_config, ha_engine, ha_db).await;
+                        michi_homeassistant::run(ha_config, ha_engine, ha_db, ha_commander).await;
                     } => {}
                 }
             });

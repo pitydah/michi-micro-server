@@ -5,8 +5,6 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::Utc;
-use michi_playback::TrackResolver;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 use utoipa::ToSchema;
@@ -953,87 +951,30 @@ pub async fn get_playback_state_handler(
 )]
 pub async fn set_playback_state_handler(
     State(state): State<AppState>,
+    principal: Option<axum::extract::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(input): Json<SetPlaybackState>,
 ) -> Result<Json<michi_sync::PlaybackState>, (StatusCode, Json<ErrorResponse>)> {
-    // LC-07: Enforce playback module fail-closed gate consistently with v1 playback authority.
-    if state.disabled_modules.read().await.contains("playback") {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(ErrorResponse {
-                status: "error".into(),
-                message: "playback module is disabled".into(),
-            }),
-        ));
-    }
+    // LC-DEF-01 / TC05: Route legacy /api/playback/state through the unified musical command authority
+    // (module check, PublicationFence revocation barrier, queue serialization, strict error propagation,
+    // and confirmed projection convergence — zero silent `let _ =` bypasses).
+    let vol_u8 = input
+        .volume
+        .map(|vol| (vol * 100.0).round().clamp(0.0, 100.0) as u8);
+    let confirmed = crate::playback_authority::execute_playback_command(
+        &state,
+        crate::playback_authority::CommandOrigin::LegacyApi,
+        principal.as_ref().map(|ext| &ext.0),
+        crate::playback_authority::PlaybackCommand::ApplyLegacyState {
+            track_id: input.track_id,
+            position_ms: input.position_ms,
+            playing: input.playing,
+            volume: vol_u8,
+        },
+    )
+    .await
+    .map_err(|e| e.into_legacy_response())?;
 
-    if let Some(vol) = input.volume {
-        let vol_u8 = (vol * 100.0).round().clamp(0.0, 100.0) as u8;
-        let _ = state.playback_engine.set_volume(vol_u8).await;
-    }
-
-    let resolved_track = if let Some(tid) = input.track_id {
-        let resolver = michi_playback::SqliteTrackResolver::new(
-            state.db.clone(),
-            state.config.music_paths.clone(),
-        );
-        resolver.get_track(tid).await.ok()
-    } else {
-        None
-    };
-
-    if let Some(ref track) = resolved_track {
-        let _ = state
-            .playback_engine
-            .load_track(track.clone(), input.position_ms)
-            .await;
-    }
-    if input.playing {
-        let selection_opt = state.playback_output_selection.read().await.clone();
-        if let Some(selection) = selection_opt {
-            if let Ok(plan) = crate::output::resolve_output(&selection, &state).await {
-                if let Some(track) = resolved_track {
-                    let _ = state
-                        .playback_engine
-                        .play(track, plan.sinks, plan.description, input.position_ms)
-                        .await;
-                }
-            }
-        }
-    } else {
-        let _ = state.playback_engine.pause().await;
-    }
-
-    let snap = state.playback_engine.snapshot().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                status: "ENGINE_ERROR".into(),
-                message: e.to_string(),
-            }),
-        )
-    })?;
-
-    let out_state = michi_sync::PlaybackState {
-        track_id: snap.track_id,
-        position_ms: snap.position_ms,
-        playing: snap.is_playing(),
-        volume: (snap.volume as f64) / 100.0,
-        updated_at: Utc::now(),
-        playlist_id: None,
-        queue_position: None,
-        device_id: Some(state.server_id().to_string()),
-        shuffle: snap.shuffle,
-        repeat: snap.repeat.as_str().into(),
-        event_id: Some(Uuid::new_v4()),
-        sequence: None,
-        epoch: Some(state.playback_projection.server_epoch()),
-        boot_id: Some(state.playback_projection.boot_id()),
-        lamport: Some(state.playback_projection.next_lamport()),
-    };
-
-    *state.playback_state.write().await = out_state.clone();
-    let _ = state.sync_tx.send(out_state.clone().into());
-    Ok(Json(out_state))
+    Ok(Json(confirmed.sync_state))
 }
 
 #[utoipa::path(

@@ -230,30 +230,27 @@ pub async fn room_play_handler(
     }
 
     let selection = crate::output::PlaybackOutputSelection::RoomGroup { id: gid };
-    let plan = crate::output::resolve_output(&selection, &state)
-        .await
-        .map_err(|e| v1_error(StatusCode::BAD_GATEWAY, e.error_code(), &e.to_string()))?;
-
     let pos_ms = body.position_ms.unwrap_or(0);
-    state
-        .playback_engine
-        .play(track, plan.sinks, plan.description.clone(), pos_ms)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                e.error_code(),
-                &e.to_string(),
-            )
-        })?;
-
-    *state.playback_output_selection.write().await = Some(selection);
+    // LC-DEF-01 / TC05: Delegate playback start through the unified musical command authority
+    // while preserving multiroom group selection & resource allowlist enforcement above.
+    let confirmed = crate::playback_authority::execute_playback_command(
+        &state,
+        crate::playback_authority::CommandOrigin::RoomsApi,
+        principal.as_ref().map(|ext| &ext.0),
+        crate::playback_authority::PlaybackCommand::PlayTrack {
+            track_id: track.id,
+            position_ms: pos_ms,
+            output_override: Some(selection),
+        },
+    )
+    .await
+    .map_err(|e| e.into_v1_response())?;
 
     Ok(Json(serde_json::json!({
         "status": "accepted",
         "lifecycle": "preparing",
         "room_id": gid,
         "room_name": group_name,
-        "output": plan.description,
+        "output": confirmed.output_description,
     })))
 }

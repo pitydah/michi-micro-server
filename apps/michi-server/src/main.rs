@@ -267,6 +267,10 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
             let ha_config = config.clone();
             let ha_engine = state.playback_engine.clone();
             let ha_db = state.db.clone();
+            let ha_commander: std::sync::Arc<dyn michi_homeassistant::HaPlaybackCommander> =
+                std::sync::Arc::new(michi_api::playback_authority::AppStateHaCommander::new(
+                    state.clone(),
+                ));
             let _ha_shutdown = state.shutdown_token.clone();
             let ha_cancel = state
                 .module_tokens
@@ -285,7 +289,7 @@ async fn async_main(config: michi_config::Config) -> Result<()> {
                             info!("homeassistant module disabled at startup");
                             futures_util::future::pending::<()>().await;
                         }
-                        michi_homeassistant::run(ha_config, ha_engine, ha_db).await;
+                        michi_homeassistant::run(ha_config, ha_engine, ha_db, ha_commander).await;
                     } => {}
                 }
                 info!("homeassistant stopped");
