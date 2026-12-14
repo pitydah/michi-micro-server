@@ -3049,12 +3049,12 @@ async fn test_tc08_server_id_missing_in_existing_install_fails_closed_and_schema
         .expect("reload must return identical server_id");
     assert_eq!(id1, id2);
 
-    // Simulate accidental deletion of server_id in an existing installation containing michi.db
+    // Simulate accidental deletion of server_id in an existing installation containing cursor_hmac.key
     let existing_dir = tmp.path().join("existing_install");
     std::fs::create_dir_all(&existing_dir).unwrap();
-    std::fs::write(existing_dir.join("michi.db"), b"sqlite-placeholder").unwrap();
+    std::fs::write(existing_dir.join("cursor_hmac.key"), b"existing-key-bytes").unwrap();
     let err = michi_config::try_load_or_create_server_id(&existing_dir)
-        .expect_err("TC08: missing server_id alongside existing michi.db must fail closed");
+        .expect_err("TC08: missing server_id alongside existing cursor_hmac.key must fail closed");
     assert!(
         err.contains("refusing to silently mint"),
         "unexpected error: {err}"
@@ -3062,6 +3062,17 @@ async fn test_tc08_server_id_missing_in_existing_install_fails_closed_and_schema
     assert!(
         !existing_dir.join("server_id").exists(),
         "TC08: failed load must not create server_id"
+    );
+
+    // Legacy v0.2.0 DB-only upgrade directory (no cryptographic identity files yet) legitimately mints server_id
+    let legacy_v020_dir = tmp.path().join("legacy_v020");
+    std::fs::create_dir_all(&legacy_v020_dir).unwrap();
+    std::fs::write(legacy_v020_dir.join("michi.db"), b"v020-db").unwrap();
+    let legacy_id = michi_config::try_load_or_create_server_id(&legacy_v020_dir)
+        .expect("TC08: legacy v0.2.0 DB-only upgrade must legitimately initialize server_id");
+    assert_eq!(
+        michi_config::try_load_or_create_server_id(&legacy_v020_dir).unwrap(),
+        legacy_id
     );
 
     // Audit fresh v61 SQLite schema integrity, FK integrity, and synced_files indexes
