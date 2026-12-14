@@ -211,6 +211,19 @@ the legacy download/stream behavior.
 Bookmarks are exposed through the v1 bookmark routes and are part of the
 library/playback model.
 
+## History and bookmarks
+
+| Method | Path | Policy |
+| --- | --- | --- |
+| GET | `/api/v1/history` | `catalog.read`; paginated |
+| DELETE | `/api/v1/history` | `playlist.write` |
+| GET | `/api/v1/history/stats` | `catalog.read` |
+| GET | `/api/v1/history/export` | `catalog.read` |
+| GET | `/api/v1/bookmarks` | `catalog.read` |
+| POST | `/api/v1/bookmarks` | `playlist.write` |
+| GET | `/api/v1/bookmarks/:track_id` | `catalog.read` |
+| DELETE | `/api/v1/bookmarks/:track_id` | `playlist.write` |
+
 ## Playback, queue and handoff
 
 | Method | Path | Notes |
@@ -338,6 +351,21 @@ not published. Only `PUBLISHED` means the file is indexed in the library.
 
 The update checker queries GitHub releases and reports SemVer candidates. It
 does not install or restart Docker images.
+
+## Radio, sources and podcasts
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET/POST | `/api/v1/radio/stations` | List/create stations (`catalog.read` / `playlist.write`) |
+| PUT/DELETE | `/api/v1/radio/stations/:id` | Update/delete a station |
+| POST | `/api/v1/radio/stations/:id/test` | Test a station URL |
+| POST | `/api/v1/radio/stations/:id/favorite` | Toggle favorite |
+| GET/POST | `/api/v1/sources` | List/add external or podcast sources |
+| DELETE | `/api/v1/sources/:id` | Remove a source |
+| GET | `/api/v1/sources/:source_id/episodes` | Podcast episodes |
+| PUT | `/api/v1/sources/episodes/:id` | Update episode state |
+| GET | `/api/v1/stream/proxy/:source_id` | SSRF-safe source proxy |
+| GET | `/api/v1/stream/proxy/episode/:episode_id` | SSRF-safe episode proxy |
 
 ## Events
 
