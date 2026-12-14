@@ -459,32 +459,27 @@ pub async fn sync_playlist_handler(
         description: body.description,
     };
 
-    let playlist = michi_db::create_playlist(&state.db, &input, None)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
+    // LC-04: Single atomic transaction creating playlist + all valid tracks (eliminates N+1 partial writes).
+    let (playlist, version, tracks_added) =
+        michi_db::create_playlist_with_tracks(&state.db, &input, None, &valid_tracks)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("{e:?}"),
+                )
+            })?;
 
-    let mut tracks_added = 0;
-    let mut tracks_failed = Vec::new();
-    for tid in &valid_tracks {
-        match michi_db::add_track_to_playlist(&state.db, &playlist.id, tid).await {
-            Ok(_) => tracks_added += 1,
-            Err(e) => {
-                tracing::warn!(playlist_id = %playlist.id, track_id = %tid, error = %e, "failed to add track to playlist during sync");
-                tracks_failed.push(serde_json::json!({
-                    "track_id": tid.to_string(),
-                    "error": e.to_string(),
-                }));
-            }
-        }
-    }
-
-    let _ = state.tx.send(r#"{"type":"playlist_updated"}"#.to_string());
+    let tracks_failed: Vec<serde_json::Value> = Vec::new();
+    let _ = state.tx.send(
+        serde_json::json!({
+            "type": "playlist_updated",
+            "playlist_id": playlist.id,
+            "version": version,
+        })
+        .to_string(),
+    );
 
     let is_partial = !missing_tracks.is_empty() || tracks_added != valid_tracks.len();
     let status_str = if is_partial { "partial" } else { "ok" };
@@ -492,6 +487,7 @@ pub async fn sync_playlist_handler(
     Ok(Json(serde_json::json!({
         "status": status_str,
         "playlist": playlist,
+        "version": version,
         "tracks_added": tracks_added,
         "tracks_missing": missing_tracks,
         "tracks_failed": tracks_failed,
@@ -682,6 +678,7 @@ pub struct SyncStateBody {
 
 pub async fn sync_state_handler(
     State(state): State<AppState>,
+    principal: Option<axum::Extension<crate::access::AuthenticatedPrincipal>>,
     Json(body): Json<SyncStateBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if state.disabled_modules.read().await.contains("sync") {
@@ -693,7 +690,7 @@ pub async fn sync_state_handler(
     }
 
     let dev = match body.device_id {
-        Some(d) if !d.trim().is_empty() => d,
+        Some(d) if !d.trim().is_empty() => d.trim().to_string(),
         _ => {
             return Err(v1_error(
                 StatusCode::BAD_REQUEST,
@@ -702,6 +699,17 @@ pub async fn sync_state_handler(
             ));
         }
     };
+
+    // CT-03 / LC-02: Non-admin principals cannot impersonate another device's identity.
+    if let Some(axum::Extension(ref p)) = principal {
+        if !p.is_admin() && dev != p.raw_subject_id && dev != p.principal_id {
+            return Err(v1_error(
+                StatusCode::FORBIDDEN,
+                "DEVICE_IDENTITY_MISMATCH",
+                "device_id must match the authenticated caller identity",
+            ));
+        }
+    }
 
     if let Some(remote_lamp) = body.lamport {
         state.playback_projection.observe_lamport(remote_lamp);

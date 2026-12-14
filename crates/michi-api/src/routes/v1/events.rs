@@ -286,7 +286,7 @@ async fn handle_events_socket(
 ) {
     info!("events websocket connected");
     let (mut sender, mut receiver) = socket.split();
-    let mut rx = state.tx.subscribe();
+    let rx = state.tx.subscribe();
 
     let mut bound_token: Option<String> = preauth_token;
     let mut auth_timed_out = false;
@@ -357,23 +357,69 @@ async fn handle_events_socket(
 
     info!("events websocket authenticated");
 
-    let init_event = michi_link::LinkEvent::ServerStatus {
-        service: "michi-micro-server".into(),
-        version: state.config.version().to_string(),
-        server_id: state.server_id(),
-    };
-    if let Ok(init_str) = init_event.to_json_string() {
-        let _ = sender.send(Message::Text(init_str)).await;
+    run_authenticated_event_socket_split(sender, receiver, rx, state, bound_token, None, true)
+        .await;
+}
+
+/// Shared principal-filtered, revocation-enforcing, lag-aware WebSocket event loop (LC-08).
+/// Used by both `/api/v1/events` (with `send_init_status = true`) and `/api/ws`
+/// (with `send_init_status = false` to preserve legacy framing).
+pub(crate) async fn run_authenticated_event_socket(
+    socket: WebSocket,
+    state: AppState,
+    bound_token: Option<String>,
+    initial_principal: Option<crate::access::AuthenticatedPrincipal>,
+    send_init_status: bool,
+) {
+    let (sender, receiver) = socket.split();
+    let rx = state.tx.subscribe();
+    run_authenticated_event_socket_split(
+        sender,
+        receiver,
+        rx,
+        state,
+        bound_token,
+        initial_principal,
+        send_init_status,
+    )
+    .await;
+}
+
+async fn run_authenticated_event_socket_split(
+    mut sender: futures_util::stream::SplitSink<WebSocket, Message>,
+    mut receiver: futures_util::stream::SplitStream<WebSocket>,
+    mut rx: tokio::sync::broadcast::Receiver<String>,
+    state: AppState,
+    bound_token: Option<String>,
+    initial_principal: Option<crate::access::AuthenticatedPrincipal>,
+    send_init_status: bool,
+) {
+    if send_init_status {
+        let init_event = michi_link::LinkEvent::ServerStatus {
+            service: "michi-micro-server".into(),
+            version: state.config.version().to_string(),
+            server_id: state.server_id(),
+        };
+        if let Ok(init_str) = init_event.to_json_string() {
+            let _ = sender.send(Message::Text(init_str)).await;
+        }
     }
 
     let state_for_send = state.clone();
-    let initial_ws_principal = match bound_token.as_deref() {
-        Some(tok) => refresh_sse_principal(&state, tok).await,
-        None => None,
+    let initial_ws_principal = match (initial_principal, bound_token.as_deref()) {
+        (Some(p), _) => Some(p),
+        (None, Some(tok)) => refresh_sse_principal(&state, tok).await,
+        (None, None) => None,
     };
     let mut send_task = tokio::spawn(async move {
-        let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(30));
-        let mut auth_check = tokio::time::interval(std::time::Duration::from_secs(2));
+        let keepalive_period = std::time::Duration::from_secs(30);
+        let mut keepalive = tokio::time::interval_at(
+            tokio::time::Instant::now() + keepalive_period,
+            keepalive_period,
+        );
+        let auth_period = std::time::Duration::from_secs(2);
+        let mut auth_check =
+            tokio::time::interval_at(tokio::time::Instant::now() + auth_period, auth_period);
         auth_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut current_principal = initial_ws_principal;
         loop {

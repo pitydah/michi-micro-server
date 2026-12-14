@@ -47,7 +47,7 @@ async function uploadFile(){
       }
       if(!done)throw Error('Unconfirmed upload completion');
     }
-    requireCurrent();if(fill)fill.style.width='100%';progress(fileId?'qh.legacy.upload_verified':'qh.legacy.file_present',{name:file.name});showToast(t(fileId?'qh.legacy.upload_verified':'qh.legacy.file_present',{name:file.name}),false,fileId?'qh.legacy.upload_verified':'qh.legacy.file_present',{name:file.name});input.value='';qhUploadResume.delete(hash);return true;
+    requireCurrent();if(fill)fill.style.width='100%';progress(fileId?'qh.legacy.upload_verified':'qh.legacy.file_present',{name:file.name});showToast(t(fileId?'qh.legacy.upload_verified':'qh.legacy.file_present',{name:file.name}),false,fileId?'qh.legacy.upload_verified':'qh.legacy.file_present',{name:file.name});input.value='';qhUploadResume.delete(hash);if(typeof window.loadTransferCenter==='function')window.loadTransferCenter();return true;
   }catch(_){if(current()){progress('qh.legacy.upload_error');showToast(t('qh.legacy.upload_error'),true,'qh.legacy.upload_error');}return false;}
   finally{if(qhUploadOp===operation){qhUploadOp=null;qhUploadControls();}}
 }
@@ -105,7 +105,7 @@ async function syncPlaylist() {
     ? tracksText.split('\n').map(function(s) { return s.trim(); }).filter(function(s) { return s.length > 0; })
     : [];
 
-  const isUuid=id=>typeof id==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  const isUuid=typeof qhValidTrackId==='function'?qhValidTrackId:(id=>typeof id==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
   if(trackIds.some(id=>!isUuid(id))){showToast(t('qh.legacy.valid_uuid'),true,'qh.legacy.valid_uuid');return;}
   const generation=++qhLocalPlaylistGeneration; qhLocalPlaylistBusy=true;
   const button=$('#qh-local-playlist-create'); if(button) button.disabled=true;
@@ -113,9 +113,11 @@ async function syncPlaylist() {
   if (resEl) qhLocaleText(resEl,'common.loading');
 
   try {
-    var resp = await MichiAPI.createPlaylist(name, 'Created from track IDs');
+    var created = typeof qhCreatePlaylistRecord==='function'
+      ? await qhCreatePlaylistRecord(name, 'Created from track IDs')
+      : (function(r){ return { response: r, playlist: r?.playlist || null, id: r?.id || r?.playlist?.id || null }; })(await MichiAPI.createPlaylist(name, 'Created from track IDs'));
     if (!current()) return;
-    var plId = resp?.id || resp?.playlist?.id;
+    var plId = created.id;
     if (!isUuid(plId)) throw new Error('Playlist creation could not be confirmed; check the playlist collection before retrying.');
     var added = 0;
     var failures = [];

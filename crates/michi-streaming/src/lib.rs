@@ -372,15 +372,94 @@ pub async fn transcode_stream(
     transcode_stream_with_plan(file_path, &plan).await
 }
 
+/// Supervised FFmpeg transcode stream (LC-20).
+///
+/// Guarantees:
+/// 1. `ffmpeg` is spawned with `kill_on_drop(true)`.
+/// 2. Dropping the stream early (e.g. client disconnect) OR finishing stdout EOF immediately
+///    kills and reaps the child via `child.wait().await`.
+/// 3. Any attached concurrency guard `G` (such as `OwnedSemaphorePermit`) is held until the
+///    child process has actually exited and been reaped, preventing permit leaks and zombie children.
+pub struct SupervisedTranscodeStream<G: Send + Unpin + 'static = ()> {
+    reader: tokio_util::io::ReaderStream<tokio::process::ChildStdout>,
+    child: Option<tokio::process::Child>,
+    guard: Option<G>,
+}
+
+impl<G: Send + Unpin + 'static> SupervisedTranscodeStream<G> {
+    fn spawn_reaper(&mut self, kill_first: bool) {
+        let Some(mut child) = self.child.take() else {
+            self.guard.take();
+            return;
+        };
+        let guard = self.guard.take();
+        if kill_first {
+            let _ = child.start_kill();
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = child.wait().await;
+                drop(guard);
+            });
+        } else {
+            let _ = child.try_wait();
+            drop(guard);
+        }
+    }
+
+    pub fn child_id(&self) -> Option<u32> {
+        self.child.as_ref().and_then(|c| c.id())
+    }
+}
+
+impl<G: Send + Unpin + 'static> Stream for SupervisedTranscodeStream<G> {
+    type Item = Result<Vec<u8>, io::Error>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        match std::pin::Pin::new(&mut this.reader).poll_next(cx) {
+            std::task::Poll::Ready(Some(Ok(bytes))) => {
+                std::task::Poll::Ready(Some(Ok(bytes.to_vec())))
+            }
+            std::task::Poll::Ready(Some(Err(e))) => {
+                this.spawn_reaper(true);
+                std::task::Poll::Ready(Some(Err(e)))
+            }
+            std::task::Poll::Ready(None) => {
+                this.spawn_reaper(false);
+                std::task::Poll::Ready(None)
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl<G: Send + Unpin + 'static> Drop for SupervisedTranscodeStream<G> {
+    fn drop(&mut self) {
+        self.spawn_reaper(true);
+    }
+}
+
 pub async fn transcode_stream_with_plan(
     file_path: &Path,
     plan: &TranscodePlan,
-) -> Result<impl Stream<Item = Result<Vec<u8>, io::Error>>, StreamError> {
-    use futures_util::StreamExt;
+) -> Result<SupervisedTranscodeStream<()>, StreamError> {
+    transcode_stream_with_plan_guarded(file_path, plan, ()).await
+}
+
+pub async fn transcode_stream_with_plan_guarded<G: Send + Unpin + 'static>(
+    file_path: &Path,
+    plan: &TranscodePlan,
+    guard: G,
+) -> Result<SupervisedTranscodeStream<G>, StreamError> {
     use tokio::process::Command;
     use tokio_util::io::ReaderStream;
 
     let mut cmd = Command::new("ffmpeg");
+    cmd.kill_on_drop(true);
     cmd.arg("-i").arg(file_path).arg("-vn");
 
     match plan.codec {
@@ -445,7 +524,11 @@ pub async fn transcode_stream_with_plan(
         .take()
         .ok_or_else(|| StreamError::Io(io::Error::other("failed to capture ffmpeg stdout")))?;
 
-    Ok(ReaderStream::new(stdout).map(|r| r.map(|b| b.to_vec())))
+    Ok(SupervisedTranscodeStream {
+        reader: ReaderStream::new(stdout),
+        child: Some(child),
+        guard: Some(guard),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -696,6 +779,38 @@ pub fn hls_output_dir(cache_path: &Path, track_id: &str) -> PathBuf {
     cache_path.join("hls").join(track_id)
 }
 
+static HLS_SINGLEFLIGHT_LOCKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+> = std::sync::OnceLock::new();
+
+fn hls_track_lock(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let map = HLS_SINGLEFLIGHT_LOCKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() > 2048 {
+        guard.retain(|_, v| std::sync::Arc::strong_count(v) > 1);
+    }
+    guard
+        .entry(key.to_string())
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+fn hls_source_fingerprint(file_path: &Path) -> String {
+    match std::fs::metadata(file_path) {
+        Ok(m) => {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            format!("v1:{}:{}:aac192k", m.len(), mtime)
+        }
+        Err(_) => "v1:unknown".to_string(),
+    }
+}
+
 pub async fn generate_hls_playlist(
     file_path: &Path,
     cache_path: &Path,
@@ -704,11 +819,32 @@ pub async fn generate_hls_playlist(
     use tokio::process::Command;
 
     let out_dir = hls_output_dir(cache_path, track_id);
-    let _ = tokio::fs::create_dir_all(&out_dir).await;
+    let lock_key = out_dir.to_string_lossy().to_string();
+    let lock = hls_track_lock(&lock_key);
+    let _flight_guard = lock.lock().await;
 
     let playlist_path = out_dir.join("playlist.m3u8");
+    let meta_path = out_dir.join(".source_meta");
+    let expected_fp = hls_source_fingerprint(file_path);
 
-    let status = Command::new("ffmpeg")
+    // Single-flight + freshness check: reuse cache ONLY when playlist exists AND source fingerprint matches.
+    if tokio::fs::try_exists(&playlist_path).await.unwrap_or(false) {
+        if let Ok(existing_fp) = tokio::fs::read_to_string(&meta_path).await {
+            if existing_fp.trim() == expected_fp {
+                return Ok(());
+            }
+        }
+        // Source changed -> invalidate stale HLS segments before regenerating
+        let _ = tokio::fs::remove_dir_all(&out_dir).await;
+    }
+
+    tokio::fs::create_dir_all(&out_dir)
+        .await
+        .map_err(StreamError::Io)?;
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.kill_on_drop(true)
+        .arg("-y")
         .arg("-i")
         .arg(file_path)
         .arg("-vn")
@@ -730,19 +866,19 @@ pub async fn generate_hls_playlist(
         .arg(out_dir.join("seg_%05d.ts").to_str().unwrap())
         .arg(&playlist_path)
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(StreamError::Io)?
-        .wait()
-        .await
-        .map_err(StreamError::Io)?;
+        .stderr(std::process::Stdio::null());
+
+    let mut child = cmd.spawn().map_err(StreamError::Io)?;
+    let status = child.wait().await.map_err(StreamError::Io)?;
 
     if !status.success() {
+        let _ = tokio::fs::remove_dir_all(&out_dir).await;
         return Err(StreamError::Io(io::Error::other(
             "ffmpeg hls segmentation failed",
         )));
     }
 
+    let _ = tokio::fs::write(&meta_path, expected_fp.as_bytes()).await;
     Ok(())
 }
 

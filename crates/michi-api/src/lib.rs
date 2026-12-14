@@ -32,6 +32,7 @@ pub mod aircat_original_file;
 pub mod aircat_producer_security;
 pub mod assets;
 pub mod auth;
+pub mod durable_publish;
 pub mod home_tls_policy;
 mod library;
 mod openapi;
@@ -39,6 +40,7 @@ mod players;
 pub mod pwa;
 mod rooms;
 pub mod root;
+pub mod scan_coordinator;
 mod scrobble;
 pub mod server_caps;
 mod static_files;
@@ -106,11 +108,7 @@ pub struct AppState {
     pub identity: Arc<michi_identity::IdentityManager>,
     /// Canonical v1-lite pairing registry (RAM-only sessions, rate limited).
     pub pairing_registry: Arc<michi_identity::PairingRegistry>,
-    /// Testability observer for generated pairing PINs without leaking over network.
-    pub pairing_display: Arc<RwLock<Option<String>>>,
-    /// Testability observer mapping session_id -> PIN for safe concurrent pairing.
-    pub pairing_sessions_display: Arc<RwLock<HashMap<String, String>>>,
-    /// Bounded, lifecycle-aware administrative pairing display store (R1.7.3).
+    /// Bounded, lifecycle-aware administrative pairing display store (R1.7.3, single PIN authority — LC-10).
     pub pairing_session_store: Arc<RwLock<routes::v1::pair::PairingSessionDisplayStore>>,
     /// Real autonomous playback engine handle.
     pub playback_engine: michi_playback::PlaybackEngineHandle,
@@ -163,6 +161,8 @@ pub struct AppState {
     /// Dedicated 32-byte server-local HMAC-SHA256 key for authenticating opaque pagination
     /// cursors (`cur2_*`), strictly isolated from Home/Link Ed25519 identity keys (R4-B02).
     pub cursor_hmac_key: Arc<[u8; 32]>,
+    /// Unified root-aware library scan coordinator shared across legacy, v1, jobs, and OpenSubsonic (LC-19).
+    pub scan_coordinator: Arc<scan_coordinator::ScanCoordinator>,
 }
 
 /// Linearizable revocation/publication fence (R4-A04).
@@ -239,29 +239,90 @@ impl PublicationFence {
     }
 }
 
-fn load_or_create_cursor_hmac_key(config_path: &std::path::Path) -> [u8; 32] {
+/// Durable atomic loader/initializer for the server-local 32-byte cursor HMAC key (R6-E03).
+pub fn try_load_or_create_cursor_hmac_key(
+    config_path: &std::path::Path,
+) -> Result<[u8; 32], String> {
     use rand::RngCore;
+    use std::io::Write;
     let key_path = config_path.join("cursor_hmac.key");
-    if let Ok(bytes) = std::fs::read(&key_path) {
-        if bytes.len() == 32 {
+    match std::fs::symlink_metadata(&key_path) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(format!(
+                    "existing cursor_hmac.key '{}' is not a regular file",
+                    key_path.display()
+                ));
+            }
+            let bytes = std::fs::read(&key_path).map_err(|e| {
+                format!(
+                    "failed to read existing cursor_hmac.key '{}': {e}",
+                    key_path.display()
+                )
+            })?;
+            if bytes.len() != 32 {
+                return Err(format!(
+                    "corrupt cursor_hmac.key '{}': expected 32 bytes, found {}",
+                    key_path.display(),
+                    bytes.len()
+                ));
+            }
             let mut key = [0u8; 32];
             key.copy_from_slice(&bytes);
-            return key;
+            return Ok(key);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect cursor_hmac.key '{}': {e}",
+                key_path.display()
+            ));
         }
     }
+
     let mut key = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut key);
-    let _ = std::fs::create_dir_all(config_path);
+    std::fs::create_dir_all(config_path)
+        .map_err(|e| format!("failed to create config dir for cursor_hmac.key: {e}"))?;
     let tmp_path = config_path.join(format!(".cursor_hmac.key.{}.tmp", Uuid::new_v4().simple()));
-    if std::fs::write(&tmp_path, key).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-        }
-        let _ = std::fs::rename(&tmp_path, &key_path);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| format!("failed to create temp cursor_hmac.key: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
     }
-    key
+    if let Err(e) = f.write_all(&key).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("failed to write/fsync cursor_hmac.key: {e}"));
+    }
+    drop(f);
+    if let Err(e) = std::fs::rename(&tmp_path, &key_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("failed to atomically persist cursor_hmac.key: {e}"));
+    }
+    let _ = crate::durable_publish::sync_parent_dir(config_path);
+    Ok(key)
+}
+
+fn load_or_create_cursor_hmac_key(config_path: &std::path::Path) -> [u8; 32] {
+    match try_load_or_create_cursor_hmac_key(config_path) {
+        Ok(k) => k,
+        Err(e) => {
+            use rand::RngCore;
+            tracing::error!(
+                error = %e,
+                "cursor_hmac.key could not be loaded/persisted; falling back to ephemeral process key (existing cur2_* cursors will be invalidated across restarts)"
+            );
+            let mut key = [0u8; 32];
+            rand::rngs::OsRng.fill_bytes(&mut key);
+            key
+        }
+    }
 }
 
 /// Marker inserted into request extensions exclusively by the HTTPS/TLS accept loop.
@@ -1722,8 +1783,6 @@ impl AppState {
             )
             .with_db_pool(db.clone());
         let pairing_registry = Arc::new(michi_identity::PairingRegistry::new());
-        let pairing_display = Arc::new(RwLock::new(None));
-        let pairing_sessions_display = Arc::new(RwLock::new(HashMap::new()));
         let pairing_session_store = Arc::new(RwLock::new(
             routes::v1::pair::PairingSessionDisplayStore::new(),
         ));
@@ -1934,8 +1993,6 @@ impl AppState {
             task_handles,
             identity,
             pairing_registry,
-            pairing_display,
-            pairing_sessions_display,
             pairing_session_store,
             playback_engine,
             playback_projection: playback_projector,
@@ -1960,6 +2017,7 @@ impl AppState {
             queue_coordinator: Arc::new(playback_queue::ActiveQueueCoordinator::new()),
             publication_fence: Arc::new(PublicationFence::new()),
             cursor_hmac_key: Arc::new(load_or_create_cursor_hmac_key(&config_path_for_hmac)),
+            scan_coordinator: Arc::new(scan_coordinator::ScanCoordinator::new()),
         };
 
         state.spawn_background_tasks();
@@ -2375,42 +2433,25 @@ async fn run_job_worker(
     }
     match kind {
         "scan" => {
-            tracing::info!("job {}: starting library scan", job_id);
-            let paths = &state.config.music_paths;
-            let mut total = 0usize;
-            for (index, path) in paths.iter().enumerate() {
-                if cancel.is_cancelled() {
-                    return Err("cancelled".into());
-                }
-                let probe_path = path.clone();
-                let available = tokio::task::spawn_blocking(move || {
-                    std::fs::read_dir(probe_path)
-                        .map(|_| ())
-                        .map_err(|error| error.to_string())
-                })
-                .await
-                .map_err(|error| format!("mount probe failed: {error}"))?;
-                if let Err(error) = available {
-                    let _ = michi_db::update_mount_state(
-                        db,
-                        &path.display().to_string(),
-                        "unavailable",
-                        &error,
-                    )
-                    .await;
-                    tracing::warn!(path = %path.display(), %error, "scan skipped unavailable mount");
-                    continue;
-                }
-                let scan_res = michi_scanner::scan_root_cancellable(path, cancel.clone()).await;
-                michi_scanner::reconcile_root(db, path, &scan_res, cancel)
-                    .await
-                    .map_err(|error| format!("reconcile error: {error}"))?;
-                total += scan_res.tracks().len();
-                let progress = (index + 1) as f64 / paths.len().max(1) as f64;
-                let _ = michi_db::update_job_progress(db, job_id, progress).await;
+            tracing::info!(
+                "job {}: starting library scan via unified ScanCoordinator",
+                job_id
+            );
+            let outcome = state
+                .scan_coordinator
+                .run_library_scan(
+                    db,
+                    &state.config.music_paths,
+                    cancel.clone(),
+                    Some(&state.tx),
+                    Some(job_id),
+                )
+                .await?;
+            if outcome.cancelled {
+                return Err("cancelled".into());
             }
             record_audit(db, "scan_completed", Some("library"), None, None).await;
-            Ok(format!("scanned {total} tracks"))
+            Ok(format!("scanned {} tracks", outcome.scanned))
         }
         "sync" => {
             tracing::info!("job {}: triggering sync", job_id);

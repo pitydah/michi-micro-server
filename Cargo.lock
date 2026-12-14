@@ -1904,6 +1904,7 @@ dependencies = [
  "libc",
  "md5",
  "mdns-sd",
+ "michi-client",
  "michi-config",
  "michi-connect",
  "michi-core",

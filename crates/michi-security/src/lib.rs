@@ -279,6 +279,7 @@ pub async fn content_type_middleware(
         let path = req.uri().path();
         let is_binary_aircat_push_upload = path.starts_with("/api/v1/aircat/push/")
             && (path.ends_with("/upload") || path.contains("/chunks/"));
+        let is_backup_bundle_upload = path == "/api/v1/backup/bundle";
         let ct = req
             .headers()
             .get("Content-Type")
@@ -286,6 +287,8 @@ pub async fn content_type_middleware(
             .unwrap_or("");
         let has_valid_ct = if is_binary_aircat_push_upload {
             ct.starts_with("application/octet-stream")
+        } else if is_backup_bundle_upload {
+            ct.starts_with("application/gzip") || ct.starts_with("application/octet-stream")
         } else {
             ct.starts_with("application/json")
         };
@@ -295,6 +298,8 @@ pub async fn content_type_middleware(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 if is_binary_aircat_push_upload {
                     "415 Content-Type must be application/octet-stream".into()
+                } else if is_backup_bundle_upload {
+                    "415 Content-Type must be application/gzip or application/octet-stream".into()
                 } else {
                     "415 Content-Type must be application/json".into()
                 },

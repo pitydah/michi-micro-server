@@ -13,7 +13,6 @@ const HERO_CAT_CSS: &str = include_str!("../static/hero-cat.css");
 const JS: &str = include_str!("../static/app.js");
 const LOGO: &[u8] = include_bytes!("../static/assets/michi-logo.svg");
 const FAVICON_SVG: &[u8] = include_bytes!("../static/assets/michi-micro-server.svg");
-const FAVICON_PNG: &[u8] = include_bytes!("../static/assets/michi-micro-server.png");
 const ICON_180_PNG: &[u8] = include_bytes!("../static/assets/michi-micro-server-180.png");
 const ICON_192_PNG: &[u8] = include_bytes!("../static/assets/michi-micro-server-192.png");
 const ICON_512_PNG: &[u8] = include_bytes!("../static/assets/michi-micro-server-512.png");
@@ -148,16 +147,11 @@ pub async fn favicon_svg(headers: HeaderMap) -> impl IntoResponse {
     )
 }
 
+/// LC-18: `/static/assets/michi-micro-server.png` is byte-for-byte identical to the
+/// 512px PNG icon; serve both routes from the single embedded `ICON_512_PNG` source
+/// and shared ETag cache so the 92 KB asset is never duplicated in the binary.
 pub async fn favicon_png(headers: HeaderMap) -> impl IntoResponse {
-    static ETAG: OnceLock<String> = OnceLock::new();
-    static_asset_response(
-        &headers,
-        "image/png",
-        "public, max-age=86400",
-        FAVICON_PNG,
-        cached_etag(&ETAG, FAVICON_PNG),
-        true,
-    )
+    icon_512_png(headers).await
 }
 
 fn png_response(
@@ -412,5 +406,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(icon_304.status(), StatusCode::NOT_MODIFIED);
+
+        // LC-18: favicon_png and icon_512_png serve the single embedded 512px PNG with identical ETag.
+        let fav_resp = favicon_png(HeaderMap::new()).await.into_response();
+        let i512_resp = icon_512_png(HeaderMap::new()).await.into_response();
+        assert_eq!(fav_resp.status(), StatusCode::OK);
+        assert_eq!(i512_resp.status(), StatusCode::OK);
+        assert_eq!(
+            fav_resp.headers().get(header::ETAG),
+            i512_resp.headers().get(header::ETAG)
+        );
     }
 }

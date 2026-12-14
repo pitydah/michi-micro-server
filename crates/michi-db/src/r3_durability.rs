@@ -853,6 +853,7 @@ pub async fn update_playlist_cas(
             .unwrap_or_else(|_| Utc::now()),
     };
 
+    crate::record_change_tx(&mut tx, "playlist", &id_str, "update", None).await?;
     tx.commit().await?;
     Ok((playlist, next_ver))
 }
@@ -885,8 +886,77 @@ pub async fn delete_playlist_cas(
         });
     }
 
+    crate::record_change_tx(&mut tx, "playlist", &id_str, "delete", None).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Atomically creates a playlist and appends all provided `track_ids` in a single
+/// `BEGIN IMMEDIATE` SQLite transaction (LC-03/LC-04), updating `track_count`, `version`,
+/// and `change_journal` together.
+pub async fn create_playlist_with_tracks(
+    pool: &SqlitePool,
+    input: &michi_core::PlaylistCreate,
+    user_id: Option<&Uuid>,
+    track_ids: &[Uuid],
+) -> Result<(Playlist, i64, usize), PlaylistCasError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    // Validate all track IDs exist before creating anything
+    let mut missing = Vec::new();
+    let mut checked: HashSet<Uuid> = HashSet::new();
+    for tid in track_ids {
+        if !checked.insert(*tid) {
+            continue;
+        }
+        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE id = ?")
+            .bind(tid.to_string())
+            .fetch_one(&mut *tx)
+            .await?;
+        if exists == 0 {
+            missing.push(*tid);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(PlaylistCasError::InvalidTrackIds(missing));
+    }
+
+    let mut playlist = crate::create_playlist_tx(&mut tx, input, user_id).await?;
+    let pid_str = playlist.id.to_string();
+    let now = Utc::now().to_rfc3339();
+
+    for (pos, tid) in track_ids.iter().enumerate() {
+        let entry_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO playlist_tracks (id, playlist_id, track_id, position, added_at)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&entry_id)
+        .bind(&pid_str)
+        .bind(tid.to_string())
+        .bind(pos as i64)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let count = track_ids.len() as i64;
+    let version = if count > 0 { 2 } else { 1 };
+    if count > 0 {
+        sqlx::query(
+            "UPDATE playlists SET track_count = ?, updated_at = ?, version = ? WHERE id = ?",
+        )
+        .bind(count)
+        .bind(&now)
+        .bind(version)
+        .bind(&pid_str)
+        .execute(&mut *tx)
+        .await?;
+        playlist.track_count = count;
+    }
+
+    tx.commit().await?;
+    Ok((playlist, version, track_ids.len()))
 }
 
 pub async fn replace_playlist_tracks_cas(
@@ -961,6 +1031,7 @@ pub async fn replace_playlist_tracks_cas(
         });
     }
 
+    crate::record_change_tx(&mut tx, "playlist", &id_str, "replace_tracks", None).await?;
     tx.commit().await?;
     Ok(next_ver)
 }
@@ -1041,6 +1112,7 @@ pub async fn reorder_playlist_entries_cas(
         });
     }
 
+    crate::record_change_tx(&mut tx, "playlist", &id_str, "reorder", None).await?;
     tx.commit().await?;
     Ok(next_ver)
 }
@@ -1113,6 +1185,14 @@ pub async fn add_track_to_playlist_cas(
         });
     }
 
+    crate::record_change_tx(
+        &mut tx,
+        "playlist",
+        &pid_str,
+        "add_track",
+        Some(&track_id.to_string()),
+    )
+    .await?;
     tx.commit().await?;
     Ok((
         PlaylistTrack {
@@ -1211,6 +1291,14 @@ pub async fn remove_playlist_entry_cas(
         });
     }
 
+    crate::record_change_tx(
+        &mut tx,
+        "playlist",
+        &pid_str,
+        "remove_track",
+        Some(&target_str),
+    )
+    .await?;
     tx.commit().await?;
     Ok((true, next_ver))
 }
@@ -1828,6 +1916,20 @@ pub async fn index_published_aircat_track_atomic(
         }
         Uuid::parse_str(&existing_id).unwrap_or(track.id)
     } else {
+        // R6-E01: Guard against cross-root PK collision before inserting.
+        let existing_path_for_id: Option<String> =
+            sqlx::query_scalar("SELECT file_path FROM tracks WHERE id = ?")
+                .bind(track.id.to_string())
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some(other_path) = existing_path_for_id {
+            if other_path != track.file_path {
+                return Err(DbError::InvalidData(format!(
+                    "REFUSING_TRACK_ID_COLLISION: id {} already belongs to {}",
+                    track.id, other_path
+                )));
+            }
+        }
         let (album_id, legacy_alias_id, release_key, album_title, album_artist_eff) =
             compute_album_release_key_and_ids(
                 track.album.as_deref(),
@@ -1882,6 +1984,7 @@ pub async fn index_published_aircat_track_atomic(
     };
 
     let track_id_str = final_track_id.to_string();
+    crate::record_change_tx(&mut tx, "track", &track_id_str, "upsert", None).await?;
     sqlx::query(
         "UPDATE aircat_push_journal
          SET phase = 'INDEXED', track_id = ?, error_code = NULL, error_message = NULL, updated_at = ?

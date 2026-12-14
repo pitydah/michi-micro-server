@@ -82,39 +82,39 @@ pub async fn scan_handler(
         }
     }
 
-    let _ = state.tx.send(r#"{"type":"scan_start"}"#.to_string());
-
     info!("scanning music library at {:?}", music_paths);
 
-    let tracks = michi_scanner::scan_directories_with_concurrency(
-        music_paths,
-        state.config.resource_profile.scan_concurrency(),
-    )
-    .await;
-    let scanned = tracks.len();
-
-    let saved = michi_db::upsert_tracks(&state.db, &tracks)
+    // LC-19: Delegate to the single root-aware ScanCoordinator.
+    let cancel = state
+        .module_tokens
+        .read()
+        .await
+        .get("scan")
+        .cloned()
+        .unwrap_or_default();
+    let outcome = state
+        .scan_coordinator
+        .run_library_scan(&state.db, music_paths, cancel, Some(&state.tx), None)
         .await
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ErrorResponse {
                     status: "error".to_string(),
-                    message: format!("database error: {e}"),
+                    message: format!("scan error: {e}"),
                 }),
             )
         })?;
 
-    info!("scan complete: {} tracks scanned, {} saved", scanned, saved);
-
-    let _ = state.tx.send(format!(
-        r#"{{"type":"scan_done","scanned":{scanned},"saved":{saved}}}"#
-    ));
+    info!(
+        "scan complete: {} tracks scanned, {} saved",
+        outcome.scanned, outcome.saved
+    );
 
     Ok(Json(ScanResponse {
         status: "ok".to_string(),
-        scanned,
-        saved,
+        scanned: outcome.scanned,
+        saved: outcome.saved,
     }))
 }
 
@@ -129,64 +129,22 @@ pub struct TracksQuery {
     path = "/api/tracks",
     tag = "Tracks",
     params(
-        ("limit" = Option<i64>, Query, description = "Maximum number of tracks"),
+        ("limit" = Option<i64>, Query, description = "Maximum number of tracks (bounded 1..=500, default 500)"),
         ("offset" = Option<i64>, Query, description = "Number of tracks to skip"),
     ),
     responses(
-        (status = 200, description = "List of tracks", body = Vec<michi_core::Track>),
+        (status = 200, description = "List of tracks (safe projection without host file_path)", body = Vec<michi_core::SafeTrack>),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     )
 )]
 pub async fn tracks_handler(
     State(state): State<AppState>,
     Query(query): Query<TracksQuery>,
-) -> Result<Json<Vec<michi_core::Track>>, (StatusCode, Json<ErrorResponse>)> {
-    let tracks = if let Some(limit) = query.limit {
-        let limit = limit.clamp(1, 500);
-        let offset = query.offset.unwrap_or(0).max(0);
-        michi_db::list_tracks_paged(&state.db, limit, offset).await
-    } else {
-        michi_db::list_tracks(&state.db).await
-    }
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                status: "error".to_string(),
-                message: format!("database error: {e}"),
-            }),
-        )
-    })?;
-
-    Ok(Json(tracks))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct SearchParams {
-    pub q: String,
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/search",
-    tag = "Tracks",
-    params(
-        ("q" = String, Query, description = "Search query"),
-    ),
-    responses(
-        (status = 200, description = "Search results", body = Vec<michi_core::Track>),
-        (status = 500, description = "Internal server error", body = ErrorResponse)
-    )
-)]
-pub async fn search_handler(
-    State(state): State<AppState>,
-    Query(params): Query<SearchParams>,
-) -> Result<Json<Vec<michi_core::Track>>, (StatusCode, Json<ErrorResponse>)> {
-    if params.q.trim().is_empty() {
-        return Ok(Json(Vec::new()));
-    }
-
-    let tracks = michi_db::search_tracks(&state.db, params.q.trim())
+) -> Result<Json<Vec<michi_core::SafeTrack>>, (StatusCode, Json<ErrorResponse>)> {
+    // LC-01/LC-12: Always enforce SQL-level bounded paging and safe track DTO (zero file_path).
+    let limit = query.limit.unwrap_or(500).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let tracks = michi_db::list_tracks_paged(&state.db, limit, offset)
         .await
         .map_err(|e| {
             (
@@ -198,7 +156,63 @@ pub async fn search_handler(
             )
         })?;
 
-    Ok(Json(tracks))
+    Ok(Json(
+        tracks
+            .into_iter()
+            .map(michi_core::SafeTrack::from)
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchParams {
+    pub q: String,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/search",
+    tag = "Tracks",
+    params(
+        ("q" = String, Query, description = "Search query"),
+        ("limit" = Option<i64>, Query, description = "Maximum results (1..=500, default 200)"),
+        ("offset" = Option<i64>, Query, description = "Number of results to skip"),
+    ),
+    responses(
+        (status = 200, description = "Search results (safe projection)", body = Vec<michi_core::SafeTrack>),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    )
+)]
+pub async fn search_handler(
+    State(state): State<AppState>,
+    Query(params): Query<SearchParams>,
+) -> Result<Json<Vec<michi_core::SafeTrack>>, (StatusCode, Json<ErrorResponse>)> {
+    if params.q.trim().is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+
+    let limit = params.limit.unwrap_or(200).clamp(1, 500);
+    let offset = params.offset.unwrap_or(0).max(0);
+    let (tracks, _total) = michi_db::search_tracks_paged(&state.db, params.q.trim(), limit, offset)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    status: "error".to_string(),
+                    message: format!("database error: {e}"),
+                }),
+            )
+        })?;
+
+    Ok(Json(
+        tracks
+            .into_iter()
+            .map(michi_core::SafeTrack::from)
+            .collect(),
+    ))
 }
 
 #[utoipa::path(
@@ -234,7 +248,7 @@ pub async fn stats_handler(
         ("id" = Uuid, Path, description = "Track UUID"),
     ),
     responses(
-        (status = 200, description = "Track found", body = michi_core::Track),
+        (status = 200, description = "Track found", body = michi_core::SafeTrack),
         (status = 404, description = "Track not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     )
@@ -242,7 +256,7 @@ pub async fn stats_handler(
 pub async fn track_handler(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> Result<Json<michi_core::Track>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<michi_core::SafeTrack>, (StatusCode, Json<ErrorResponse>)> {
     let track = michi_db::get_track(&state.db, &id)
         .await
         .map_err(|e| {
@@ -264,7 +278,7 @@ pub async fn track_handler(
             )
         })?;
 
-    Ok(Json(track))
+    Ok(Json(michi_core::SafeTrack::from(track)))
 }
 
 #[utoipa::path(
@@ -316,7 +330,7 @@ pub async fn delete_track_handler(
     ),
     request_body = michi_core::TrackUpdate,
     responses(
-        (status = 200, description = "Track updated", body = michi_core::Track),
+        (status = 200, description = "Track updated", body = michi_core::SafeTrack),
         (status = 404, description = "Track not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     )
@@ -325,7 +339,7 @@ pub async fn update_track_handler(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Json(update): Json<michi_core::TrackUpdate>,
-) -> Result<Json<michi_core::Track>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<michi_core::SafeTrack>, (StatusCode, Json<ErrorResponse>)> {
     let updated = michi_db::update_track(&state.db, &id, &update)
         .await
         .map_err(|e| {
@@ -369,7 +383,7 @@ pub async fn update_track_handler(
             )
         })?;
 
-    Ok(Json(track))
+    Ok(Json(michi_core::SafeTrack::from(track)))
 }
 
 #[utoipa::path(
@@ -405,6 +419,10 @@ pub async fn delete_all_tracks_handler(
     get,
     path = "/api/albums",
     tag = "Albums",
+    params(
+        ("limit" = Option<i64>, Query, description = "Maximum number of albums (1..=500, default 500)"),
+        ("offset" = Option<i64>, Query, description = "Number of albums to skip"),
+    ),
     responses(
         (status = 200, description = "List of albums", body = Vec<michi_core::AlbumSummary>),
         (status = 500, description = "Internal server error", body = ErrorResponse)
@@ -412,16 +430,21 @@ pub async fn delete_all_tracks_handler(
 )]
 pub async fn albums_handler(
     State(state): State<AppState>,
+    Query(query): Query<TracksQuery>,
 ) -> Result<Json<Vec<michi_core::AlbumSummary>>, (StatusCode, Json<ErrorResponse>)> {
-    let albums = michi_db::list_albums(&state.db).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                status: "error".to_string(),
-                message: format!("database error: {e}"),
-            }),
-        )
-    })?;
+    let limit = query.limit.unwrap_or(500).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let albums = michi_db::list_albums_paged(&state.db, limit, offset)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    status: "error".to_string(),
+                    message: format!("database error: {e}"),
+                }),
+            )
+        })?;
     Ok(Json(albums))
 }
 
@@ -429,6 +452,10 @@ pub async fn albums_handler(
     get,
     path = "/api/artists",
     tag = "Artists",
+    params(
+        ("limit" = Option<i64>, Query, description = "Maximum number of artists (1..=500, default 500)"),
+        ("offset" = Option<i64>, Query, description = "Number of artists to skip"),
+    ),
     responses(
         (status = 200, description = "List of artists", body = Vec<michi_core::ArtistSummary>),
         (status = 500, description = "Internal server error", body = ErrorResponse)
@@ -436,16 +463,21 @@ pub async fn albums_handler(
 )]
 pub async fn artists_handler(
     State(state): State<AppState>,
+    Query(query): Query<TracksQuery>,
 ) -> Result<Json<Vec<michi_core::ArtistSummary>>, (StatusCode, Json<ErrorResponse>)> {
-    let artists = michi_db::list_artists(&state.db).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                status: "error".to_string(),
-                message: format!("database error: {e}"),
-            }),
-        )
-    })?;
+    let limit = query.limit.unwrap_or(500).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let artists = michi_db::list_artists_paged(&state.db, limit, offset)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    status: "error".to_string(),
+                    message: format!("database error: {e}"),
+                }),
+            )
+        })?;
     Ok(Json(artists))
 }
 
@@ -455,17 +487,22 @@ pub async fn artists_handler(
     tag = "Albums",
     params(
         ("album" = String, Path, description = "Album name"),
+        ("limit" = Option<i64>, Query, description = "Maximum number of tracks (1..=500, default 500)"),
+        ("offset" = Option<i64>, Query, description = "Number of tracks to skip"),
     ),
     responses(
-        (status = 200, description = "Album tracks", body = Vec<michi_core::Track>),
+        (status = 200, description = "Album tracks (safe projection)", body = Vec<michi_core::SafeTrack>),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     )
 )]
 pub async fn album_tracks_handler(
     State(state): State<AppState>,
     Path(album): Path<String>,
-) -> Result<Json<Vec<michi_core::Track>>, (StatusCode, Json<ErrorResponse>)> {
-    let tracks = michi_db::get_album_tracks(&state.db, &album)
+    Query(query): Query<TracksQuery>,
+) -> Result<Json<Vec<michi_core::SafeTrack>>, (StatusCode, Json<ErrorResponse>)> {
+    let limit = query.limit.unwrap_or(500).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let tracks = michi_db::get_album_tracks_paged(&state.db, &album, limit, offset)
         .await
         .map_err(|e| {
             (
@@ -476,7 +513,12 @@ pub async fn album_tracks_handler(
                 }),
             )
         })?;
-    Ok(Json(tracks))
+    Ok(Json(
+        tracks
+            .into_iter()
+            .map(michi_core::SafeTrack::from)
+            .collect(),
+    ))
 }
 
 #[utoipa::path(
@@ -485,17 +527,22 @@ pub async fn album_tracks_handler(
     tag = "Artists",
     params(
         ("artist" = String, Path, description = "Artist name"),
+        ("limit" = Option<i64>, Query, description = "Maximum number of tracks (1..=500, default 500)"),
+        ("offset" = Option<i64>, Query, description = "Number of tracks to skip"),
     ),
     responses(
-        (status = 200, description = "Artist tracks", body = Vec<michi_core::Track>),
+        (status = 200, description = "Artist tracks (safe projection)", body = Vec<michi_core::SafeTrack>),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     )
 )]
 pub async fn artist_tracks_handler(
     State(state): State<AppState>,
     Path(artist): Path<String>,
-) -> Result<Json<Vec<michi_core::Track>>, (StatusCode, Json<ErrorResponse>)> {
-    let tracks = michi_db::get_artist_tracks(&state.db, &artist)
+    Query(query): Query<TracksQuery>,
+) -> Result<Json<Vec<michi_core::SafeTrack>>, (StatusCode, Json<ErrorResponse>)> {
+    let limit = query.limit.unwrap_or(500).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let tracks = michi_db::get_artist_tracks_paged(&state.db, &artist, limit, offset)
         .await
         .map_err(|e| {
             (
@@ -506,7 +553,12 @@ pub async fn artist_tracks_handler(
                 }),
             )
         })?;
-    Ok(Json(tracks))
+    Ok(Json(
+        tracks
+            .into_iter()
+            .map(michi_core::SafeTrack::from)
+            .collect(),
+    ))
 }
 
 #[utoipa::path(
@@ -523,99 +575,27 @@ pub async fn artist_tracks_handler(
     )
 )]
 pub async fn artwork_handler(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-) -> Result<axum::response::Response, (StatusCode, Json<ErrorResponse>)> {
-    let track = michi_db::get_track(&state.db, &id)
-        .await
-        .map_err(|e| {
+    state: State<AppState>,
+    id: Path<Uuid>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    // LC-01: Delegate legacy /api/artwork/:id to v1 artwork authority (ETag, MIME validation, path containment).
+    match crate::routes::v1::artwork::artwork_handler(state, id, headers).await {
+        Ok(resp) => resp,
+        Err((status, Json(err))) => {
+            let msg = err["error"]["message"]
+                .as_str()
+                .unwrap_or("artwork error")
+                .to_string();
             (
-                StatusCode::INTERNAL_SERVER_ERROR,
+                status,
                 Json(ErrorResponse {
                     status: "error".to_string(),
-                    message: format!("database error: {e}"),
+                    message: msg,
                 }),
             )
-        })?
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(ErrorResponse {
-                    status: "error".to_string(),
-                    message: format!("track not found: {id}"),
-                }),
-            )
-        })?;
-
-    let cache_path = state.config.cache_path.join("artwork");
-    let artwork_path = cache_path.join(id.to_string());
-
-    if artwork_path.exists() {
-        let data = tokio::fs::read(&artwork_path).await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    status: "error".to_string(),
-                    message: format!("failed to read artwork: {e}"),
-                }),
-            )
-        })?;
-        let mime = infer::get(&data)
-            .map(|t| t.mime_type())
-            .unwrap_or("image/jpeg");
-        return Ok(artwork_response(mime, data));
-    }
-
-    let path = std::path::Path::new(&track.file_path);
-    if path.is_absolute() && path.exists() {
-        let result = extract_and_cache(path, &cache_path, &id).await;
-        if let Ok(resp) = result {
-            return Ok(resp);
+                .into_response()
         }
-    } else {
-        for music_path in &state.config.music_paths {
-            let full = music_path.join(path);
-            if full.exists() {
-                let result = extract_and_cache(&full, &cache_path, &id).await;
-                if let Ok(resp) = result {
-                    return Ok(resp);
-                }
-            }
-        }
-    }
-
-    Err((
-        StatusCode::NOT_FOUND,
-        Json(ErrorResponse {
-            status: "error".to_string(),
-            message: "no artwork found".to_string(),
-        }),
-    ))
-}
-
-fn artwork_response(mime: &str, data: Vec<u8>) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, mime.parse().unwrap());
-    headers.insert(header::CONTENT_LENGTH, data.len().into());
-    (headers, data).into_response()
-}
-
-async fn extract_and_cache(
-    path: &std::path::Path,
-    cache_path: &std::path::Path,
-    id: &Uuid,
-) -> Result<Response, ()> {
-    match michi_metadata::extract_artwork(path) {
-        Ok(data) => {
-            tokio::fs::create_dir_all(cache_path).await.ok();
-            let artwork_path = cache_path.join(id.to_string());
-            let _ = tokio::fs::write(&artwork_path, &data).await;
-            let mime = infer::get(&data)
-                .map(|t| t.mime_type())
-                .unwrap_or("image/jpeg");
-            Ok(artwork_response(mime, data))
-        }
-        Err(_) => Err(()),
     }
 }
 
@@ -872,37 +852,47 @@ pub async fn set_playback_state_handler(
     State(state): State<AppState>,
     Json(input): Json<SetPlaybackState>,
 ) -> Result<Json<michi_sync::PlaybackState>, (StatusCode, Json<ErrorResponse>)> {
+    // LC-07: Enforce playback module fail-closed gate consistently with v1 playback authority.
+    if state.disabled_modules.read().await.contains("playback") {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorResponse {
+                status: "error".into(),
+                message: "playback module is disabled".into(),
+            }),
+        ));
+    }
+
     if let Some(vol) = input.volume {
         let vol_u8 = (vol * 100.0).round().clamp(0.0, 100.0) as u8;
         let _ = state.playback_engine.set_volume(vol_u8).await;
     }
-    if let Some(tid) = input.track_id {
+
+    let resolved_track = if let Some(tid) = input.track_id {
         let resolver = michi_playback::SqliteTrackResolver::new(
             state.db.clone(),
             state.config.music_paths.clone(),
         );
-        if let Ok(track) = resolver.get_track(tid).await {
-            let _ = state
-                .playback_engine
-                .load_track(track, input.position_ms)
-                .await;
-        }
+        resolver.get_track(tid).await.ok()
+    } else {
+        None
+    };
+
+    if let Some(ref track) = resolved_track {
+        let _ = state
+            .playback_engine
+            .load_track(track.clone(), input.position_ms)
+            .await;
     }
     if input.playing {
         let selection_opt = state.playback_output_selection.read().await.clone();
         if let Some(selection) = selection_opt {
             if let Ok(plan) = crate::output::resolve_output(&selection, &state).await {
-                if let Some(tid) = input.track_id {
-                    let resolver = michi_playback::SqliteTrackResolver::new(
-                        state.db.clone(),
-                        state.config.music_paths.clone(),
-                    );
-                    if let Ok(track) = resolver.get_track(tid).await {
-                        let _ = state
-                            .playback_engine
-                            .play(track, plan.sinks, plan.description, input.position_ms)
-                            .await;
-                    }
+                if let Some(track) = resolved_track {
+                    let _ = state
+                        .playback_engine
+                        .play(track, plan.sinks, plan.description, input.position_ms)
+                        .await;
                 }
             }
         }
@@ -938,6 +928,7 @@ pub async fn set_playback_state_handler(
         lamport: Some(state.playback_projection.next_lamport()),
     };
 
+    *state.playback_state.write().await = out_state.clone();
     let _ = state.sync_tx.send(out_state.clone().into());
     Ok(Json(out_state))
 }
@@ -1065,21 +1056,20 @@ pub async fn import_playlist_handler(
     };
 
     let user_id = state.get_user_id(&headers).await;
-    let playlist = michi_db::create_playlist(&state.db, &create, user_id.as_ref())
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    status: "error".to_string(),
-                    message: format!("database error: {e}"),
-                }),
-            )
-        })?;
-
-    for track in &matched_tracks {
-        let _ = michi_db::add_track_to_playlist(&state.db, &playlist.id, &track.id).await;
-    }
+    let track_ids: Vec<Uuid> = matched_tracks.iter().map(|t| t.id).collect();
+    // LC-03: Create playlist + tracks atomically in a single CAS transaction (zero N+1 partial writes).
+    let (playlist, _ver, _) =
+        michi_db::create_playlist_with_tracks(&state.db, &create, user_id.as_ref(), &track_ids)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        status: "error".to_string(),
+                        message: format!("database error: {e:?}"),
+                    }),
+                )
+            })?;
 
     let _ = state.tx.send(r#"{"type":"playlist_updated"}"#.to_string());
 
@@ -1136,14 +1126,14 @@ pub async fn reorder_playlist_handler(
         ("id" = Uuid, Path, description = "Playlist UUID"),
     ),
     responses(
-        (status = 200, description = "Playlist tracks", body = Vec<michi_core::Track>),
+        (status = 200, description = "Playlist tracks (safe projection)", body = Vec<michi_core::SafeTrack>),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     )
 )]
 pub async fn get_playlist_tracks_handler(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-) -> Result<Json<Vec<michi_core::Track>>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<Vec<michi_core::SafeTrack>>, (StatusCode, Json<ErrorResponse>)> {
     let tracks = michi_db::get_playlist_tracks(&state.db, &id)
         .await
         .map_err(|e| {
@@ -1155,7 +1145,12 @@ pub async fn get_playlist_tracks_handler(
                 }),
             )
         })?;
-    Ok(Json(tracks.into_iter().map(|(_, t)| t).collect()))
+    Ok(Json(
+        tracks
+            .into_iter()
+            .map(|(_, t)| michi_core::SafeTrack::from(t))
+            .collect(),
+    ))
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -1169,7 +1164,7 @@ pub struct ShareInfo {
 pub struct SharedPlaylist {
     pub name: String,
     pub description: Option<String>,
-    pub tracks: Vec<michi_core::Track>,
+    pub tracks: Vec<michi_core::SharedTrack>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -1346,6 +1341,17 @@ pub async fn disable_share_handler(
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/shared/{code}",
+    tag = "Playlists",
+    params(("code" = String, Path, description = "Public playlist share code")),
+    responses(
+        (status = 200, description = "Shared playlist (minimal public DTO)", body = SharedPlaylist),
+        (status = 404, description = "Share code not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    )
+)]
 pub async fn shared_playlist_handler(
     State(state): State<AppState>,
     Path(code): Path<String>,
@@ -1366,7 +1372,10 @@ pub async fn shared_playlist_handler(
         Some((playlist, tracks)) => Ok(Json(SharedPlaylist {
             name: playlist.name,
             description: playlist.description,
-            tracks: tracks.into_iter().map(|(_, t)| t).collect(),
+            tracks: tracks
+                .into_iter()
+                .map(|(_, t)| michi_core::SharedTrack::from(t))
+                .collect(),
         })),
         None => Err((
             StatusCode::NOT_FOUND,

@@ -1370,7 +1370,11 @@ async fn test_pair_start_response_must_not_contain_pin() {
     assert!(body.get("server_public_key").is_some());
 
     // Verify local observer did capture the PIN safely in memory
-    let captured_pin = state.pairing_display.read().await;
+    let captured_pin = state
+        .pairing_session_store
+        .read()
+        .await
+        .latest_pending_pin();
     assert!(
         captured_pin.is_some(),
         "PIN must be recorded in local display observer"
@@ -1491,10 +1495,10 @@ async fn test_three_way_integration_e2e_flow() {
 
     // 3. User observes PIN on Micro Server display observer and inputs into Mobile
     let observed_pin = state
-        .pairing_display
+        .pairing_session_store
         .read()
         .await
-        .clone()
+        .latest_pending_pin()
         .expect("PIN on observer");
 
     // 4. Mobile confirms pairing

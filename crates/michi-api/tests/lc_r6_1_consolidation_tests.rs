@@ -1,0 +1,1469 @@
+//! Legacy Consolidation R6.1 Acceptance Tests (T01..T12)
+//! Verifies consolidated authorities, security boundaries, durability, and interoperability parity.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use michi_api::{create_router, AppState};
+use michi_core::{AudioFormat, Track};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+fn test_config() -> michi_config::Config {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.keep();
+    let music = base.join("music");
+    let config_dir = base.join("config");
+    let cache = base.join("cache");
+    std::fs::create_dir_all(&music).unwrap();
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+
+    michi_config::Config {
+        port: 9090,
+        music_paths: vec![music],
+        config_path: config_dir,
+        cache_path: cache,
+        database_url: "sqlite::memory:".to_string(),
+        version: "test-lc-r6.1",
+        sync_peers: Vec::new(),
+        sync_name: "lc-test".to_string(),
+        listenbrainz_token: None,
+        lastfm_token: None,
+        scrobble_enabled: false,
+        auth_username: None,
+        auth_password: None,
+        auth_enabled: true,
+        allow_registration: false,
+        server_id: Uuid::new_v4(),
+        cors_origin: None,
+        dev_mode: false,
+        resource_profile: michi_core::ResourceProfile::from_config_str("eco"),
+        stream_profile: michi_core::StreamProfile::from_config_str("original"),
+        format_policy: michi_core::AudioFormatPolicy::from_config_str("lossless"),
+        max_remote_bitrate: 320_000,
+        remote_sync: false,
+        language: "en".into(),
+        ui: michi_config::UiConfig::default(),
+        auto_backup_enabled: false,
+        backup_max_keep: 7,
+        job_max_concurrent: 3,
+        reconnect_delay_max: 300,
+        opensubsonic_enabled: false,
+        trust_proxy: false,
+        trusted_proxies: Vec::new(),
+        deployment_platform: "test".into(),
+    }
+}
+
+async fn make_auth_app() -> (axum::Router, AppState, String, String, Uuid) {
+    let pool = michi_db::init_pool("sqlite::memory:").await.unwrap();
+    let cfg = test_config();
+    let state = AppState::new(cfg, pool.clone(), None);
+
+    let admin_id = Uuid::new_v4();
+    let hash = michi_api::auth::hash_password("adminpass123").unwrap();
+    michi_db::create_user(&pool, &admin_id, "admin", &hash, true)
+        .await
+        .unwrap();
+    let admin_token = state.auth_sessions.create_session(admin_id).await.unwrap();
+
+    let user_id = Uuid::new_v4();
+    michi_db::create_user(&pool, &user_id, "listener", &hash, false)
+        .await
+        .unwrap();
+    let user_token = state.auth_sessions.create_session(user_id).await.unwrap();
+
+    let app = create_router(state.clone());
+    (app, state, admin_token, user_token, user_id)
+}
+
+async fn seed_track(pool: &sqlx::SqlitePool, file_path: &str, title: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    let now = chrono::Utc::now();
+    let track = Track {
+        id,
+        title: Some(title.to_string()),
+        artist: Some("LC Artist".to_string()),
+        album: Some("LC Album".to_string()),
+        album_artist: Some("LC Artist".to_string()),
+        duration_ms: Some(180_000),
+        file_path: file_path.to_string(),
+        format: AudioFormat::Flac,
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(2),
+        artwork_id: None,
+        genre: Some("Jazz".to_string()),
+        year: Some(2024),
+        track_number: Some(1),
+        disc_number: Some(1),
+        content_hash: Some(format!("hash_{id}")),
+        file_size: Some(1024),
+        file_mtime_ns: Some(1_700_000_000_000_000_000),
+        starred: true,
+        rating: 5,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: now,
+        updated_at: now,
+    };
+    michi_db::upsert_track(pool, &track).await.unwrap();
+    id
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = token {
+        builder = builder.header("Authorization", format!("Bearer {tok}"));
+    }
+    let mut req = if let Some(b) = body {
+        builder
+            .header("content-type", "application/json")
+            .body(Body::from(b.to_string()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            45123,
+        ))));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    let val = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+    (status, val)
+}
+
+/// P1 — T01 & LC-01/LC-12/LC-21:
+/// Legacy catalog endpoints and unauthenticated `/api/shared/:code` MUST NEVER expose
+/// `file_path`, `content_hash`, `file_size`, or `file_mtime_ns`, and `/api/tracks`
+/// MUST stay bounded (`<= 500`) even when `limit` is omitted.
+#[tokio::test]
+async fn test_p1_t01_legacy_catalog_and_shared_zero_file_path_and_bounded() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+
+    // Seed 520 tracks to verify bounded SQL limit on `/api/tracks` when `limit` is omitted.
+    let mut sample_id = Uuid::nil();
+    for i in 0..520 {
+        let tid = seed_track(
+            &state.db,
+            &format!("/secret/host/nas/track_{i:04}.flac"),
+            &format!("Track {i:04}"),
+        )
+        .await;
+        if i == 0 {
+            sample_id = tid;
+        }
+    }
+
+    // Create a public shared playlist containing sample_id.
+    let pl = michi_db::create_playlist(
+        &state.db,
+        &michi_core::PlaylistCreate {
+            name: "Public Share".into(),
+            description: Some("Shared".into()),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::add_track_to_playlist(&state.db, &pl.id, &sample_id)
+        .await
+        .unwrap();
+    michi_db::set_share_code(&state.db, &pl.id, Some("lc-share-code"))
+        .await
+        .unwrap();
+
+    // 1. GET /api/tracks (unbounded query omitted) -> capped at 500 and ZERO file_path
+    let (st, val) = send_json(&app, Method::GET, "/api/tracks", Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let arr = val
+        .as_array()
+        .expect("legacy /api/tracks returns JSON array");
+    assert_eq!(
+        arr.len(),
+        500,
+        "LC-01: /api/tracks must enforce bounded SQL limit"
+    );
+    assert!(
+        arr[0].get("file_path").is_none(),
+        "LC-01: /api/tracks must not leak file_path"
+    );
+    assert!(
+        arr[0].get("content_hash").is_none(),
+        "LC-01: /api/tracks must not leak content_hash"
+    );
+    assert!(arr[0].get("file_mtime_ns").is_none());
+
+    // 2. GET /api/tracks/:id -> ZERO file_path
+    let (st, val) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/tracks/{sample_id}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        val.get("file_path").is_none(),
+        "LC-01: /api/tracks/:id must not leak file_path"
+    );
+
+    // 3. GET /api/search?q=Track -> bounded and ZERO file_path
+    let (st, val) = send_json(
+        &app,
+        Method::GET,
+        "/api/search?q=Track",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let arr = val.as_array().unwrap();
+    assert!(!arr.is_empty() && arr.len() <= 200);
+    assert!(arr[0].get("file_path").is_none());
+
+    // 4. GET /api/albums/LC%20Album & /api/artists/LC%20Artist & /api/playlists/:id/tracks -> ZERO file_path
+    for uri in [
+        "/api/albums/LC%20Album".to_string(),
+        "/api/artists/LC%20Artist".to_string(),
+        format!("/api/playlists/{}/tracks", pl.id),
+    ] {
+        let (st, val) = send_json(&app, Method::GET, &uri, Some(&admin_token), None).await;
+        assert_eq!(st, StatusCode::OK, "expected 200 on {uri}");
+        let arr = val.as_array().unwrap();
+        assert!(!arr.is_empty());
+        assert!(
+            arr[0].get("file_path").is_none(),
+            "must not leak file_path on {uri}"
+        );
+    }
+
+    // 5. Public unauthenticated GET /api/shared/lc-share-code -> ZERO file_path/content_hash/starred/rating
+    let (st, val) = send_json(&app, Method::GET, "/api/shared/lc-share-code", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let shared_tracks = val["tracks"].as_array().unwrap();
+    assert_eq!(shared_tracks.len(), 1);
+    assert!(
+        shared_tracks[0].get("file_path").is_none(),
+        "LC-21: /api/shared must not leak file_path"
+    );
+    assert!(shared_tracks[0].get("content_hash").is_none());
+    assert!(shared_tracks[0].get("file_mtime_ns").is_none());
+    assert!(shared_tracks[0].get("starred").is_none());
+    assert!(shared_tracks[0].get("rating").is_none());
+}
+
+/// P1 — LC-02 & CT-03:
+/// Legacy `/api/*` routes enforce the unified default-deny policy & global Hub policies,
+/// and `POST /api/v1/sync/state` prevents non-admin principals from impersonating foreign `device_id`.
+#[tokio::test]
+async fn test_p1_lc02_legacy_acl_parity_and_sync_state_principal_binding() {
+    let (app, state, admin_token, user_token, user_id) = make_auth_app().await;
+
+    // Non-admin defaults do NOT include playback.control, sync.write, or stream.read.
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/record",
+        Some(&user_token),
+        Some(json!({ "track_id": Uuid::new_v4() })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "LC-02: /api/playback/record must deny non-admin without playback.control"
+    );
+
+    // Disable global remote_catalog_enabled -> legacy /api/tracks must also be denied for non-admin!
+    let mut policies = michi_db::get_global_hub_policies(&state.db).await.unwrap();
+    policies.remote_catalog_enabled = false;
+    michi_db::update_global_hub_policies(&state.db, &policies, "admin")
+        .await
+        .unwrap();
+
+    let (st, val) = send_json(&app, Method::GET, "/api/tracks", Some(&user_token), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(val["error"]["code"], "GLOBAL_POLICY_DISABLED");
+
+    // Admin is still permitted.
+    let (st, _) = send_json(&app, Method::GET, "/api/tracks", Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Grant sync.write to non-admin user and enable sync_delegation_enabled.
+    policies.sync_delegation_enabled = true;
+    michi_db::update_global_hub_policies(&state.db, &policies, "admin")
+        .await
+        .unwrap();
+    michi_db::upsert_device_access_grant(
+        &state.db,
+        &michi_db::UpsertDeviceAccessGrantInput {
+            principal_id: format!("user:{user_id}"),
+            server_identity: state.identity.michi_id().to_string(),
+            auth_kind: "non_admin_user".to_string(),
+            scopes_json: r#"["sync.read","sync.write","catalog.read"]"#.to_string(),
+            resources_json: "{}".to_string(),
+            preset_profile: None,
+            issued_by: "admin".to_string(),
+            expires_at: None,
+            audit_details_json: "{}".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // CT-03: Non-admin trying to impersonate foreign device_id -> 403 DEVICE_IDENTITY_MISMATCH
+    let (st, val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sync/state",
+        Some(&user_token),
+        Some(json!({
+            "device_id": "foreign-device-999",
+            "position_ms": 1000,
+            "playing": true,
+            "volume": 0.5
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(val["error"]["code"], "DEVICE_IDENTITY_MISMATCH");
+
+    // Non-admin using own principal/subject ID succeeds.
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sync/state",
+        Some(&user_token),
+        Some(json!({
+            "device_id": user_id.to_string(),
+            "position_ms": 1000,
+            "playing": true,
+            "volume": 0.5
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+/// P1 — T10 / LC-21:
+/// Share password creation stores an Argon2id PHC hash (`$argon2`), never an unsalted SHA-256 hex digest,
+/// and rejects empty passwords fail-closed.
+#[tokio::test]
+async fn test_p1_t10_share_password_argon2_fail_closed() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let tid = seed_track(&state.db, "/music/share_test.flac", "Share Test").await;
+
+    // Empty password rejected fail-closed with 400
+    let (st, val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/shares",
+        Some(&admin_token),
+        Some(json!({ "track_id": tid, "password": "" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(val["error"]["code"], "INVALID_PASSWORD");
+
+    // Valid password stored strictly as Argon2 PHC string
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/shares",
+        Some(&admin_token),
+        Some(json!({ "track_id": tid, "password": "strong-passphrase" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let stored_hash: String =
+        sqlx::query_scalar("SELECT password_hash FROM shared_links WHERE track_id = ?")
+            .bind(tid.to_string())
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert!(
+        stored_hash.starts_with("$argon2"),
+        "LC-21: share password must be Argon2 PHC hash, got: {stored_hash}"
+    );
+}
+
+/// P1 — T08 / LC-08:
+/// `/api/ws` runs through the shared principal-filtered & revocation-enforcing event loop:
+/// 1) Non-admin principal does NOT receive admin/other-principal events;
+/// 2) Revoking the user's grant terminates the active `/api/ws` connection.
+#[tokio::test]
+async fn test_p1_t08_legacy_ws_principal_filtering_and_revocation_close() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let (app, state, _admin_token, user_token, user_id) = make_auth_app().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let mut req = format!("ws://127.0.0.1:{port}/api/ws")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {user_token}").parse().unwrap(),
+    );
+    let (ws_stream, _) = tokio_tungstenite::connect_async(req)
+        .await
+        .expect("authenticated non-admin should connect to /api/ws");
+    let (_write, mut read) = ws_stream.split();
+
+    // Send a foreign principal's revocation event (must be filtered/skipped, NOT delivered)
+    let _ = state.tx.send(
+        json!({
+            "type": "access_grant_revoked",
+            "principal_id": "device:someone-else"
+        })
+        .to_string(),
+    );
+    // Followed by a normal library_updated event (must be delivered)
+    let _ = state
+        .tx
+        .send(json!({ "type": "library_updated" }).to_string());
+
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(3), read.next())
+        .await
+        .expect("must receive permitted event")
+        .unwrap()
+        .unwrap();
+    let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+    assert_eq!(
+        v["type"], "library_updated",
+        "LC-08: foreign access_grant_revoked must be filtered on /api/ws"
+    );
+
+    // Now revoke this user's grant and broadcast revocation -> socket MUST terminate!
+    michi_db::revoke_device_access_grant(
+        &state.db,
+        &format!("user:{user_id}"),
+        &state.identity.michi_id().to_string(),
+        "non_admin_user",
+        "admin",
+        Some("lc-test-revoke"),
+    )
+    .await
+    .unwrap();
+    let _ = state.tx.send(
+        json!({
+            "type": "access_grant_revoked",
+            "principal_id": format!("user:{user_id}")
+        })
+        .to_string(),
+    );
+
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while let Some(item) = read.next().await {
+            match item {
+                Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_) => return true,
+                Ok(_) => continue,
+            }
+        }
+        true
+    })
+    .await
+    .expect("LC-08: /api/ws must close promptly when principal grant is revoked");
+    assert!(closed);
+}
+
+/// P2 — T03 / LC-03 & LC-04:
+/// Legacy playlist endpoints and `/api/v1/sync/playlist` delegate to the single transactional
+/// CAS playlist authority: `playlists.version` increments consistently, single removal preserves
+/// duplicate occurrences, and `change_journal` entries are recorded atomically.
+#[tokio::test]
+async fn test_p2_t03_playlist_cas_authority_and_atomic_sync_playlist() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let t1 = seed_track(&state.db, "/music/pl_1.flac", "PL Track 1").await;
+    let t2 = seed_track(&state.db, "/music/pl_2.flac", "PL Track 2").await;
+
+    // Create playlist via legacy endpoint
+    let (st, pl) = send_json(
+        &app,
+        Method::POST,
+        "/api/playlists",
+        Some(&admin_token),
+        Some(json!({ "name": "LC Playlist", "description": "CAS test" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pid = Uuid::parse_str(pl["id"].as_str().unwrap()).unwrap();
+    let v0 = michi_db::get_playlist_version(&state.db, &pid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(v0, 1);
+
+    // Add t1 twice + t2 via legacy endpoint -> version must increment on every mutation!
+    for tid in [t1, t1, t2] {
+        let (st, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/playlists/{pid}/tracks/{tid}"),
+            Some(&admin_token),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let v_after_adds = michi_db::get_playlist_version(&state.db, &pid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        v_after_adds, 4,
+        "LC-03: legacy adds must bump playlist version"
+    );
+
+    // Removing t1 via legacy endpoint removes ONE occurrence (preserving duplicate!) & bumps version
+    let (st, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/playlists/{pid}/tracks/{t1}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tracks_left = michi_db::get_playlist_tracks(&state.db, &pid)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracks_left.len(),
+        2,
+        "LC-03: single removal must preserve remaining duplicate occurrence"
+    );
+    let v_after_rm = michi_db::get_playlist_version(&state.db, &pid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(v_after_rm, 5);
+
+    // Stale expected_version on v1 update MUST conflict (409) because legacy bumped version to 5!
+    let (st, val) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/playlists/{pid}"),
+        Some(&admin_token),
+        Some(json!({ "name": "Stale Write", "expected_version": 1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(val["error"]["code"], "PLAYLIST_VERSION_CONFLICT");
+
+    // LC-04: POST /api/v1/sync/playlist creates playlist + tracks atomically in one transaction
+    let (st, val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sync/playlist",
+        Some(&admin_token),
+        Some(json!({
+            "name": "Synced Atomic Playlist",
+            "tracks": [t1.to_string(), t2.to_string(), "not-found-id"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["status"], "partial");
+    assert_eq!(val["tracks_added"], 2);
+    assert_eq!(val["tracks_missing"].as_array().unwrap().len(), 1);
+    let spid = Uuid::parse_str(val["playlist"]["id"].as_str().unwrap()).unwrap();
+    let stracks = michi_db::get_playlist_tracks(&state.db, &spid)
+        .await
+        .unwrap();
+    assert_eq!(stracks.len(), 2);
+}
+
+/// P2 — T04 / R6-E01 & EX-01:
+/// 1) Re-upserting an existing `file_path` with a different `id` preserves the existing PK (zero FK breakage);
+/// 2) Changing `file_size`/`file_mtime_ns` with `content_hash = None` clears stale `content_hash`;
+/// 3) Same `id` on a different `file_path` fails closed (zero silent cross-root overwrite);
+/// 4) `change_journal` entries are committed transactionally (rolled-back tx leaves zero journal rows).
+#[tokio::test]
+async fn test_p2_t04_track_pk_stability_stale_hash_clear_and_transactional_journal() {
+    let pool = michi_db::init_pool("sqlite::memory:").await.unwrap();
+    let orig_id = seed_track(&pool, "/music/stable.flac", "Original Title").await;
+
+    // Attach to a playlist to prove FK survival across re-upsert
+    let pl = michi_db::create_playlist(
+        &pool,
+        &michi_core::PlaylistCreate {
+            name: "FK Survival".into(),
+            description: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::add_track_to_playlist(&pool, &pl.id, &orig_id)
+        .await
+        .unwrap();
+
+    // 1 & 2. Re-upsert SAME file_path with DIFFERENT id, DIFFERENT file_size, and content_hash = None
+    let now = chrono::Utc::now();
+    let rescanned = Track {
+        id: Uuid::new_v4(), // different candidate id
+        title: Some("Rescanned Title".into()),
+        artist: Some("LC Artist".into()),
+        album: Some("LC Album".into()),
+        album_artist: Some("LC Artist".into()),
+        duration_ms: Some(180_000),
+        file_path: "/music/stable.flac".into(),
+        format: AudioFormat::Flac,
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(2),
+        artwork_id: None,
+        genre: Some("Jazz".into()),
+        year: Some(2024),
+        track_number: Some(1),
+        disc_number: Some(1),
+        content_hash: None,
+        file_size: Some(2048), // modified!
+        file_mtime_ns: Some(1_700_000_000_999_999_999),
+        starred: false,
+        rating: 0,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: now,
+        updated_at: now,
+    };
+    michi_db::upsert_track(&pool, &rescanned).await.unwrap();
+
+    let fetched = michi_db::find_track_by_path(&pool, "/music/stable.flac")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fetched.id, orig_id,
+        "R6-E01: ON CONFLICT(file_path) must preserve existing tracks.id"
+    );
+    assert_eq!(fetched.title.as_deref(), Some("Rescanned Title"));
+    assert!(
+        fetched.content_hash.is_none(),
+        "R6-E01: stale content_hash must be cleared to NULL when file_size/mtime changes"
+    );
+    let pl_tracks = michi_db::get_playlist_tracks(&pool, &pl.id).await.unwrap();
+    assert_eq!(pl_tracks.len(), 1);
+    assert_eq!(pl_tracks[0].1.id, orig_id);
+
+    // 3. Cross-root PK collision (same orig_id, different file_path) MUST fail closed
+    let mut colliding = rescanned.clone();
+    colliding.id = orig_id;
+    colliding.file_path = "/music_root_2/stable.flac".into();
+    assert!(
+        michi_db::upsert_track(&pool, &colliding).await.is_err(),
+        "R6-E01: cross-root track_id collision must fail closed"
+    );
+
+    // 4. EX-01: Transactional rollback leaves zero change_journal entries
+    let before_journal: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM change_journal")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let mut rolled_back_track = rescanned.clone();
+        rolled_back_track.id = Uuid::new_v4();
+        rolled_back_track.file_path = "/music/rollback_only.flac".into();
+        michi_db::upsert_track_tx(&mut tx, &rolled_back_track)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+    }
+    let after_journal: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM change_journal")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        before_journal, after_journal,
+        "EX-01: rolled-back track mutation must not leak change_journal rows"
+    );
+}
+
+/// P2 — T05 / R6-E02:
+/// Pre-migration guard rejects future schemas (`v > 60`) and gapped ledgers fail-closed
+/// without mutating the database, and `synced_files` maintains a single `idx_synced_files_hash_path`.
+#[tokio::test]
+async fn test_p2_t05_schema_migration_guard_future_and_gap_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Future schema version (v99) fails closed non-destructively
+    let future_db = tmp.path().join("future.db");
+    let future_url = format!("sqlite://{}", future_db.display());
+    {
+        let pool = michi_db::init_pool(&future_url).await.unwrap();
+        sqlx::query(
+            "INSERT INTO _migrations (version, applied_at) VALUES (99, '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+    let err = michi_db::init_pool(&future_url).await.unwrap_err();
+    assert!(
+        err.to_string().contains("v99"),
+        "R6-E02: future schema must be rejected fail-closed, got: {err}"
+    );
+
+    // 2. Gapped migration ledger (missing version 2) fails closed non-destructively
+    let gap_db = tmp.path().join("gap.db");
+    let gap_url = format!("sqlite://{}", gap_db.display());
+    {
+        let pool = michi_db::init_pool(&gap_url).await.unwrap();
+        sqlx::query("DELETE FROM _migrations WHERE version = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+    let err = michi_db::init_pool(&gap_url).await.unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("corrupted or incomplete migration ledger"),
+        "R6-E02: gapped migration ledger must fail closed, got: {err}"
+    );
+
+    // 3. Single physical idx_synced_files_hash_path index on synced_files
+    let pool = michi_db::init_pool("sqlite::memory:").await.unwrap();
+    let idx_rows: Vec<(i64, String, i64, String, i64)> =
+        sqlx::query_as("PRAGMA index_list(synced_files)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let hash_path_count = idx_rows
+        .iter()
+        .filter(|(_, name, _, _, _)| name == "idx_synced_files_hash_path")
+        .count();
+    assert_eq!(hash_path_count, 1);
+}
+
+/// P2 — T11 / EX-07:
+/// Backup bundle export/restore preserves tracks, playlists, starred, AND play_history,
+/// validates invalid payloads BEFORE deleting existing data, and NEVER reactivates revoked grants.
+#[tokio::test]
+async fn test_p2_t11_backup_bundle_restore_history_and_revocation_preservation() {
+    let (app, state, admin_token, _, user_id) = make_auth_app().await;
+    let tid = seed_track(&state.db, "/music/bak_1.flac", "Backup Track").await;
+    let pl = michi_db::create_playlist(
+        &state.db,
+        &michi_core::PlaylistCreate {
+            name: "Backup PL".into(),
+            description: Some("Desc".into()),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::add_track_to_playlist(&state.db, &pl.id, &tid)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO play_history (track_id, played_at) VALUES (?, ?)")
+        .bind(tid.to_string())
+        .bind("2026-01-01T12:00:00Z")
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    // Revoke non-admin grant BEFORE backup/restore
+    michi_db::revoke_device_access_grant(
+        &state.db,
+        &format!("user:{user_id}"),
+        &state.identity.michi_id().to_string(),
+        "non_admin_user",
+        "admin",
+        Some("must-stay-revoked"),
+    )
+    .await
+    .unwrap();
+
+    // 1. Invalid restore payload (empty playlist name) MUST fail BEFORE clearing existing tracks!
+    let (st, val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/backup/restore",
+        Some(&admin_token),
+        Some(json!({
+            "tracks": [],
+            "playlists": [{ "name": "   ", "description": null, "tracks": [] }],
+            "starred_tracks": [],
+            "play_history": [],
+            "force": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(val["error"]["code"], "INVALID_RESTORE_PAYLOAD");
+    assert_eq!(
+        michi_db::list_tracks(&state.db).await.unwrap().len(),
+        1,
+        "EX-07: existing tracks must remain untouched when payload validation fails"
+    );
+
+    // 2. Export bundle (tar.gz)
+    let mut req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/backup/bundle")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            45123,
+        ))));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bundle_bytes = axum::body::to_bytes(resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+
+    // Clear tracks/history, then restore from bundle
+    michi_db::delete_all_tracks(&state.db).await.unwrap();
+    sqlx::query("DELETE FROM play_history")
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    let mut restore_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/backup/bundle")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .header("content-type", "application/octet-stream")
+        .body(Body::from(bundle_bytes))
+        .unwrap();
+    restore_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            45123,
+        ))));
+    let r_resp = app.clone().oneshot(restore_req).await.unwrap();
+    assert_eq!(r_resp.status(), StatusCode::OK);
+    let r_body = axum::body::to_bytes(r_resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    let r_val: Value = serde_json::from_slice(&r_body).unwrap();
+    assert_eq!(r_val["tracks_restored"], 1);
+    assert_eq!(r_val["playlists_restored"], 1);
+    assert_eq!(
+        r_val["history_restored"], 1,
+        "EX-07: bundle restore must restore play_history"
+    );
+
+    // Verify play_history row actually exists and revoked grant is STILL revoked!
+    let hist_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM play_history")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(hist_count, 1);
+
+    let grant = michi_db::get_device_access_grant(&state.db, &format!("user:{user_id}"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        grant.revoked_at.is_some(),
+        "EX-07: restore must NEVER reactivate revoked credentials/grants"
+    );
+}
+
+/// P3 — T06 / LC-22 & LC-05:
+/// Shared `durable_publish` primitives enforce zero-overwrite hard-link + `device:inode` ownership,
+/// refuse to unlink foreign files on rollback, and keep `/api/v1/import/commit` staged & retryable
+/// when the destination music root is read-only.
+#[tokio::test]
+async fn test_p3_t06_durable_publish_no_clobber_inode_rollback_and_ro_import_retry() {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let stage_dir = tmp.path().join("stage");
+    let dest_dir = tmp.path().join("dest");
+    std::fs::create_dir_all(&stage_dir).unwrap();
+    std::fs::create_dir_all(&dest_dir).unwrap();
+
+    // 1. Unit-level proof of no-clobber + foreign-inode protection
+    let payload = b"ID3\x04\x00\x00\x00\x00\x00\x00michi-durable-publish-payload";
+    let sha = hex::encode(Sha256::digest(payload));
+    let staged = stage_dir.join("song.mp3");
+    std::fs::write(&staged, payload).unwrap();
+
+    let owned = michi_api::durable_publish::publish_staged_file_no_clobber(
+        &staged, &dest_dir, "song.mp3", &sha, "t06-a",
+    )
+    .expect("first durable publish must succeed");
+    assert!(owned.path.is_file());
+    assert!(owned.device_inode.is_some());
+
+    // Second publish to same filename MUST fail with AlreadyExists without overwriting
+    let err = michi_api::durable_publish::publish_staged_file_no_clobber(
+        &staged, &dest_dir, "song.mp3", &sha, "t06-b",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+    // Rollback with a mismatched foreign inode MUST NOT delete the file!
+    let fake_owned = michi_api::durable_publish::OwnedPublishedFile {
+        path: owned.path.clone(),
+        device_inode: Some("0:999999999".to_string()),
+    };
+    michi_api::durable_publish::remove_owned_published_file(&fake_owned);
+    assert!(
+        owned.path.exists(),
+        "LC-05: rollback with foreign inode must NEVER delete pre-existing file"
+    );
+
+    // Rollback with the true owned inode removes it cleanly
+    michi_api::durable_publish::remove_owned_published_file(&owned);
+    assert!(!owned.path.exists());
+
+    // 2. End-to-end /api/v1/import commit on a read-only music root stays staged & retries cleanly
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (app, state, admin_token, _, _) = make_auth_app().await;
+        let music_root = state.config.music_paths[0].clone();
+
+        // Create import session
+        let (st, sess) = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/import/session",
+            Some(&admin_token),
+            Some(json!({ "total_tracks": 1, "total_playlists": 0 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let sid = sess["session_id"].as_str().unwrap();
+
+        // Upload valid WAV payload
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&36u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&0u32.to_le_bytes());
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+
+        let (st, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/import/upload/{sid}"),
+            Some(&admin_token),
+            Some(json!({
+                "filename": "ro_retry_test.wav",
+                "data": b64
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Make music_root read-only (0555)
+        std::fs::set_permissions(&music_root, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let (st_ro, val_ro) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/import/commit/{sid}"),
+            Some(&admin_token),
+            Some(json!({})),
+        )
+        .await;
+
+        // Restore writable permissions BEFORE asserting so cleanup always succeeds
+        std::fs::set_permissions(&music_root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(st_ro, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(val_ro["error"]["code"], "MUSIC_ROOT_READ_ONLY");
+        assert!(
+            !music_root.join("ro_retry_test.wav").exists(),
+            "LC-05: failed RO commit must not leave destination artifacts"
+        );
+
+        // Retry commit now that music_root is writable -> MUST succeed!
+        let (st_retry, val_retry) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/import/commit/{sid}"),
+            Some(&admin_token),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            st_retry,
+            StatusCode::OK,
+            "LC-05: retry commit after RO recovery must succeed: {val_retry}"
+        );
+        assert!(music_root.join("ro_retry_test.wav").is_file());
+    }
+}
+
+/// P4 — T07 / LC-19:
+/// Unified `ScanCoordinator` skips unavailable/offline mounts WITHOUT deleting existing catalog rows,
+/// supports real `CancellationToken` cancellation, and exposes shared status handles for OpenSubsonic.
+#[tokio::test]
+async fn test_p4_t07_unified_scan_coordinator_mount_guard_and_cancellation() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let offline_root = state.config.music_paths[0].join("nonexistent_offline_nas_mount");
+    let preserved_path = offline_root
+        .join("preserved.flac")
+        .to_string_lossy()
+        .to_string();
+    let tid = seed_track(&state.db, &preserved_path, "Offline NAS Song").await;
+
+    // 1. Run scan against unavailable mount -> skips root AND preserves existing DB track!
+    let outcome = state
+        .scan_coordinator
+        .run_library_scan(
+            &state.db,
+            std::slice::from_ref(&offline_root),
+            tokio_util::sync::CancellationToken::new(),
+            Some(&state.tx),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.skipped_unavailable_roots, 1);
+    assert!(!outcome.cancelled);
+    assert!(
+        michi_db::get_track(&state.db, &tid)
+            .await
+            .unwrap()
+            .is_some(),
+        "LC-19: scanning an offline mount MUST NOT delete existing catalog rows"
+    );
+
+    // 2. Pre-cancelled token returns immediately with cancelled=true
+    let cancel = tokio_util::sync::CancellationToken::new();
+    cancel.cancel();
+    let cancelled_out = state
+        .scan_coordinator
+        .run_library_scan(&state.db, &state.config.music_paths, cancel, None, None)
+        .await
+        .unwrap();
+    assert!(cancelled_out.cancelled);
+
+    // 3. V1 scan endpoint delegates to ScanCoordinator and updates shared status handles
+    let (st, val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/library/scan",
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["status"], "ok");
+    let (scanning_flag, _) = state.scan_coordinator.status_handles();
+    assert!(!scanning_flag.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// P4 — T09 / LC-20:
+/// Supervised FFmpeg transcode stream binds the concurrency semaphore permit until child exit,
+/// kills & reaps FFmpeg immediately on early drop (zero zombies), and legacy `/api/stream/:id`
+/// enforces the transcode concurrency limit fail-closed (503).
+#[tokio::test]
+async fn test_p4_t09_supervised_ffmpeg_drop_reaping_and_permit_lifecycle() {
+    use futures_util::StreamExt;
+    use std::sync::Arc;
+
+    // 1. Test SupervisedTranscodeStream kill + reap + permit hold on early drop (when ffmpeg is installed)
+    if michi_streaming::check_ffmpeg() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav_path = tmp.path().join("tone.wav");
+        // Generate a 5-second silent PCM WAV (~441KB) so ffmpeg stays running briefly
+        let num_samples: usize = 44100 * 5;
+        let data_bytes = (num_samples * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        wav.resize(44 + data_bytes as usize, 0u8);
+        std::fs::write(&wav_path, &wav).unwrap();
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = sem.clone().try_acquire_owned().unwrap();
+        assert_eq!(sem.available_permits(), 0);
+
+        let plan = michi_streaming::TranscodePlan {
+            codec: michi_streaming::TranscodeCodec::Mp3,
+            container: michi_streaming::TranscodeContainer::Mp3,
+            bitrate_bps: Some(128_000),
+            sample_rate_hz: None,
+            bit_depth: None,
+            channels: Some(2),
+        };
+        let mut stream =
+            michi_streaming::transcode_stream_with_plan_guarded(&wav_path, &plan, permit)
+                .await
+                .expect("ffmpeg transcode should spawn");
+        let pid = stream.child_id();
+        // Read just the first chunk, then drop stream early to simulate client disconnect!
+        let _first = stream.next().await;
+        assert_eq!(
+            sem.available_permits(),
+            0,
+            "permit must stay held while stream is live"
+        );
+        drop(stream);
+
+        // Reaper must kill + wait() FFmpeg and release the semaphore permit promptly!
+        let released = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if sem.available_permits() == 1 {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or(false);
+        assert!(
+            released,
+            "LC-20: semaphore permit must be released once FFmpeg is reaped"
+        );
+
+        #[cfg(target_os = "linux")]
+        if let Some(p) = pid {
+            // Confirm process is reaped (no zombie/running /proc/<pid>)
+            let proc_path = format!("/proc/{p}");
+            let gone = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if !std::path::Path::new(&proc_path).exists() {
+                        return true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap_or(false);
+            assert!(
+                gone,
+                "LC-20: FFmpeg child pid {p} must be killed and reaped (zero zombies)"
+            );
+        }
+    }
+
+    // 2. Legacy /api/stream/:id respects transcode_semaphore exhaustion (503) and playback module gate
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let audio_file = state.config.music_paths[0].join("sem_test.flac");
+    std::fs::write(&audio_file, b"fLaC0000000000000000").unwrap();
+    let tid = seed_track(&state.db, &audio_file.to_string_lossy(), "Sem Test").await;
+
+    // Exhaust all transcode permits
+    let mut held = Vec::new();
+    while let Ok(p) = state.transcode_semaphore.clone().try_acquire_owned() {
+        held.push(p);
+    }
+
+    if michi_streaming::check_ffmpeg() {
+        let mut req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/stream/{tid}?format=hls"))
+            .header("Authorization", format!("Bearer {admin_token}"))
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                45123,
+            ))));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "LC-20: legacy /api/stream/:id must return 503 when transcode semaphore is saturated"
+        );
+    }
+    drop(held);
+
+    // LC-07: Legacy POST /api/playback/state fails closed (503) when playback module is disabled
+    state
+        .disabled_modules
+        .write()
+        .await
+        .insert("playback".into());
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/state",
+        Some(&admin_token),
+        Some(json!({ "track_id": tid, "position_ms": 0, "playing": true })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "LC-07: legacy /api/playback/state must fail closed when playback module is disabled"
+    );
+}
+
+/// P5 — R6-E03:
+/// Existing corrupt/unreadable `server_id` and `cursor_hmac.key` MUST fail closed (NEVER silently
+/// regenerate installation identity), while first initialization writes atomically and persists across reads.
+#[tokio::test]
+async fn test_p5_r6_e03_durable_server_id_and_cursor_hmac_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Fresh directory creates valid persistent server_id and reloads the EXACT same UUID
+    let id1 = michi_config::try_load_or_create_server_id(tmp.path()).unwrap();
+    let id2 = michi_config::try_load_or_create_server_id(tmp.path()).unwrap();
+    assert_eq!(id1, id2, "R6-E03: server_id must persist deterministically");
+
+    // 2. Corrupt existing server_id MUST fail closed WITHOUT overwriting the file!
+    let sid_path = tmp.path().join("server_id");
+    std::fs::write(&sid_path, "not-a-valid-uuid-corrupt").unwrap();
+    let err = michi_config::try_load_or_create_server_id(tmp.path()).unwrap_err();
+    assert!(
+        err.contains("corrupt") || err.contains("refusing"),
+        "R6-E03: corrupt server_id must fail closed, got: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&sid_path).unwrap(),
+        "not-a-valid-uuid-corrupt",
+        "R6-E03: failing closed must not overwrite corrupt server_id file"
+    );
+
+    // 3. cursor_hmac.key creates atomically with 32 bytes, reloads identically, and rejects corrupt length
+    let k1 = michi_api::try_load_or_create_cursor_hmac_key(tmp.path()).unwrap();
+    let k2 = michi_api::try_load_or_create_cursor_hmac_key(tmp.path()).unwrap();
+    assert_eq!(k1, k2);
+    let key_path = tmp.path().join("cursor_hmac.key");
+    std::fs::write(&key_path, b"short").unwrap();
+    let k_err = michi_api::try_load_or_create_cursor_hmac_key(tmp.path()).unwrap_err();
+    assert!(k_err.contains("corrupt cursor_hmac.key"));
+}
+
+/// P5 — LC-09:
+/// Concurrent `POST /api/v1/sync/pair/confirm` races with the SAME single-use pairing code
+/// MUST admit EXACTLY ONE caller and register EXACTLY ONE `sync_devices` row (atomic single-use).
+#[tokio::test]
+async fn test_p5_lc09_atomic_sync_pairing_single_use_under_concurrency() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+
+    // Start sync pairing
+    let (st, start_val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sync/pair/start",
+        Some(&admin_token),
+        Some(json!({ "device_name": "RacePeer" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let code = start_val["code"].as_str().unwrap().to_string();
+
+    // Fire 12 concurrent confirm requests for the SAME code
+    let mut handles = Vec::new();
+    for _ in 0..12 {
+        let app_c = app.clone();
+        let tok_c = admin_token.clone();
+        let code_c = code.clone();
+        handles.push(tokio::spawn(async move {
+            send_json(
+                &app_c,
+                Method::POST,
+                "/api/v1/sync/pair/confirm",
+                Some(&tok_c),
+                Some(json!({ "code": code_c })),
+            )
+            .await
+        }));
+    }
+
+    let mut ok_count = 0usize;
+    let mut not_found_count = 0usize;
+    for h in handles {
+        let (status, _) = h.await.unwrap();
+        if status == StatusCode::OK {
+            ok_count += 1;
+        } else if status == StatusCode::NOT_FOUND {
+            not_found_count += 1;
+        }
+    }
+
+    assert_eq!(
+        ok_count, 1,
+        "LC-09: single-use sync pairing code must succeed for EXACTLY one concurrent caller"
+    );
+    assert_eq!(not_found_count, 11);
+
+    let devices = michi_db::list_sync_devices(&state.db).await.unwrap();
+    assert_eq!(
+        devices.len(),
+        1,
+        "LC-09: atomic confirm must register exactly one sync_devices row"
+    );
+}
+
+/// P6 — LC-14, LC-15, LC-12:
+/// 1. `MichiClient` communicates cleanly against live `/api/v1/*` endpoints and deserializes
+///    `SafeTrack` (zero `file_path`) across tracks, search, single track, albums, and playlists.
+/// 2. `/api-docs/openapi.json` publishes `SafeTrack` / `SharedTrack` (never raw `Track` or
+///    `file_path`) and documents share endpoints accurately.
+#[tokio::test]
+async fn test_p6_sdk_v1_roundtrip_and_openapi_safe_schemas() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let tid = seed_track(&state.db, "/music/p6_sdk_track.flac", "P6 SDK Track").await;
+
+    // 1. Verify OpenAPI JSON schema safety (LC-15 & LC-12)
+    let mut oa_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api-docs/openapi.json")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    oa_req
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            45123,
+        ))));
+    let oa_resp = app.clone().oneshot(oa_req).await.unwrap();
+    assert_eq!(oa_resp.status(), StatusCode::OK);
+    let oa_bytes = axum::body::to_bytes(oa_resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    let oa: Value = serde_json::from_slice(&oa_bytes).unwrap();
+    let schemas = oa["components"]["schemas"].as_object().unwrap();
+    assert!(
+        schemas.contains_key("SafeTrack"),
+        "LC-15: OpenAPI must document SafeTrack"
+    );
+    assert!(
+        schemas.contains_key("SharedTrack"),
+        "LC-15: OpenAPI must document SharedTrack"
+    );
+    assert!(
+        !schemas.contains_key("Track"),
+        "LC-15: OpenAPI must not expose raw internal Track schema"
+    );
+    for key in ["SafeTrack", "SharedTrack"] {
+        let props = schemas[key]["properties"].as_object().unwrap();
+        assert!(
+            !props.contains_key("file_path"),
+            "LC-15: {key} OpenAPI schema must never expose file_path"
+        );
+        assert!(
+            !props.contains_key("content_hash"),
+            "LC-15: {key} OpenAPI schema must never expose content_hash"
+        );
+    }
+    let paths = oa["paths"].as_object().unwrap();
+    assert!(
+        paths.contains_key("/api/playlists/{id}/share") && paths.contains_key("/api/shared/{code}"),
+        "LC-15: OpenAPI must document share endpoints"
+    );
+
+    // 2. Bind ephemeral HTTP server and exercise real MichiClient against /api/v1/*
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+
+    // Seed a known admin user with password so MichiClient::login works end-to-end
+    let hash = michi_api::auth::hash_password("P6TestPass123!").unwrap();
+    let p6_admin_id = Uuid::new_v4();
+    michi_db::create_user(&state.db, &p6_admin_id, "p6admin", &hash, true)
+        .await
+        .unwrap();
+
+    let mut client = michi_client::MichiClient::with_defaults();
+    let base_url = format!("http://{addr}");
+    let info = client
+        .connect(&base_url)
+        .await
+        .expect("connect should pass");
+    assert!(!info.api_version.is_empty());
+
+    client
+        .login("p6admin", "P6TestPass123!")
+        .await
+        .expect("login should pass");
+    assert!(client.is_authenticated());
+
+    let status = client.get_status().await.expect("v1 get_status");
+    assert!(
+        status.get("status").is_some() || status.get("tracks_count").is_some(),
+        "v1 get_status should return a JSON object: {status}"
+    );
+
+    let tracks = client.get_tracks().await.expect("v1 get_tracks");
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, tid);
+    assert_eq!(tracks[0].title.as_deref(), Some("P6 SDK Track"));
+
+    let found = client.search_tracks("P6 SDK").await.expect("v1 search");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, tid);
+
+    let one = client.get_track(tid).await.expect("v1 get_track");
+    assert_eq!(one.id, tid);
+
+    let albums = client.get_albums().await.expect("v1 get_albums");
+    assert_eq!(albums.len(), 1);
+
+    let created = client
+        .create_playlist(michi_core::PlaylistCreate {
+            name: "P6 Playlist".into(),
+            description: Some("Consolidated SDK".into()),
+        })
+        .await
+        .expect("v1 create_playlist");
+    let pls = client.get_playlists().await.expect("v1 get_playlists");
+    assert!(pls.iter().any(|p| p.id == created.id));
+
+    let artists = client
+        .get_artists()
+        .await
+        .expect("retained artists adapter");
+    assert_eq!(artists.len(), 1);
+
+    server_handle.abort();
+}

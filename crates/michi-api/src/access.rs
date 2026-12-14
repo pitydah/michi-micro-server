@@ -1013,6 +1013,87 @@ pub fn route_policy_for(method: &Method, path: &str) -> RoutePolicy {
         };
     }
 
+    // 11. Legacy `/api/*` routes (LC-02): canonical default-deny policy parity with `/api/v1/*`
+    // without widening scopes or relaxing R3-NEW-02/V14 admin boundaries on destructive endpoints.
+    if path == "/api/status" {
+        return if method == Method::GET {
+            RoutePolicy::AnyAuthenticated
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+    if (path == "/api/library/tracks" && method == Method::DELETE)
+        || (path == "/api/library/scan" && method == Method::POST)
+        || (path.starts_with("/api/tracks/") && matches!(*method, Method::DELETE | Method::PUT))
+        || (path == "/api/playlists/import" && method == Method::POST)
+        || (path.starts_with("/api/playlists/")
+            && path.ends_with("/share")
+            && matches!(*method, Method::POST | Method::DELETE))
+    {
+        return RoutePolicy::AdminOnly;
+    }
+    if path == "/api/library/stats"
+        || path == "/api/tracks"
+        || path.starts_with("/api/tracks/")
+        || path == "/api/search"
+        || path == "/api/albums"
+        || path.starts_with("/api/albums/")
+        || path == "/api/artists"
+        || path.starts_with("/api/artists/")
+        || path.starts_with("/api/artwork/")
+        || path == "/api/history"
+    {
+        return if method == Method::GET {
+            RoutePolicy::RequireScope(AccessScope::CatalogRead)
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+    if path.starts_with("/api/stream/") || path.starts_with("/api/hls/") {
+        return if method == Method::GET || method == Method::HEAD {
+            RoutePolicy::RequireScope(AccessScope::StreamRead)
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+    if path == "/api/playlists" || path.starts_with("/api/playlists/") {
+        return match *method {
+            Method::GET => RoutePolicy::RequireScope(AccessScope::PlaylistRead),
+            Method::POST | Method::PUT | Method::DELETE => {
+                RoutePolicy::RequireScope(AccessScope::PlaylistWrite)
+            }
+            _ => RoutePolicy::Deny,
+        };
+    }
+    if path == "/api/playback/state" {
+        return match *method {
+            Method::GET => RoutePolicy::RequireScope(AccessScope::PlaybackRead),
+            Method::POST => RoutePolicy::RequireScope(AccessScope::PlaybackControl),
+            _ => RoutePolicy::Deny,
+        };
+    }
+    if path == "/api/playback/record" {
+        return if method == Method::POST {
+            RoutePolicy::RequireScope(AccessScope::PlaybackControl)
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+    if path == "/api/ws" {
+        return if method == Method::GET {
+            RoutePolicy::RequireScope(AccessScope::PlaybackRead)
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+    if path == "/api/sync" {
+        return if method == Method::GET {
+            RoutePolicy::RequireAllScopes(&[AccessScope::SyncRead, AccessScope::SyncWrite])
+        } else {
+            RoutePolicy::Deny
+        };
+    }
+
     // Default deny for any unmapped route or method.
     RoutePolicy::Deny
 }

@@ -504,12 +504,6 @@ const MichiAPI = {
     });
   },
   syncUploadStatus(id) { return this.request('/api/v1/sync/upload/' + id + '/status'); },
-  syncPlaylist(name, track_ids) {
-    return this.request('/api/v1/playlists', {
-      method: 'POST',
-      body: { name, description: 'Synced playlist', track_ids }
-    });
-  },
 
   // Settings & Webhooks
   settings() { return this.request('/api/v1/settings'); },

@@ -665,12 +665,31 @@ async fn start_scan(
     }
 
     tokio::spawn(async move {
-        let tracks = michi_scanner::scan_directories(&music_paths).await;
-        let count = tracks.len() as u64;
-        let _ = michi_db::upsert_tracks(&db, &tracks).await;
+        // LC-19: Root-aware mount-safe scan & reconciliation (never deletes catalog rows on missing mount).
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut total_count = 0u64;
+        for root in &music_paths {
+            let probe = root.clone();
+            let available = tokio::task::spawn_blocking(move || std::fs::read_dir(&probe).is_ok())
+                .await
+                .unwrap_or(false);
+            if !available {
+                let _ = michi_db::update_mount_state(
+                    &db,
+                    &root.display().to_string(),
+                    "unavailable",
+                    "root unavailable during OpenSubsonic scan",
+                )
+                .await;
+                continue;
+            }
+            let scan_res = michi_scanner::scan_root_cancellable(root, cancel.clone()).await;
+            total_count = total_count.saturating_add(scan_res.tracks().len() as u64);
+            let _ = michi_scanner::reconcile_root(&db, root, &scan_res, &cancel).await;
+        }
         scan_status
             .last_scan_count
-            .store(count, std::sync::atomic::Ordering::SeqCst);
+            .store(total_count, std::sync::atomic::Ordering::SeqCst);
         scan_status
             .scanning
             .store(false, std::sync::atomic::Ordering::SeqCst);

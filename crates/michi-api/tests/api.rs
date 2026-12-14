@@ -2102,10 +2102,10 @@ async fn test_v1_pair_confirm_returns_canonical_contract() {
     );
     let session_id = start_json["session_id"].as_str().unwrap().to_string();
     let pin = state
-        .pairing_display
+        .pairing_session_store
         .read()
         .await
-        .as_ref()
+        .latest_pending_pin()
         .expect("local pairing observer must capture PIN")
         .clone();
     assert_eq!(pin.len(), 6, "PIN must be 6 digits");
@@ -2352,10 +2352,10 @@ async fn test_v1_e2e_mobile_flow() {
     let start: Value = serde_json::from_str(&body_text(resp).await).unwrap();
     let session_id = start["session_id"].as_str().unwrap().to_string();
     let pin = state
-        .pairing_display
+        .pairing_session_store
         .read()
         .await
-        .as_ref()
+        .latest_pending_pin()
         .expect("pairing display pin")
         .clone();
 
@@ -2774,10 +2774,10 @@ async fn test_v1_auth_flow_pairing_roundtrip() {
     let start: Value = serde_json::from_str(&body_text(resp).await).unwrap();
     let session_id = start["session_id"].as_str().unwrap().to_string();
     let pin = state
-        .pairing_display
+        .pairing_session_store
         .read()
         .await
-        .as_ref()
+        .latest_pending_pin()
         .expect("pairing display pin")
         .clone();
     assert_eq!(pin.len(), 6);
@@ -4226,10 +4226,10 @@ async fn test_v1_auth_real_pair_and_use_token() {
     let start: Value = serde_json::from_str(&body_text(resp).await).unwrap();
     let session_id = start["session_id"].as_str().unwrap().to_string();
     let pin = state
-        .pairing_display
+        .pairing_session_store
         .read()
         .await
-        .as_ref()
+        .latest_pending_pin()
         .expect("pairing display pin")
         .clone();
 
@@ -4861,10 +4861,10 @@ async fn test_auth_pairing_grants_proper_permissions() {
     let start: serde_json::Value = serde_json::from_str(&body_text(resp).await).unwrap();
     let session_id = start["session_id"].as_str().unwrap().to_string();
     let pin = state
-        .pairing_display
+        .pairing_session_store
         .read()
         .await
-        .as_ref()
+        .latest_pending_pin()
         .expect("pairing display pin")
         .clone();
 

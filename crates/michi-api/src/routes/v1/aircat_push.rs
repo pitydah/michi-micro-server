@@ -461,28 +461,10 @@ fn parse_audio_format_from_ext(filename: &str) -> michi_core::AudioFormat {
     }
 }
 
-fn is_read_only_io_error(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
-    ) || matches!(err.raw_os_error(), Some(13 | 30))
-}
-
-fn compute_file_sha256_and_len(path: &FsPath) -> std::io::Result<(String, u64)> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total: u64 = 0;
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        total = total.saturating_add(n as u64);
-        hasher.update(&buf[..n]);
-    }
-    Ok((hex::encode(hasher.finalize()), total))
-}
+use crate::durable_publish::{
+    compute_file_sha256_and_len, file_device_inode, is_read_only_io_error,
+    prepare_synced_temp_file, sync_parent_dir, try_hard_link_candidate, HardLinkOutcome,
+};
 
 /// Validates audio container magic bytes AND real structural metadata via `infer` + `lofty`
 /// (R3-A04: rejects spoofed/non-audio/corrupt files before reaching VERIFIED or publication).
@@ -549,12 +531,6 @@ fn validate_audio_payload_and_extract_metadata(
     Ok(meta)
 }
 
-fn sync_dir_best_effort(dir: &FsPath) {
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-}
-
 /// Deterministic in-process fault-injection & barrier checkpoints for R4-A02 / R4-A04 tests.
 /// Strictly Rust-level (NEVER exposed via any HTTP route).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,67 +548,6 @@ pub enum AirCatPublishCheckpoint {
 pub trait AirCatPublishHook: Send + Sync {
     /// Returns `Ok(())` to continue or `Err(reason)` to abort/simulate a crash at this boundary.
     async fn on_checkpoint(&self, cp: AirCatPublishCheckpoint) -> Result<(), String>;
-}
-
-#[cfg(unix)]
-fn file_device_inode(path: &FsPath) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path)
-        .ok()
-        .map(|m| format!("{}:{}", m.dev(), m.ino()))
-}
-
-#[cfg(not(unix))]
-fn file_device_inode(_path: &FsPath) -> Option<String> {
-    None
-}
-
-/// Copies `staged` into an exclusive, `O_NOFOLLOW` temp file inside `incoming_dir`,
-/// verifying SHA-256 and calling `sync_all()` before returning (R4-A02).
-fn prepare_synced_temp_file(
-    staged: &FsPath,
-    temp_path: &FsPath,
-    expected_sha256: &str,
-) -> Result<(), std::io::Error> {
-    let mut src = std::fs::File::open(staged)?;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut dst = opts.open(temp_path)?;
-
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = src.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        if let Err(e) = dst.write_all(&buf[..n]) {
-            drop(dst);
-            let _ = std::fs::remove_file(temp_path);
-            return Err(e);
-        }
-    }
-    if let Err(e) = dst.sync_all() {
-        drop(dst);
-        let _ = std::fs::remove_file(temp_path);
-        return Err(e);
-    }
-    let copied_sha = hex::encode(hasher.finalize());
-    if !copied_sha.eq_ignore_ascii_case(expected_sha256) {
-        drop(dst);
-        let _ = std::fs::remove_file(temp_path);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "staged file digest changed during atomic publish copy",
-        ));
-    }
-    Ok(())
 }
 
 /// Deterministic ordered non-colliding candidate filenames for zero-overwrite publication.
@@ -656,48 +571,8 @@ fn candidate_filenames_for(safe_filename: &str, expected_sha256: &str) -> Vec<St
     candidates
 }
 
-#[derive(Debug)]
-enum HardLinkOutcome {
-    Linked,
-    IdempotentReuse,
-    CollisionTryNext,
-}
-
-/// Attempts zero-overwrite `hard_link` from `temp_path` to `candidate` (NEVER overwrites, NEVER
-/// falls back to direct copy on EXDEV, rejects symlinks at destination).
-fn try_hard_link_candidate(
-    temp_path: &FsPath,
-    candidate: &FsPath,
-    expected_sha256: &str,
-) -> Result<HardLinkOutcome, std::io::Error> {
-    match std::fs::hard_link(temp_path, candidate) {
-        Ok(()) => Ok(HardLinkOutcome::Linked),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // TP03 ownership guard: a pre-existing file with matching SHA-256 does NOT prove
-            // session ownership. Reuse ONLY when `candidate` is literally the exact same inode
-            // as our exclusive `O_NOFOLLOW` temp file; otherwise treat as collision and advance.
-            if let (Some(tmp_ino), Some(cand_ino)) =
-                (file_device_inode(temp_path), file_device_inode(candidate))
-            {
-                if tmp_ino == cand_ino {
-                    if let Ok(meta) = std::fs::symlink_metadata(candidate) {
-                        if !meta.file_type().is_symlink() && meta.is_file() {
-                            if let Ok((existing_sha, _)) = compute_file_sha256_and_len(candidate) {
-                                if existing_sha.eq_ignore_ascii_case(expected_sha256) {
-                                    return Ok(HardLinkOutcome::IdempotentReuse);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(HardLinkOutcome::CollisionTryNext)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 fn build_track_from_published(
+    music_paths: &[PathBuf],
     final_dest: &FsPath,
     safe_filename: &str,
     expected_sha256: &str,
@@ -705,7 +580,25 @@ fn build_track_from_published(
     meta: michi_core::AudioMetadata,
 ) -> michi_core::Track {
     let final_path_str = final_dest.to_string_lossy().to_string();
-    let track_id = michi_core::track_id_from_path(&final_path_str);
+    // R6-E01: Derive track_id using the same canonical library-relative algorithm as michi-scanner.
+    let canonical_dest =
+        std::fs::canonicalize(final_dest).unwrap_or_else(|_| final_dest.to_path_buf());
+    let track_id = music_paths
+        .iter()
+        .find_map(|root| {
+            let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            if canonical_dest.starts_with(&canonical_root) {
+                Some(michi_core::track_id_from_library_path(
+                    &canonical_root,
+                    &canonical_dest,
+                ))
+            } else if final_dest.starts_with(root) {
+                Some(michi_core::track_id_from_library_path(root, final_dest))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| michi_core::track_id_from_path(&final_path_str));
     let now = Utc::now();
     let fallback_title = FsPath::new(safe_filename)
         .file_stem()
@@ -2495,8 +2388,24 @@ pub async fn execute_commit_or_retry_with_hook(
 
                     let _ = tokio::fs::remove_file(&temp_path).await;
                     let inc_sync = incoming_dir.clone();
-                    let _ =
-                        tokio::task::spawn_blocking(move || sync_dir_best_effort(&inc_sync)).await;
+                    tokio::task::spawn_blocking(move || sync_parent_dir(&inc_sync))
+                        .await
+                        .map_err(|e| {
+                            v1_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "PUBLISH_SYNC_FAILED",
+                                &format!("failed joining parent directory fsync task: {e}"),
+                            )
+                        })?
+                        .map_err(|e| {
+                            v1_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "PUBLISH_SYNC_FAILED",
+                                &format!(
+                                    "failed fsyncing destination directory after publish: {e}"
+                                ),
+                            )
+                        })?;
 
                     journal.device_inode = file_device_inode(&cand_path);
                     journal.phase = "FILE_VISIBLE".to_string();
@@ -2640,6 +2549,7 @@ pub async fn execute_commit_or_retry_with_hook(
 
     // R4-A02 Step 4: Single-transaction track index + album projection + journal INDEXED + session PUBLISHED
     let track = build_track_from_published(
+        &state.config.music_paths,
         &final_dest,
         &rec.safe_filename,
         &rec.expected_sha256,
@@ -2982,6 +2892,7 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
 
                                 let meta = michi_metadata::read_metadata_safe(&final_path);
                                 let track = build_track_from_published(
+                                    &state.config.music_paths,
                                     &final_path,
                                     &safe_filename,
                                     &j.expected_sha256,
@@ -3113,6 +3024,7 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
                     {
                         let meta = michi_metadata::read_metadata_safe(&final_path);
                         let track = build_track_from_published(
+                            &state.config.music_paths,
                             &final_path,
                             &safe_filename,
                             &j.expected_sha256,

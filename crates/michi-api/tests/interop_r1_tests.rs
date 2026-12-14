@@ -954,11 +954,10 @@ async fn test_r1_legacy_server_code_preserved_but_rejected_by_aircat_strict_and_
     .unwrap();
     let session_id = start_json["session_id"].as_str().unwrap().to_string();
     let pin = state
-        .pairing_sessions_display
+        .pairing_session_store
         .read()
         .await
-        .get(&session_id)
-        .cloned()
+        .pin_for_session(&session_id)
         .unwrap();
 
     let pair_confirm = app

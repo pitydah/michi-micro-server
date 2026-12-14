@@ -20,13 +20,21 @@ pub enum PathError {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, ToSchema)]
 #[non_exhaustive]
 pub enum AudioFormat {
+    #[serde(alias = "mp3")]
     Mp3,
+    #[serde(alias = "flac")]
     Flac,
+    #[serde(alias = "ogg")]
     Ogg,
+    #[serde(alias = "opus")]
     Opus,
+    #[serde(alias = "aac")]
     Aac,
+    #[serde(alias = "m4a")]
     M4a,
+    #[serde(alias = "wav")]
     Wav,
+    #[serde(alias = "unknown")]
     Unknown,
 }
 
@@ -170,6 +178,100 @@ pub struct Track {
     pub replaygain_track_peak: Option<f64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Safe remote track projection for API responses — NEVER exposes host `file_path`,
+/// internal `content_hash`, `file_size`, or `file_mtime_ns`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+pub struct SafeTrack {
+    pub id: Uuid,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub format: AudioFormat,
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub channels: Option<u8>,
+    pub artwork_id: Option<Uuid>,
+    pub genre: Option<String>,
+    pub year: Option<i32>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub starred: bool,
+    pub rating: u8,
+    pub starred_at: Option<String>,
+    pub replaygain_track_gain: Option<f64>,
+    pub replaygain_track_peak: Option<f64>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<Track> for SafeTrack {
+    fn from(t: Track) -> Self {
+        Self {
+            id: t.id,
+            title: t.title,
+            artist: t.artist,
+            album: t.album,
+            album_artist: t.album_artist,
+            duration_ms: t.duration_ms,
+            format: t.format,
+            sample_rate: t.sample_rate,
+            bit_depth: t.bit_depth,
+            channels: t.channels,
+            artwork_id: t.artwork_id,
+            genre: t.genre,
+            year: t.year,
+            track_number: t.track_number,
+            disc_number: t.disc_number,
+            starred: t.starred,
+            rating: t.rating,
+            starred_at: t.starred_at,
+            replaygain_track_gain: t.replaygain_track_gain,
+            replaygain_track_peak: t.replaygain_track_peak,
+            created_at: t.created_at,
+            updated_at: t.updated_at,
+        }
+    }
+}
+
+/// Minimal public track projection for unauthenticated shared playlists (`/api/shared/:code`).
+/// Excludes host paths, internal hashes, filesystem timestamps, and private user ratings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+pub struct SharedTrack {
+    pub id: Uuid,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub format: AudioFormat,
+    pub artwork_id: Option<Uuid>,
+    pub genre: Option<String>,
+    pub year: Option<i32>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+}
+
+impl From<Track> for SharedTrack {
+    fn from(t: Track) -> Self {
+        Self {
+            id: t.id,
+            title: t.title,
+            artist: t.artist,
+            album: t.album,
+            album_artist: t.album_artist,
+            duration_ms: t.duration_ms,
+            format: t.format,
+            artwork_id: t.artwork_id,
+            genre: t.genre,
+            year: t.year,
+            track_number: t.track_number,
+            disc_number: t.disc_number,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

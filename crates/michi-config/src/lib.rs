@@ -505,42 +505,104 @@ impl Config {
     }
 }
 
-pub fn load_or_create_server_id(config_path: &Path) -> Uuid {
+/// Fail-closed, atomic installation `server_id` loader/initializer (R6-E03).
+/// - If `server_id` already exists on disk, it MUST be readable and a valid UUID;
+///   corrupt or unreadable existing files fail closed and NEVER regenerate a new UUID.
+/// - On initial creation, writes an exclusive temp file, calls `sync_all()`, atomically
+///   renames into place, and fsyncs the parent directory.
+pub fn try_load_or_create_server_id(config_path: &Path) -> Result<Uuid, String> {
     let file_path = config_path.join("server_id");
-    if let Ok(existing) = std::fs::read_to_string(&file_path) {
-        if let Ok(id) = Uuid::parse_str(existing.trim()) {
-            return id;
+    match std::fs::symlink_metadata(&file_path) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(format!(
+                    "existing server_id path '{}' is not a regular file; refusing to regenerate installation identity",
+                    file_path.display()
+                ));
+            }
+            let existing = std::fs::read_to_string(&file_path).map_err(|e| {
+                format!(
+                    "existing server_id file '{}' is unreadable ({e}); refusing to regenerate installation identity",
+                    file_path.display()
+                )
+            })?;
+            return Uuid::parse_str(existing.trim()).map_err(|e| {
+                format!(
+                    "existing server_id file '{}' is corrupt/invalid UUID ({e}); refusing to silently regenerate installation identity",
+                    file_path.display()
+                )
+            });
         }
-    }
-    let id = Uuid::new_v4();
-    if let Some(parent) = file_path.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            eprintln!(
-                "FATAL: Cannot create config directory at {parent:?}: {e}\n\
-                 Mount a persistent volume at the config path (MICHI_CONFIG_PATH).\n\
-                 Server identity cannot be persisted — refusing to start."
-            );
-            std::process::exit(1);
-        }
-    }
-    let mut f = match std::fs::File::create(&file_path) {
-        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            eprintln!(
-                "FATAL: Cannot write server_id to {file_path:?}: {e}\n\
-                 The config directory exists but is not writable.\n\
-                 Mount a persistent, writable volume at MICHI_CONFIG_PATH."
-            );
+            return Err(format!(
+                "cannot inspect server_id path '{}' ({e}); refusing to regenerate installation identity",
+                file_path.display()
+            ));
+        }
+    }
+
+    if let Some(parent) = file_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "cannot create config directory '{}': {e} (mount a persistent writable volume at MICHI_CONFIG_PATH)",
+                parent.display()
+            )
+        })?;
+    }
+
+    let id = Uuid::new_v4();
+    let tmp_path = config_path.join(format!(".server_id.{}.tmp", Uuid::new_v4().simple()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| {
+            format!(
+                "cannot create temporary server_id file '{}': {e}",
+                tmp_path.display()
+            )
+        })?;
+    if let Err(e) = f.write_all(id.to_string().as_bytes()) {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to write server_id to '{}': {e}",
+            tmp_path.display()
+        ));
+    }
+    if let Err(e) = f.sync_all() {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to fsync server_id temp file '{}': {e}",
+            tmp_path.display()
+        ));
+    }
+    drop(f);
+    if let Err(e) = std::fs::rename(&tmp_path, &file_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to atomically rename server_id to '{}': {e}",
+            file_path.display()
+        ));
+    }
+    if let Some(parent) = file_path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(id)
+}
+
+pub fn load_or_create_server_id(config_path: &Path) -> Uuid {
+    match try_load_or_create_server_id(config_path) {
+        Ok(id) => id,
+        Err(msg) => {
+            eprintln!("FATAL: {msg}\nServer identity cannot be safely loaded/persisted — refusing to start.");
             std::process::exit(1);
         }
-    };
-    f.write_all(id.to_string().as_bytes()).unwrap_or_else(|e| {
-        panic!(
-            "CRITICAL: Failed to write server_id to {file_path:?}: {e}. Server identity cannot be persisted! (fail-closed startup)"
-        );
-    });
-    let _ = f.sync_all();
-    id
+    }
 }
 
 // ── Custom serde for Config: serialize profile enums as strings ──

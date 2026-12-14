@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use michi_core::{AlbumSummary, ArtistSummary, LibraryStats, Playlist, PlaylistCreate, Track};
+use michi_core::{AlbumSummary, ArtistSummary, LibraryStats, Playlist, PlaylistCreate, SafeTrack};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -9,7 +9,8 @@ use crate::error::{ClientError, V1ErrorBody};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ServerFeatures {
     pub library: bool,
     pub search: bool,
@@ -19,6 +20,7 @@ pub struct ServerFeatures {
     pub artwork: bool,
     pub sync: bool,
     pub transcoding: bool,
+    #[serde(alias = "events")]
     pub websocket: bool,
 }
 
@@ -175,7 +177,7 @@ impl MichiClient {
             })
     }
 
-    pub async fn get_tracks(&self) -> Result<Vec<Track>, ClientError> {
+    pub async fn get_tracks(&self) -> Result<Vec<SafeTrack>, ClientError> {
         let url = self.url("/api/v1/tracks");
         let resp = self
             .inner
@@ -191,12 +193,15 @@ impl MichiClient {
             return Err(self.v1_error(status, &text));
         }
 
-        resp.json()
+        let val: serde_json::Value = resp
+            .json()
             .await
-            .map_err(|e| ClientError::InvalidResponse(e.to_string()))
+            .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+        let items = val.get("tracks").cloned().unwrap_or(val);
+        serde_json::from_value(items).map_err(|e| ClientError::InvalidResponse(e.to_string()))
     }
 
-    pub async fn search_tracks(&self, query: &str) -> Result<Vec<Track>, ClientError> {
+    pub async fn search_tracks(&self, query: &str) -> Result<Vec<SafeTrack>, ClientError> {
         let url = self.url(&format!("/api/v1/search?q={}", url_encode(query)));
         let resp = self
             .inner
@@ -212,12 +217,19 @@ impl MichiClient {
             return Err(self.v1_error(status, &text));
         }
 
-        resp.json()
+        let val: serde_json::Value = resp
+            .json()
             .await
-            .map_err(|e| ClientError::InvalidResponse(e.to_string()))
+            .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+        let items = val
+            .get("tracks")
+            .or_else(|| val.get("results"))
+            .cloned()
+            .unwrap_or(val);
+        serde_json::from_value(items).map_err(|e| ClientError::InvalidResponse(e.to_string()))
     }
 
-    pub async fn get_track(&self, track_id: Uuid) -> Result<Track, ClientError> {
+    pub async fn get_track(&self, track_id: Uuid) -> Result<SafeTrack, ClientError> {
         let url = self.url(&format!("/api/v1/tracks/{track_id}"));
         let resp = self
             .inner
@@ -308,9 +320,12 @@ impl MichiClient {
             let text = resp.text().await.unwrap_or_default();
             return Err(self.v1_error(status, &text));
         }
-        resp.json()
+        let val: serde_json::Value = resp
+            .json()
             .await
-            .map_err(|e| ClientError::InvalidResponse(e.to_string()))
+            .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+        let items = val.get("playlists").cloned().unwrap_or(val);
+        serde_json::from_value(items).map_err(|e| ClientError::InvalidResponse(e.to_string()))
     }
 
     pub async fn create_playlist(&self, input: PlaylistCreate) -> Result<Playlist, ClientError> {
@@ -328,12 +343,18 @@ impl MichiClient {
             let text = resp.text().await.unwrap_or_default();
             return Err(self.v1_error(status, &text));
         }
-        resp.json()
+        let val: serde_json::Value = resp
+            .json()
             .await
-            .map_err(|e| ClientError::InvalidResponse(e.to_string()))
+            .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+        let item = val.get("playlist").cloned().unwrap_or(val);
+        serde_json::from_value(item).map_err(|e| ClientError::InvalidResponse(e.to_string()))
     }
 
-    pub async fn get_playlist_tracks(&self, playlist_id: Uuid) -> Result<Vec<Track>, ClientError> {
+    pub async fn get_playlist_tracks(
+        &self,
+        playlist_id: Uuid,
+    ) -> Result<Vec<SafeTrack>, ClientError> {
         let url = self.url(&format!("/api/v1/playlists/{playlist_id}/tracks"));
         let resp = self
             .inner
@@ -347,9 +368,12 @@ impl MichiClient {
             let text = resp.text().await.unwrap_or_default();
             return Err(self.v1_error(status, &text));
         }
-        resp.json()
+        let val: serde_json::Value = resp
+            .json()
             .await
-            .map_err(|e| ClientError::InvalidResponse(e.to_string()))
+            .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+        let items = val.get("tracks").cloned().unwrap_or(val);
+        serde_json::from_value(items).map_err(|e| ClientError::InvalidResponse(e.to_string()))
     }
 
     pub fn artwork_url(&self, artwork_id: Uuid) -> String {
@@ -357,7 +381,8 @@ impl MichiClient {
     }
 
     pub async fn get_status(&self) -> Result<serde_json::Value, ClientError> {
-        let url = self.url("/api/status");
+        // LC-14: Use canonical v1 public status route instead of legacy /api/status.
+        let url = self.url("/api/v1/status");
         let resp = self
             .inner
             .get(&url)
@@ -370,7 +395,8 @@ impl MichiClient {
     }
 
     pub async fn get_albums(&self) -> Result<Vec<AlbumSummary>, ClientError> {
-        let url = self.url("/api/albums");
+        // LC-14: Use canonical paginated /api/v1/albums and project to AlbumSummary.
+        let url = self.url("/api/v1/albums?limit=500");
         let resp = self
             .inner
             .get(&url)
@@ -378,13 +404,42 @@ impl MichiClient {
             .send()
             .await
             .map_err(|e| ClientError::Connection(e.to_string()))?;
-        resp.json()
+        let status = resp.status().as_u16();
+        if status != 200 {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(self.v1_error(status, &text));
+        }
+        let val: serde_json::Value = resp
+            .json()
             .await
-            .map_err(|e| ClientError::InvalidResponse(e.to_string()))
+            .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+        let arr = val
+            .get("albums")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(arr
+            .into_iter()
+            .map(|a| AlbumSummary {
+                album: a
+                    .get("title")
+                    .or_else(|| a.get("album"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                album_artist: a
+                    .get("artist")
+                    .or_else(|| a.get("album_artist"))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string),
+                track_count: a.get("track_count").and_then(|v| v.as_i64()).unwrap_or(0),
+            })
+            .collect())
     }
 
+    /// Retained legacy adapter: `/api/artists` has no dedicated `/api/v1/artists` list route yet.
     pub async fn get_artists(&self) -> Result<Vec<ArtistSummary>, ClientError> {
-        let url = self.url("/api/artists");
+        let url = self.url("/api/artists?limit=500");
         let resp = self
             .inner
             .get(&url)
@@ -397,8 +452,8 @@ impl MichiClient {
             .map_err(|e| ClientError::InvalidResponse(e.to_string()))
     }
 
-    pub async fn get_album_tracks(&self, album: &str) -> Result<Vec<Track>, ClientError> {
-        let url = self.url(&format!("/api/albums/{}", url_encode(album)));
+    pub async fn get_album_tracks(&self, album: &str) -> Result<Vec<SafeTrack>, ClientError> {
+        let url = self.url(&format!("/api/albums/{}?limit=500", url_encode(album)));
         let resp = self
             .inner
             .get(&url)
@@ -411,8 +466,8 @@ impl MichiClient {
             .map_err(|e| ClientError::InvalidResponse(e.to_string()))
     }
 
-    pub async fn get_artist_tracks(&self, artist: &str) -> Result<Vec<Track>, ClientError> {
-        let url = self.url(&format!("/api/artists/{}", url_encode(artist)));
+    pub async fn get_artist_tracks(&self, artist: &str) -> Result<Vec<SafeTrack>, ClientError> {
+        let url = self.url(&format!("/api/artists/{}?limit=500", url_encode(artist)));
         let resp = self
             .inner
             .get(&url)

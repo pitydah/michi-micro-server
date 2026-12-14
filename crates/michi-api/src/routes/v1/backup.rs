@@ -66,6 +66,7 @@ pub async fn build_backup_payload(
 
     let mut playlists = Vec::with_capacity(playlists_raw.len());
     for pl in &playlists_raw {
+        // EX-07: Single JOIN query via get_playlist_tracks — eliminates N+1 get_track queries.
         let track_rows = michi_db::get_playlist_tracks(&state.db, &pl.id)
             .await
             .map_err(|e| {
@@ -75,26 +76,8 @@ pub async fn build_backup_payload(
                     &e.to_string(),
                 )
             })?;
-        let mut playlist_tracks = Vec::with_capacity(track_rows.len());
-        for pt in &track_rows {
-            let track = michi_db::get_track(&state.db, &pt.0.track_id)
-                .await
-                .map_err(|e| {
-                    v1_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "DATABASE_ERROR",
-                        &format!("failed to fetch track {}: {e}", pt.0.track_id),
-                    )
-                })?
-                .ok_or_else(|| {
-                    v1_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "DATABASE_CORRUPTION",
-                        &format!("playlist references non-existent track {}", pt.0.track_id),
-                    )
-                })?;
-            playlist_tracks.push(track);
-        }
+        let playlist_tracks: Vec<michi_core::Track> =
+            track_rows.into_iter().map(|(_, t)| t).collect();
         playlists.push(BackupPlaylist {
             name: pl.name.clone(),
             description: pl.description.clone(),
@@ -201,10 +184,242 @@ pub struct RestoreBody {
     pub force: bool,
 }
 
+struct RestoreCounts {
+    tracks: u64,
+    playlists: u64,
+    starred: u64,
+    history: u64,
+}
+
+/// EX-07: Validate restore payload BEFORE executing any destructive delete.
+fn validate_restore_payload(
+    body: &RestoreBody,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let mut path_to_id = std::collections::HashMap::<&str, Uuid>::new();
+    for track in body
+        .tracks
+        .iter()
+        .chain(body.starred_tracks.iter())
+        .chain(body.playlists.iter().flat_map(|pl| pl.tracks.iter()))
+    {
+        if track.file_path.trim().is_empty() {
+            return Err(v1_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_RESTORE_PAYLOAD",
+                "restore payload contains a track with an empty file_path",
+            ));
+        }
+        if let Some(prev_id) = path_to_id.insert(track.file_path.as_str(), track.id) {
+            if prev_id != track.id {
+                return Err(v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_RESTORE_PAYLOAD",
+                    "restore payload contains conflicting track IDs for the same file_path",
+                ));
+            }
+        }
+    }
+    for pl in &body.playlists {
+        if pl.name.trim().is_empty() {
+            return Err(v1_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_RESTORE_PAYLOAD",
+                "restore payload contains a playlist with an empty name",
+            ));
+        }
+    }
+    for entry in &body.play_history {
+        if Uuid::parse_str(entry.track_id.trim()).is_err() {
+            return Err(v1_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_RESTORE_PAYLOAD",
+                "restore payload contains a play_history entry with an invalid track_id UUID",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// EX-07: Single transactional restore authority shared by `/api/v1/backup/restore` and
+/// `/api/v1/backup/bundle`. Propagates all errors, restores tracks/playlists/starred/history,
+/// records a durable `restore_reset` journal marker, and NEVER mutates revocations/grants/Home trust.
+async fn execute_restore_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    body: &RestoreBody,
+    clear_existing: bool,
+    clear_auth_sessions: bool,
+) -> Result<RestoreCounts, (StatusCode, Json<serde_json::Value>)> {
+    if clear_existing {
+        sqlx::query("DELETE FROM playlist_tracks")
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed to clear playlist_tracks for restore: {e}"),
+                )
+            })?;
+        sqlx::query("DELETE FROM playlists")
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed to clear playlists for restore: {e}"),
+                )
+            })?;
+        sqlx::query("DELETE FROM play_history")
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed to clear play_history for restore: {e}"),
+                )
+            })?;
+        michi_db::delete_all_tracks_tx(tx).await.map_err(|e| {
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &format!("failed to clear tracks for restore: {e}"),
+            )
+        })?;
+        if clear_auth_sessions {
+            sqlx::query("DELETE FROM auth_sessions")
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| {
+                    v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DATABASE_ERROR",
+                        &format!("failed to clear auth_sessions for restore: {e}"),
+                    )
+                })?;
+        }
+    }
+
+    let mut counts = RestoreCounts {
+        tracks: 0,
+        playlists: 0,
+        starred: 0,
+        history: 0,
+    };
+
+    for track in &body.tracks {
+        michi_db::upsert_track_tx(tx, track).await.map_err(|e| {
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &format!("failed to restore track {}: {e}", track.id),
+            )
+        })?;
+        counts.tracks += 1;
+    }
+
+    for pl in &body.playlists {
+        let playlist = michi_db::create_playlist_tx(
+            tx,
+            &michi_core::PlaylistCreate {
+                name: pl.name.clone(),
+                description: pl.description.clone(),
+            },
+            None,
+        )
+        .await
+        .map_err(|e| {
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &format!("failed to restore playlist {}: {e}", pl.name),
+            )
+        })?;
+        counts.playlists += 1;
+
+        for track in &pl.tracks {
+            michi_db::upsert_track_tx(tx, track).await.map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed to upsert playlist track {}: {e}", track.id),
+                )
+            })?;
+            michi_db::add_track_to_playlist_tx(tx, &playlist.id, &track.id)
+                .await
+                .map_err(|e| {
+                    v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DATABASE_ERROR",
+                        &format!(
+                            "failed to add track {} to playlist {}: {e}",
+                            track.id, pl.name
+                        ),
+                    )
+                })?;
+        }
+    }
+
+    for track in &body.starred_tracks {
+        michi_db::upsert_track_tx(tx, track).await.map_err(|e| {
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &format!("failed to upsert starred track {}: {e}", track.id),
+            )
+        })?;
+        michi_db::star_track_tx(tx, &track.id, true)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed to star track {}: {e}", track.id),
+                )
+            })?;
+        counts.starred += 1;
+    }
+
+    for entry in &body.play_history {
+        let res =
+            sqlx::query("INSERT OR IGNORE INTO play_history (track_id, played_at) VALUES (?, ?)")
+                .bind(&entry.track_id)
+                .bind(&entry.played_at)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| {
+                    v1_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "DATABASE_ERROR",
+                        &format!("failed to restore play history entry: {e}"),
+                    )
+                })?;
+        if res.rows_affected() > 0 {
+            counts.history += 1;
+        }
+    }
+
+    // Durable reset marker so sync/delta consumers detect catalog restore cleanly.
+    michi_db::record_change_tx(tx, "catalog", "all", "restore_reset", None)
+        .await
+        .map_err(|e| {
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &format!("failed to record restore_reset marker: {e}"),
+            )
+        })?;
+
+    Ok(counts)
+}
+
 pub async fn restore_handler(
     State(state): State<AppState>,
     Json(body): Json<RestoreBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    validate_restore_payload(&body)?;
+
     let existing_tracks = michi_db::list_tracks(&state.db).await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -232,7 +447,7 @@ pub async fn restore_handler(
         ));
     }
 
-    let mut tx = state.db.begin().await.map_err(|e| {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DATABASE_ERROR",
@@ -240,158 +455,7 @@ pub async fn restore_handler(
         )
     })?;
 
-    let mut restored_tracks = 0u64;
-    let mut restored_playlists = 0u64;
-    let mut restored_starred = 0u64;
-    let mut restored_history = 0u64;
-
-    if body.force {
-        sqlx::query("DELETE FROM playlist_tracks")
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &format!("failed to clear playlist_tracks for force restore: {e}"),
-                )
-            })?;
-        sqlx::query("DELETE FROM playlists")
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &format!("failed to clear playlists for force restore: {e}"),
-                )
-            })?;
-        sqlx::query("DELETE FROM play_history")
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &format!("failed to clear play_history for force restore: {e}"),
-                )
-            })?;
-        michi_db::delete_all_tracks_tx(&mut tx).await.map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &format!("failed to clear tracks for force restore: {e}"),
-            )
-        })?;
-        sqlx::query("DELETE FROM auth_sessions")
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &format!("failed to clear auth_sessions for force restore: {e}"),
-                )
-            })?;
-    }
-
-    for track in &body.tracks {
-        michi_db::upsert_track_tx(&mut tx, track)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &format!("failed to restore track {}: {e}", track.id),
-                )
-            })?;
-        restored_tracks += 1;
-    }
-
-    for pl in &body.playlists {
-        let playlist = michi_db::create_playlist_tx(
-            &mut tx,
-            &michi_core::PlaylistCreate {
-                name: pl.name.clone(),
-                description: pl.description.clone(),
-            },
-            None,
-        )
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &format!("failed to restore playlist {}: {e}", pl.name),
-            )
-        })?;
-        restored_playlists += 1;
-
-        for track in &pl.tracks {
-            michi_db::upsert_track_tx(&mut tx, track)
-                .await
-                .map_err(|e| {
-                    v1_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "DATABASE_ERROR",
-                        &format!("failed to upsert playlist track {}: {e}", track.id),
-                    )
-                })?;
-            michi_db::add_track_to_playlist_tx(&mut tx, &playlist.id, &track.id)
-                .await
-                .map_err(|e| {
-                    v1_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "DATABASE_ERROR",
-                        &format!(
-                            "failed to add track {} to playlist {}: {e}",
-                            track.id, pl.name
-                        ),
-                    )
-                })?;
-        }
-    }
-
-    for track in &body.starred_tracks {
-        michi_db::upsert_track_tx(&mut tx, track)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &format!("failed to upsert starred track {}: {e}", track.id),
-                )
-            })?;
-        michi_db::star_track_tx(&mut tx, &track.id, true)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &format!("failed to star track {}: {e}", track.id),
-                )
-            })?;
-        restored_starred += 1;
-    }
-
-    for entry in &body.play_history {
-        let res =
-            sqlx::query("INSERT OR IGNORE INTO play_history (track_id, played_at) VALUES (?, ?)")
-                .bind(&entry.track_id)
-                .bind(&entry.played_at)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| {
-                    v1_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "DATABASE_ERROR",
-                        &format!("failed to restore play history entry: {e}"),
-                    )
-                })?;
-        if res.rows_affected() > 0 {
-            restored_history += 1;
-        }
-    }
+    let counts = execute_restore_in_tx(&mut tx, &body, body.force, body.force).await?;
 
     tx.commit().await.map_err(|e| {
         v1_error(
@@ -407,10 +471,10 @@ pub async fn restore_handler(
 
     Ok(Json(serde_json::json!({
         "status": "restored",
-        "tracks": restored_tracks,
-        "playlists": restored_playlists,
-        "starred": restored_starred,
-        "history": restored_history,
+        "tracks": counts.tracks,
+        "playlists": counts.playlists,
+        "starred": counts.starred,
+        "history": counts.history,
     })))
 }
 
@@ -879,96 +943,9 @@ pub async fn backup_bundle_handler(
         )
     })?;
 
-    // 1. Write full logical backup.json (P1-10 fail-closed on DB errors)
-    let tracks = michi_db::list_tracks(&state.db).await.map_err(|e| {
-        v1_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DATABASE_ERROR",
-            &e.to_string(),
-        )
-    })?;
-    let playlists_raw = michi_db::list_playlists(&state.db, None)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
-    let mut playlists = Vec::with_capacity(playlists_raw.len());
-    for pl in &playlists_raw {
-        let track_rows = michi_db::get_playlist_tracks(&state.db, &pl.id)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &e.to_string(),
-                )
-            })?;
-        let mut pl_tracks = Vec::with_capacity(track_rows.len());
-        for pt in &track_rows {
-            if let Some(track) = michi_db::get_track(&state.db, &pt.0.track_id)
-                .await
-                .map_err(|e| {
-                    v1_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "DATABASE_ERROR",
-                        &e.to_string(),
-                    )
-                })?
-            {
-                pl_tracks.push(track);
-            }
-        }
-        playlists.push(BackupPlaylist {
-            name: pl.name.clone(),
-            description: pl.description.clone(),
-            tracks: pl_tracks,
-        });
-    }
-    let starred_tracks = michi_db::get_starred_tracks(&state.db).await.map_err(|e| {
-        v1_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DATABASE_ERROR",
-            &e.to_string(),
-        )
-    })?;
-    let play_history_rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT track_id, played_at FROM play_history ORDER BY played_at DESC LIMIT 10000",
-    )
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| {
-        v1_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DATABASE_ERROR",
-            &e.to_string(),
-        )
-    })?;
-    let play_history: Vec<BackupHistoryEntry> = play_history_rows
-        .into_iter()
-        .map(|(track_id, played_at)| {
-            let timestamp = played_at.clone();
-            BackupHistoryEntry {
-                track_id,
-                played_at,
-                timestamp,
-            }
-        })
-        .collect();
-
-    let backup_payload = BackupPayload {
-        version: 2,
-        exported_at: chrono::Utc::now().to_rfc3339(),
-        tracks,
-        playlists,
-        starred_tracks,
-        play_history,
-        server_id: state.server_id().to_string(),
-        server_name: state.config.sync_name.clone(),
-    };
+    // 1. Write full logical backup.json via the single build_backup_payload authority (EX-07)
+    let mut backup_payload = build_backup_payload(&state).await?;
+    backup_payload.version = 2;
     let backup_bytes = serde_json::to_vec_pretty(&backup_payload).map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1291,8 +1268,10 @@ pub async fn restore_backup_bundle_handler(
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 
-    // Perform database restore inside transaction
-    let mut tx = state.db.begin().await.map_err(|e| {
+    // EX-07: Validate payload BEFORE destructive deletes and share the single transactional restore authority.
+    validate_restore_payload(&restore_payload)?;
+
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
         v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DATABASE_ERROR",
@@ -1300,82 +1279,7 @@ pub async fn restore_backup_bundle_handler(
         )
     })?;
 
-    sqlx::query("DELETE FROM playlist_tracks")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
-    sqlx::query("DELETE FROM playlists")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
-    sqlx::query("DELETE FROM play_history")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
-    michi_db::delete_all_tracks_tx(&mut tx).await.map_err(|e| {
-        v1_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DATABASE_ERROR",
-            &e.to_string(),
-        )
-    })?;
-
-    let mut restored_tracks = 0;
-    for track in &restore_payload.tracks {
-        michi_db::upsert_track_tx(&mut tx, track)
-            .await
-            .map_err(|e| {
-                v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &e.to_string(),
-                )
-            })?;
-        restored_tracks += 1;
-    }
-
-    let mut restored_playlists = 0;
-    for pl in &restore_payload.playlists {
-        let playlist = michi_db::create_playlist_tx(
-            &mut tx,
-            &michi_core::PlaylistCreate {
-                name: pl.name.clone(),
-                description: pl.description.clone(),
-            },
-            None,
-        )
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &e.to_string(),
-            )
-        })?;
-
-        for track in &pl.tracks {
-            let _ = michi_db::add_track_to_playlist_tx(&mut tx, &playlist.id, &track.id).await;
-        }
-        restored_playlists += 1;
-    }
+    let counts = execute_restore_in_tx(&mut tx, &restore_payload, true, false).await?;
 
     tx.commit().await.map_err(|e| {
         v1_error(
@@ -1388,8 +1292,10 @@ pub async fn restore_backup_bundle_handler(
     Ok(Json(serde_json::json!({
         "status": "restored",
         "version": 2,
-        "tracks_restored": restored_tracks,
-        "playlists_restored": restored_playlists,
+        "tracks_restored": counts.tracks,
+        "playlists_restored": counts.playlists,
+        "starred_restored": counts.starred,
+        "history_restored": counts.history,
     })))
 }
 

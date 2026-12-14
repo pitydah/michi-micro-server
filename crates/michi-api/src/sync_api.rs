@@ -150,32 +150,25 @@ pub async fn pair_confirm_handler(
             ),
         ));
     }
-    let result = michi_db::consume_pairing_token(&state.db, &body.code)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e.to_string()})),
-            )
-        })?;
+    let device_id = Uuid::new_v4();
+    // LC-09: Consume pairing token + register sync device atomically in ONE SQLite transaction.
+    let result = michi_db::consume_pairing_token_and_register_device(
+        &state.db, &body.code, &device_id, "desktop",
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+    })?;
 
     match result {
-        Some((_token_id, device_name)) => {
-            let device_id = Uuid::new_v4();
-            michi_db::create_sync_device(&state.db, &device_id, &device_name, "desktop", None)
-                .await
-                .map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({"error": e.to_string()})),
-                    )
-                })?;
-            Ok(ok(serde_json::json!({
-                "status": "paired",
-                "device_id": device_id.to_string(),
-                "device_name": device_name,
-            })))
-        }
+        Some((paired_device_id, device_name)) => Ok(ok(serde_json::json!({
+            "status": "paired",
+            "device_id": paired_device_id.to_string(),
+            "device_name": device_name,
+        }))),
         None => Err((
             StatusCode::NOT_FOUND,
             Json(

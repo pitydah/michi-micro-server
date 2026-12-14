@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use michi_core::{AlbumSummary, ArtistSummary, Track};
+use michi_core::{AlbumSummary, ArtistSummary, SafeTrack};
 use ratatui::Terminal;
 
 use crate::api::ApiClient;
@@ -20,10 +20,10 @@ pub enum Screen {
 pub struct App {
     pub api: ApiClient,
     pub screen: Screen,
-    pub tracks: Vec<Track>,
+    pub tracks: Vec<SafeTrack>,
     pub albums: Vec<AlbumSummary>,
     pub artists: Vec<ArtistSummary>,
-    pub current_tracks: Vec<Track>,
+    pub current_tracks: Vec<SafeTrack>,
     pub search_query: String,
     pub selected: usize,
     pub offset: usize,
@@ -335,17 +335,14 @@ mod tests {
         assert_eq!(app.items_len(), 0);
     }
 
-    #[test]
-    fn test_items_len_tracks() {
-        let mut app = test_app();
-        app.current_tracks = vec![michi_core::Track {
+    fn make_safe_track(title: &str) -> michi_core::SafeTrack {
+        michi_core::SafeTrack {
             id: uuid::Uuid::new_v4(),
-            title: Some("A".into()),
+            title: Some(title.into()),
             artist: None,
             album: None,
             album_artist: None,
             duration_ms: None,
-            file_path: "/a.flac".into(),
             format: michi_core::AudioFormat::Flac,
             sample_rate: None,
             bit_depth: None,
@@ -355,9 +352,6 @@ mod tests {
             year: None,
             track_number: None,
             disc_number: None,
-            content_hash: None,
-            file_size: None,
-            file_mtime_ns: None,
             starred: false,
             rating: 0,
             starred_at: None,
@@ -365,101 +359,23 @@ mod tests {
             replaygain_track_peak: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
-        }];
+        }
+    }
+
+    #[test]
+    fn test_items_len_tracks() {
+        let mut app = test_app();
+        app.current_tracks = vec![make_safe_track("A")];
         assert_eq!(app.items_len(), 1);
     }
 
     #[test]
     fn test_ensure_visible_scrolls() {
         let mut app = test_app();
-        app.current_tracks = vec![
-            michi_core::Track {
-                id: uuid::Uuid::new_v4(),
-                title: Some("X".into()),
-                artist: None,
-                album: None,
-                album_artist: None,
-                duration_ms: None,
-                file_path: "/x.flac".into(),
-                format: michi_core::AudioFormat::Flac,
-                sample_rate: None,
-                bit_depth: None,
-                channels: None,
-                artwork_id: None,
-                genre: None,
-                year: None,
-                track_number: None,
-                disc_number: None,
-                content_hash: None,
-                file_size: None,
-                file_mtime_ns: None,
-                starred: false,
-                rating: 0,
-                starred_at: None,
-                replaygain_track_gain: None,
-                replaygain_track_peak: None,
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
-            },
-            michi_core::Track {
-                id: uuid::Uuid::new_v4(),
-                title: Some("Y".into()),
-                artist: None,
-                album: None,
-                album_artist: None,
-                duration_ms: None,
-                file_path: "/y.flac".into(),
-                format: michi_core::AudioFormat::Flac,
-                sample_rate: None,
-                bit_depth: None,
-                channels: None,
-                artwork_id: None,
-                genre: None,
-                year: None,
-                track_number: None,
-                disc_number: None,
-                content_hash: None,
-                file_size: None,
-                file_mtime_ns: None,
-                starred: false,
-                rating: 0,
-                starred_at: None,
-                replaygain_track_gain: None,
-                replaygain_track_peak: None,
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
-            },
-        ];
+        app.current_tracks = vec![make_safe_track("X"), make_safe_track("Y")];
         // Fill remainder with empty tracks to reach 30
         for _ in 2..30 {
-            app.current_tracks.push(michi_core::Track {
-                id: uuid::Uuid::new_v4(),
-                title: Some("Z".into()),
-                artist: None,
-                album: None,
-                album_artist: None,
-                duration_ms: None,
-                file_path: "/z.flac".into(),
-                format: michi_core::AudioFormat::Flac,
-                sample_rate: None,
-                bit_depth: None,
-                channels: None,
-                artwork_id: None,
-                genre: None,
-                year: None,
-                track_number: None,
-                disc_number: None,
-                content_hash: None,
-                file_size: None,
-                file_mtime_ns: None,
-                starred: false,
-                rating: 0,
-                starred_at: None,
-                replaygain_track_gain: None,
-                replaygain_track_peak: None,
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
-            });
+            app.current_tracks.push(make_safe_track("Z"));
         }
         app.selected = 25;
         app.ensure_visible();

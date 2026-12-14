@@ -208,7 +208,43 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), DbError> {
     run_migrations_on_conn(&mut conn).await
 }
 
+pub const CURRENT_SCHEMA_VERSION: i64 = 60;
+
 async fn run_migrations_on_conn(conn: &mut sqlx::SqliteConnection) -> Result<(), DbError> {
+    // R6-E02: Non-destructive pre-migration integrity & anti-downgrade guard.
+    // Inspect existing `_migrations` BEFORE creating/altering any schema objects.
+    let has_migrations_table: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_migrations'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    if has_migrations_table.is_some() {
+        let applied: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _migrations ORDER BY version ASC")
+                .fetch_all(&mut *conn)
+                .await?;
+        if let Some(&max_ver) = applied.last() {
+            if max_ver > CURRENT_SCHEMA_VERSION {
+                return Err(DbError::Migration(format!(
+                    "refusing to open newer database schema v{max_ver} with runtime supporting up to v{CURRENT_SCHEMA_VERSION}"
+                )));
+            }
+            let expected_len = usize::try_from(max_ver).unwrap_or(0);
+            let is_contiguous = applied.len() == expected_len
+                && applied
+                    .iter()
+                    .enumerate()
+                    .all(|(idx, &ver)| ver == (idx as i64) + 1);
+            if !is_contiguous {
+                return Err(DbError::Migration(format!(
+                    "corrupted or incomplete migration ledger: max version v{max_ver} with {} recorded entries (expected contiguous 1..={max_ver})",
+                    applied.len()
+                )));
+            }
+        }
+    }
+
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS _migrations (
             version INTEGER PRIMARY KEY,
@@ -4535,11 +4571,22 @@ pub async fn mark_scrobbled(pool: &SqlitePool, id: &Uuid) -> Result<(), DbError>
 }
 
 pub async fn list_albums(pool: &SqlitePool) -> Result<Vec<AlbumSummary>, DbError> {
+    list_albums_paged(pool, 500, 0).await
+}
+
+pub async fn list_albums_paged(
+    pool: &SqlitePool,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<AlbumSummary>, DbError> {
     let rows = sqlx::query(
         "SELECT album, album_artist, COUNT(*) as track_count \
          FROM tracks WHERE album IS NOT NULL \
-         GROUP BY album ORDER BY album COLLATE NOCASE ASC",
+         GROUP BY album ORDER BY album COLLATE NOCASE ASC \
+         LIMIT ? OFFSET ?",
     )
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
     .fetch_all(pool)
     .await?;
 
@@ -4554,11 +4601,22 @@ pub async fn list_albums(pool: &SqlitePool) -> Result<Vec<AlbumSummary>, DbError
 }
 
 pub async fn list_artists(pool: &SqlitePool) -> Result<Vec<ArtistSummary>, DbError> {
+    list_artists_paged(pool, 500, 0).await
+}
+
+pub async fn list_artists_paged(
+    pool: &SqlitePool,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<ArtistSummary>, DbError> {
     let rows = sqlx::query(
         "SELECT artist, COUNT(*) as track_count \
          FROM tracks WHERE artist IS NOT NULL \
-         GROUP BY artist ORDER BY artist COLLATE NOCASE ASC",
+         GROUP BY artist ORDER BY artist COLLATE NOCASE ASC \
+         LIMIT ? OFFSET ?",
     )
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
     .fetch_all(pool)
     .await?;
 
@@ -4580,13 +4638,24 @@ pub async fn count_album_tracks(pool: &SqlitePool, album: &str) -> Result<i64, D
 }
 
 pub async fn get_album_tracks(pool: &SqlitePool, album: &str) -> Result<Vec<Track>, DbError> {
+    get_album_tracks_paged(pool, album, 500, 0).await
+}
+
+pub async fn get_album_tracks_paged(
+    pool: &SqlitePool,
+    album: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Track>, DbError> {
     let rows = sqlx::query(
         "SELECT id, title, artist, album, album_artist, duration_ms, file_path, \
          format, sample_rate, bit_depth, channels, artwork_id, genre, year, \
          track_number, disc_number, content_hash, file_size, file_mtime_ns, starred, rating, starred_at, replaygain_track_gain, replaygain_track_peak, created_at, updated_at \
-          FROM tracks WHERE album = ? ORDER BY title ASC",
+          FROM tracks WHERE album = ? ORDER BY title ASC LIMIT ? OFFSET ?",
     )
     .bind(album)
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
     .fetch_all(pool)
     .await?;
 
@@ -4594,13 +4663,24 @@ pub async fn get_album_tracks(pool: &SqlitePool, album: &str) -> Result<Vec<Trac
 }
 
 pub async fn get_artist_tracks(pool: &SqlitePool, artist: &str) -> Result<Vec<Track>, DbError> {
+    get_artist_tracks_paged(pool, artist, 500, 0).await
+}
+
+pub async fn get_artist_tracks_paged(
+    pool: &SqlitePool,
+    artist: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Track>, DbError> {
     let rows = sqlx::query(
         "SELECT id, title, artist, album, album_artist, duration_ms, file_path, \
          format, sample_rate, bit_depth, channels, artwork_id, genre, year, \
          track_number, disc_number, content_hash, file_size, file_mtime_ns, starred, rating, starred_at, replaygain_track_gain, replaygain_track_peak, created_at, updated_at \
-          FROM tracks WHERE artist = ? ORDER BY album ASC, title ASC",
+          FROM tracks WHERE artist = ? ORDER BY album ASC, title ASC LIMIT ? OFFSET ?",
     )
     .bind(artist)
+    .bind(limit.clamp(1, 500))
+    .bind(offset.max(0))
     .fetch_all(pool)
     .await?;
 
@@ -4988,33 +5068,10 @@ pub async fn create_playlist(
     input: &PlaylistCreate,
     user_id: Option<&Uuid>,
 ) -> Result<Playlist, DbError> {
-    let id = Uuid::new_v4();
-    let now = Utc::now().to_rfc3339();
-    let uid_str = user_id.map(|u| u.to_string());
-    sqlx::query(
-        "INSERT INTO playlists (id, name, description, track_count, created_at, updated_at, user_id, share_code, is_public) VALUES (?, ?, ?, 0, ?, ?, ?, NULL, 0)",
-    )
-    .bind(id.to_string())
-    .bind(&input.name)
-    .bind(&input.description)
-    .bind(&now)
-    .bind(&now)
-    .bind(&uid_str)
-    .execute(pool)
-    .await?;
-
-    let _ = record_change(pool, "playlist", &id.to_string(), "create", None).await;
-
-    Ok(Playlist {
-        id,
-        name: input.name.clone(),
-        description: input.description.clone(),
-        track_count: 0,
-        share_code: None,
-        is_public: false,
-        created_at: now.parse().unwrap_or_else(|_| Utc::now()),
-        updated_at: Utc::now(),
-    })
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let pl = create_playlist_tx(&mut tx, input, user_id).await?;
+    tx.commit().await?;
+    Ok(pl)
 }
 
 pub async fn create_playlist_tx(
@@ -5036,6 +5093,8 @@ pub async fn create_playlist_tx(
     .bind(&uid_str)
     .execute(&mut **tx)
     .await?;
+
+    record_change_tx(tx, "playlist", &id.to_string(), "create", None).await?;
 
     Ok(Playlist {
         id,
@@ -5092,47 +5151,23 @@ pub async fn update_playlist(
     name: Option<&str>,
     description: Option<Option<&str>>,
 ) -> Result<Option<Playlist>, DbError> {
-    let id_str = id.to_string();
-    let current = get_playlist(pool, id).await?;
-    let Some(mut playlist) = current else {
-        return Ok(None);
-    };
-
-    let new_name = name.unwrap_or(&playlist.name);
-    let new_desc = match description {
-        Some(d) => d.map(|s| s.to_string()),
-        None => playlist.description.clone(),
-    };
-    let now = chrono::Utc::now().to_rfc3339();
-
-    sqlx::query("UPDATE playlists SET name = ?, description = ?, updated_at = ? WHERE id = ?")
-        .bind(new_name)
-        .bind(&new_desc)
-        .bind(&now)
-        .bind(&id_str)
-        .execute(pool)
-        .await?;
-
-    let _ = record_change(pool, "playlist", &id_str, "update", None).await;
-
-    playlist.name = new_name.to_string();
-    playlist.description = new_desc;
-    playlist.updated_at = now.parse().unwrap_or_else(|_| chrono::Utc::now());
-
-    Ok(Some(playlist))
+    // LC-03: Delegate to single transactional CAS authority so playlists.version and change_journal stay consistent.
+    match update_playlist_cas(pool, id, None, name, description).await {
+        Ok((pl, _)) => Ok(Some(pl)),
+        Err(PlaylistCasError::NotFound) => Ok(None),
+        Err(PlaylistCasError::Db(e)) => Err(e),
+        Err(other) => Err(DbError::InvalidData(format!("{other:?}"))),
+    }
 }
 
 pub async fn delete_playlist(pool: &SqlitePool, id: &Uuid) -> Result<bool, DbError> {
-    let id_str = id.to_string();
-    let result = sqlx::query("DELETE FROM playlists WHERE id = ?")
-        .bind(&id_str)
-        .execute(pool)
-        .await?;
-    let deleted = result.rows_affected() > 0;
-    if deleted {
-        let _ = record_change(pool, "playlist", &id_str, "delete", None).await;
+    // LC-03: Delegate to single transactional CAS authority.
+    match delete_playlist_cas(pool, id, None).await {
+        Ok(()) => Ok(true),
+        Err(PlaylistCasError::NotFound) => Ok(false),
+        Err(PlaylistCasError::Db(e)) => Err(e),
+        Err(other) => Err(DbError::InvalidData(format!("{other:?}"))),
     }
-    Ok(deleted)
 }
 
 pub async fn set_share_code(
@@ -5141,15 +5176,17 @@ pub async fn set_share_code(
     share_code: Option<&str>,
 ) -> Result<(), DbError> {
     let id_str = playlist_id.to_string();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let res = sqlx::query("UPDATE playlists SET share_code = ?, is_public = ? WHERE id = ?")
         .bind(share_code)
         .bind(if share_code.is_some() { 1 } else { 0 })
         .bind(&id_str)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     if res.rows_affected() > 0 {
-        let _ = record_change(pool, "playlist", &id_str, "share", None).await;
+        record_change_tx(&mut tx, "playlist", &id_str, "share", None).await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -5179,54 +5216,18 @@ pub async fn add_track_to_playlist(
     playlist_id: &Uuid,
     track_id: &Uuid,
 ) -> Result<PlaylistTrack, DbError> {
-    let id = Uuid::new_v4();
-    let now = Utc::now().to_rfc3339();
-    let p_id = playlist_id.to_string();
-    let t_id = track_id.to_string();
-
-    let max_pos: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(position) FROM playlist_tracks WHERE playlist_id = ?")
-            .bind(&p_id)
-            .fetch_one(pool)
-            .await?;
-    let position = max_pos.unwrap_or(-1) + 1;
-
-    sqlx::query(
-        "INSERT INTO playlist_tracks (id, playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(id.to_string())
-    .bind(&p_id)
-    .bind(&t_id)
-    .bind(position)
-    .bind(&now)
-    .execute(pool)
-    .await?;
-
-    sqlx::query(
-        "UPDATE playlists SET track_count = (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?), updated_at = ? WHERE id = ?",
-    )
-    .bind(&p_id)
-    .bind(&now)
-    .bind(&p_id)
-    .execute(pool)
-    .await?;
-
-    let _ = record_change(
-        pool,
-        "playlist",
-        &playlist_id.to_string(),
-        "add_track",
-        Some(&track_id.to_string()),
-    )
-    .await;
-
-    Ok(PlaylistTrack {
-        id,
-        playlist_id: *playlist_id,
-        track_id: *track_id,
-        position,
-        added_at: Utc::now(),
-    })
+    // LC-03: Delegate to single transactional CAS authority (bumps version & writes change_journal).
+    match add_track_to_playlist_cas(pool, playlist_id, track_id, None).await {
+        Ok((pt, _)) => Ok(pt),
+        Err(PlaylistCasError::Db(e)) => Err(e),
+        Err(PlaylistCasError::NotFound) => Err(DbError::InvalidData(format!(
+            "playlist not found: {playlist_id}"
+        ))),
+        Err(PlaylistCasError::InvalidTrackIds(_)) => {
+            Err(DbError::InvalidData(format!("track not found: {track_id}")))
+        }
+        Err(other) => Err(DbError::InvalidData(format!("{other:?}"))),
+    }
 }
 
 pub async fn add_track_to_playlist_tx(
@@ -5280,32 +5281,13 @@ pub async fn remove_track_from_playlist(
     playlist_id: &Uuid,
     track_id: &Uuid,
 ) -> Result<bool, DbError> {
-    let p_id = playlist_id.to_string();
-    let t_id = track_id.to_string();
-    let now = Utc::now().to_rfc3339();
-
-    let result = sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?")
-        .bind(&p_id)
-        .bind(&t_id)
-        .execute(pool)
-        .await?;
-
-    let removed = result.rows_affected() > 0;
-
-    sqlx::query(
-        "UPDATE playlists SET track_count = (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?), updated_at = ? WHERE id = ?",
-    )
-    .bind(&p_id)
-    .bind(&now)
-    .bind(&p_id)
-    .execute(pool)
-    .await?;
-
-    if removed {
-        let _ = record_change(pool, "playlist", &p_id, "remove_track", Some(&t_id)).await;
+    // LC-03: Delegate to single transactional CAS authority (removes one occurrence, compacts positions, bumps version).
+    match remove_playlist_entry_cas(pool, playlist_id, track_id, false, None).await {
+        Ok((removed, _)) => Ok(removed),
+        Err(PlaylistCasError::NotFound) => Ok(false),
+        Err(PlaylistCasError::Db(e)) => Err(e),
+        Err(other) => Err(DbError::InvalidData(format!("{other:?}"))),
     }
-
-    Ok(removed)
 }
 
 pub async fn reorder_playlist_tracks(
@@ -5313,44 +5295,18 @@ pub async fn reorder_playlist_tracks(
     playlist_id: &Uuid,
     track_ids: &[Uuid],
 ) -> Result<(), DbError> {
-    let p_id = playlist_id.to_string();
-    let now = Utc::now().to_rfc3339();
-    let count = track_ids.len() as i64;
-
-    let mut tx = pool.begin().await?;
-
-    sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
-        .bind(&p_id)
-        .execute(&mut *tx)
-        .await?;
-
-    for (i, track_id) in track_ids.iter().enumerate() {
-        let pt_id = Uuid::new_v4();
-        let t_id = track_id.to_string();
-        sqlx::query(
-            "INSERT INTO playlist_tracks (id, playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(pt_id.to_string())
-        .bind(&p_id)
-        .bind(&t_id)
-        .bind(i as i64)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?;
+    // LC-03: Delegate to single transactional CAS authority (validates track IDs, bumps version, atomic journal).
+    match replace_playlist_tracks_cas(pool, playlist_id, None, track_ids).await {
+        Ok(_) => Ok(()),
+        Err(PlaylistCasError::Db(e)) => Err(e),
+        Err(PlaylistCasError::NotFound) => Err(DbError::InvalidData(format!(
+            "playlist not found: {playlist_id}"
+        ))),
+        Err(PlaylistCasError::InvalidTrackIds(missing)) => Err(DbError::InvalidData(format!(
+            "invalid track ids: {missing:?}"
+        ))),
+        Err(other) => Err(DbError::InvalidData(format!("{other:?}"))),
     }
-
-    sqlx::query("UPDATE playlists SET track_count = ?, updated_at = ? WHERE id = ?")
-        .bind(count)
-        .bind(&now)
-        .bind(&p_id)
-        .execute(&mut *tx)
-        .await?;
-
-    tx.commit().await?;
-
-    let _ = record_change(pool, "playlist", &p_id, "reorder", None).await;
-
-    Ok(())
 }
 
 pub async fn get_playlist_tracks(
@@ -5362,7 +5318,9 @@ pub async fn get_playlist_tracks(
         "SELECT pt.id, pt.playlist_id, pt.track_id, pt.position, pt.added_at,
                 t.id as t_id, t.title, t.artist, t.album, t.album_artist,
                 t.duration_ms, t.file_path, t.format, t.sample_rate, t.bit_depth, t.channels,
-                 t.artwork_id, t.genre, t.year, t.track_number, t.disc_number, t.content_hash,
+                t.artwork_id, t.genre, t.year, t.track_number, t.disc_number, t.content_hash,
+                t.file_size, t.file_mtime_ns, t.starred, t.rating, t.starred_at,
+                t.replaygain_track_gain, t.replaygain_track_peak,
                 t.created_at as t_created_at, t.updated_at as t_updated_at
          FROM playlist_tracks pt
          JOIN tracks t ON t.id = pt.track_id
@@ -5413,11 +5371,17 @@ pub async fn get_playlist_tracks(
                     .flatten()
                     .map(|v| v as u64),
                 file_mtime_ns: r.try_get::<Option<i64>, _>("file_mtime_ns").ok().flatten(),
-                starred: false,
-                rating: 0,
-                starred_at: None,
-                replaygain_track_gain: None,
-                replaygain_track_peak: None,
+                starred: r.try_get::<i64, _>("starred").unwrap_or(0) != 0,
+                rating: r.try_get::<i64, _>("rating").unwrap_or(0).clamp(0, 5) as u8,
+                starred_at: r.try_get::<Option<String>, _>("starred_at").ok().flatten(),
+                replaygain_track_gain: r
+                    .try_get::<Option<f64>, _>("replaygain_track_gain")
+                    .ok()
+                    .flatten(),
+                replaygain_track_peak: r
+                    .try_get::<Option<f64>, _>("replaygain_track_peak")
+                    .ok()
+                    .flatten(),
                 created_at: r
                     .get::<&str, _>("t_created_at")
                     .parse()
@@ -5433,62 +5397,9 @@ pub async fn get_playlist_tracks(
 }
 
 pub async fn upsert_track(pool: &SqlitePool, track: &Track) -> Result<(), DbError> {
-    let id = track.id.to_string();
-    let format = track.format.as_str();
-    let now = track.updated_at.to_rfc3339();
-    let created = track.created_at.to_rfc3339();
-    let artwork_id = track.artwork_id.map(|u| u.to_string());
-
-    sqlx::query(
-        "INSERT INTO tracks (id, title, artist, album, album_artist, duration_ms, file_path, format, sample_rate, bit_depth, channels, artwork_id, genre, year, track_number, disc_number, content_hash, file_size, file_mtime_ns, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(file_path) DO UPDATE SET
-            id = excluded.id,
-            title = excluded.title,
-            artist = excluded.artist,
-            album = excluded.album,
-            album_artist = excluded.album_artist,
-            duration_ms = excluded.duration_ms,
-            format = excluded.format,
-            sample_rate = excluded.sample_rate,
-            bit_depth = excluded.bit_depth,
-            channels = excluded.channels,
-            artwork_id = excluded.artwork_id,
-            genre = excluded.genre,
-            year = excluded.year,
-            track_number = excluded.track_number,
-            disc_number = excluded.disc_number,
-            content_hash = COALESCE(excluded.content_hash, tracks.content_hash),
-            file_size = excluded.file_size,
-            file_mtime_ns = excluded.file_mtime_ns,
-            updated_at = excluded.updated_at",
-    )
-    .bind(&id)
-    .bind(&track.title)
-    .bind(&track.artist)
-    .bind(&track.album)
-    .bind(&track.album_artist)
-    .bind(track.duration_ms.map(|v| v as i64))
-    .bind(&track.file_path)
-    .bind(format)
-    .bind(track.sample_rate.map(|v| v as i64))
-    .bind(track.bit_depth.map(|v| v as i64))
-    .bind(track.channels.map(|v| v as i64))
-    .bind(&artwork_id)
-    .bind(&track.genre)
-    .bind(track.year.map(|v| v as i64))
-    .bind(track.track_number.map(|v| v as i64))
-    .bind(track.disc_number.map(|v| v as i64))
-    .bind(&track.content_hash)
-    .bind(track.file_size.map(|v| v as i64))
-    .bind(track.file_mtime_ns)
-    .bind(&created)
-    .bind(&now)
-    .execute(pool)
-    .await?;
-
-    let _ = record_change(pool, "track", &id, "upsert", None).await;
-
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    upsert_track_tx(&mut tx, track).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -5522,7 +5433,18 @@ pub async fn star_track_tx(
             .execute(&mut **tx)
             .await?
     };
-    Ok(result.rows_affected() > 0)
+    let affected = result.rows_affected() > 0;
+    if affected {
+        record_change_tx(
+            tx,
+            "track",
+            &track_id.to_string(),
+            if starred { "star" } else { "unstar" },
+            None,
+        )
+        .await?;
+    }
+    Ok(affected)
 }
 
 pub async fn star_track(
@@ -5530,43 +5452,25 @@ pub async fn star_track(
     track_id: &Uuid,
     starred: bool,
 ) -> Result<bool, DbError> {
-    let result = if starred {
-        sqlx::query("UPDATE tracks SET starred = 1, starred_at = ? WHERE id = ?")
-            .bind(Utc::now().to_rfc3339())
-            .bind(track_id.to_string())
-            .execute(pool)
-            .await?
-    } else {
-        sqlx::query("UPDATE tracks SET starred = 0, starred_at = NULL WHERE id = ?")
-            .bind(track_id.to_string())
-            .execute(pool)
-            .await?
-    };
-    let affected = result.rows_affected() > 0;
-    if affected {
-        let _ = record_change(
-            pool,
-            "track",
-            &track_id.to_string(),
-            if starred { "star" } else { "unstar" },
-            None,
-        )
-        .await;
-    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let affected = star_track_tx(&mut tx, track_id, starred).await?;
+    tx.commit().await?;
     Ok(affected)
 }
 
 pub async fn rate_track(pool: &SqlitePool, track_id: &Uuid, rating: u8) -> Result<bool, DbError> {
     let rating = rating.min(5);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query("UPDATE tracks SET rating = ? WHERE id = ?")
         .bind(rating as i64)
         .bind(track_id.to_string())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     let affected = result.rows_affected() > 0;
     if affected {
-        let _ = record_change(pool, "track", &track_id.to_string(), "rate", None).await;
+        record_change_tx(&mut tx, "track", &track_id.to_string(), "rate", None).await?;
     }
+    tx.commit().await?;
     Ok(affected)
 }
 
@@ -5589,11 +5493,34 @@ pub async fn upsert_track_tx(
     let created = track.created_at.to_rfc3339();
     let artwork_id = track.artwork_id.map(|u| u.to_string());
 
+    // R6-E01: Preserve existing `tracks.id` on `file_path` conflict (never break FKs or AirCat/Import IDs)
+    // and clear stale `content_hash` when file_size or file_mtime_ns changes without a fresh hash.
+    let existing_id_for_path: Option<String> =
+        sqlx::query_scalar("SELECT id FROM tracks WHERE file_path = ?")
+            .bind(&track.file_path)
+            .fetch_optional(&mut **tx)
+            .await?;
+
+    if existing_id_for_path.is_none() {
+        // Guard against silent cross-root PK collision when two distinct file_paths derive the same track_id.
+        let existing_path_for_id: Option<String> =
+            sqlx::query_scalar("SELECT file_path FROM tracks WHERE id = ?")
+                .bind(&id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        if let Some(other_path) = existing_path_for_id {
+            if other_path != track.file_path {
+                return Err(DbError::InvalidData(format!(
+                    "track_id collision: id {id} already belongs to a different file_path"
+                )));
+            }
+        }
+    }
+
     sqlx::query(
         "INSERT INTO tracks (id, title, artist, album, album_artist, duration_ms, file_path, format, sample_rate, bit_depth, channels, artwork_id, genre, year, track_number, disc_number, content_hash, file_size, file_mtime_ns, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(file_path) DO UPDATE SET
-            id = excluded.id,
             title = excluded.title,
             artist = excluded.artist,
             album = excluded.album,
@@ -5608,7 +5535,11 @@ pub async fn upsert_track_tx(
             year = excluded.year,
             track_number = excluded.track_number,
             disc_number = excluded.disc_number,
-            content_hash = COALESCE(excluded.content_hash, tracks.content_hash),
+            content_hash = CASE
+                WHEN excluded.content_hash IS NOT NULL THEN excluded.content_hash
+                WHEN (tracks.file_size IS NOT excluded.file_size) OR (tracks.file_mtime_ns IS NOT excluded.file_mtime_ns) THEN NULL
+                ELSE tracks.content_hash
+            END,
             file_size = excluded.file_size,
             file_mtime_ns = excluded.file_mtime_ns,
             updated_at = excluded.updated_at",
@@ -5637,6 +5568,10 @@ pub async fn upsert_track_tx(
     .execute(&mut **tx)
     .await?;
 
+    // EX-01: Record change_journal entry inside the SAME SQLite transaction using the authoritative PK.
+    let stored_id = existing_id_for_path.as_deref().unwrap_or(&id);
+    record_change_tx(tx, "track", stored_id, "upsert", None).await?;
+
     Ok(())
 }
 
@@ -5644,14 +5579,11 @@ pub async fn upsert_tracks(pool: &SqlitePool, tracks: &[Track]) -> Result<usize,
     if tracks.is_empty() {
         return Ok(0);
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     for track in tracks {
         upsert_track_tx(&mut tx, track).await?;
     }
     tx.commit().await?;
-    for track in tracks {
-        let _ = record_change(pool, "track", &track.id.to_string(), "upsert", None).await;
-    }
     Ok(tracks.len())
 }
 
@@ -5841,23 +5773,23 @@ pub async fn get_track(pool: &SqlitePool, id: &Uuid) -> Result<Option<Track>, Db
 
 pub async fn delete_track(pool: &SqlitePool, id: &Uuid) -> Result<bool, DbError> {
     let id_str = id.to_string();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query("DELETE FROM tracks WHERE id = ?")
         .bind(&id_str)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     let deleted = result.rows_affected() > 0;
     if deleted {
-        let _ = record_change(pool, "track", &id_str, "delete", None).await;
+        record_change_tx(&mut tx, "track", &id_str, "delete", None).await?;
     }
+    tx.commit().await?;
     Ok(deleted)
 }
 
 pub async fn delete_all_tracks(pool: &SqlitePool) -> Result<u64, DbError> {
-    let result = sqlx::query("DELETE FROM tracks").execute(pool).await?;
-    let count = result.rows_affected();
-    if count > 0 {
-        let _ = record_change(pool, "track", "all", "delete_all", None).await;
-    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let count = delete_all_tracks_tx(&mut tx).await?;
+    tx.commit().await?;
     Ok(count)
 }
 
@@ -5865,7 +5797,11 @@ pub async fn delete_all_tracks_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<u64, DbError> {
     let result = sqlx::query("DELETE FROM tracks").execute(&mut **tx).await?;
-    Ok(result.rows_affected())
+    let count = result.rows_affected();
+    if count > 0 {
+        record_change_tx(tx, "track", "all", "delete_all", None).await?;
+    }
+    Ok(count)
 }
 
 pub async fn find_track_by_path(
@@ -5977,31 +5913,85 @@ pub async fn consume_pairing_token(
     pool: &SqlitePool,
     code: &str,
 ) -> Result<Option<(Uuid, String)>, DbError> {
-    let rows = sqlx::query(
-        "SELECT id, device_name, expires_at FROM sync_pairing_tokens WHERE code = ? AND used = 0",
+    // LC-09: Atomic single-use token consumption inside BEGIN IMMEDIATE transaction.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query(
+        "SELECT id, device_name, expires_at FROM sync_pairing_tokens WHERE code = ? AND used = 0 LIMIT 1",
     )
     .bind(code)
-    .fetch_all(pool)
+    .fetch_optional(&mut *tx)
     .await?;
-    if let Some(r) = rows.first() {
-        let expires_at: &str = r.get("expires_at");
-        if let Ok(exp) = chrono::DateTime::parse_from_rfc3339(expires_at) {
-            if exp < Utc::now() {
-                return Ok(None);
-            }
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let expires_at: &str = r.get("expires_at");
+    if let Ok(exp) = chrono::DateTime::parse_from_rfc3339(expires_at) {
+        if exp < Utc::now() {
+            return Ok(None);
         }
-        let token_id: &str = r.get("id");
-        sqlx::query("UPDATE sync_pairing_tokens SET used = 1 WHERE id = ?")
-            .bind(token_id)
-            .execute(pool)
-            .await?;
-        Ok(Some((
-            Uuid::parse_str(r.get::<&str, _>("id")).unwrap_or(Uuid::nil()),
-            r.get::<&str, _>("device_name").to_string(),
-        )))
-    } else {
-        Ok(None)
     }
+    let token_id: String = r.get("id");
+    let device_name: String = r.get("device_name");
+    let res = sqlx::query("UPDATE sync_pairing_tokens SET used = 1 WHERE id = ? AND used = 0")
+        .bind(&token_id)
+        .execute(&mut *tx)
+        .await?;
+    if res.rows_affected() != 1 {
+        return Ok(None);
+    }
+    tx.commit().await?;
+    Ok(Some((
+        Uuid::parse_str(&token_id).unwrap_or(Uuid::nil()),
+        device_name,
+    )))
+}
+
+/// Atomically consumes a single-use sync pairing code AND registers the paired `sync_devices`
+/// row in ONE `BEGIN IMMEDIATE` SQLite transaction (LC-09), preventing double redemption under
+/// concurrent confirm races and preserving existing `sync_devices` IDs.
+pub async fn consume_pairing_token_and_register_device(
+    pool: &SqlitePool,
+    code: &str,
+    device_id: &Uuid,
+    device_type: &str,
+) -> Result<Option<(Uuid, String)>, DbError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query(
+        "SELECT id, device_name, expires_at FROM sync_pairing_tokens WHERE code = ? AND used = 0 LIMIT 1",
+    )
+    .bind(code)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let expires_at: &str = r.get("expires_at");
+    if let Ok(exp) = chrono::DateTime::parse_from_rfc3339(expires_at) {
+        if exp < Utc::now() {
+            return Ok(None);
+        }
+    }
+    let token_id: String = r.get("id");
+    let device_name: String = r.get("device_name");
+    let res = sqlx::query("UPDATE sync_pairing_tokens SET used = 1 WHERE id = ? AND used = 0")
+        .bind(&token_id)
+        .execute(&mut *tx)
+        .await?;
+    if res.rows_affected() != 1 {
+        return Ok(None);
+    }
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO sync_devices (id, name, device_type, fingerprint, paired_at) VALUES (?, ?, ?, NULL, ?)",
+    )
+    .bind(device_id.to_string())
+    .bind(&device_name)
+    .bind(device_type)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some((*device_id, device_name)))
 }
 
 pub async fn create_sync_job(
@@ -8990,6 +8980,29 @@ pub async fn update_episode_progress(
 }
 
 // ── Mount Guard ─────────────────────────────────────────────────
+
+pub async fn record_change_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    entity_type: &str,
+    entity_id: &str,
+    action: &str,
+    diff_json: Option<&str>,
+) -> Result<(), DbError> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO change_journal (id, entity_type, entity_id, action, diff_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(entity_type)
+    .bind(entity_id)
+    .bind(action)
+    .bind(diff_json)
+    .bind(&now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
 
 pub async fn record_change(
     pool: &SqlitePool,

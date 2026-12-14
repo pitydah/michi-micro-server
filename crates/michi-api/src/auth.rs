@@ -761,69 +761,17 @@ pub(crate) async fn resolve_principal_from_token(
     ))
 }
 
-/// V1 authorization policy (MSH01):
-/// - Home enrollment admin and AirCat routes fail closed on cleartext HTTP via
-///   `HomeTlsTransportPolicy` before processing credentials;
-/// - `michi_home_*` bearer sessions NEVER travel over cleartext HTTP on ANY route,
-///   are validated exclusively against the dedicated Home session store (never legacy
-///   TokenStore), and fail closed on revocation or DB error (`Indeterminate` -> 503);
-/// - Resolves a typed `AuthenticatedPrincipal` derived exclusively from verified credentials
-///   plus persisted `device_access_grants` (failing closed with 503 on DB failure);
-/// - Enforces default-deny granular `(method, path)` authorization and attaches
-///   `AuthenticatedPrincipal` to `request.extensions_mut()`.
-pub async fn v1_auth_middleware(
-    State(state): State<AppState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let path = request.uri().path().to_string();
-    let method = request.method().clone();
-
-    if is_home_tls_required_protected_route(&path) {
-        if let Err(err) = crate::home_tls_policy::HomeTlsTransportPolicy::enforce(
-            &state,
-            request.headers(),
-            request.extensions(),
-        )
-        .await
-        {
-            return err.into_response();
-        }
-    }
-
-    let token = match extract_token(&request) {
-        Some(token) => token,
-        None => return auth_error(StatusCode::UNAUTHORIZED, "missing authorization header"),
-    };
-
-    let policy = crate::access::route_policy_for(&method, &path);
-
-    // Preserve exact admin-session check semantics when a non-user token hits an AdminOnly route
-    // while authenticating and attaching the typed principal cleanly.
-    let principal = match resolve_principal_from_token(
-        &state,
-        &token,
-        Some(request.headers()),
-        Some(request.extensions()),
-    )
-    .await
-    {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-
-    if principal.revoked || principal.expired {
-        return scope_error(
-            StatusCode::FORBIDDEN,
-            if principal.expired {
-                "GRANT_EXPIRED"
-            } else {
-                "GRANT_REVOKED"
-            },
-            "device access grant is revoked or expired",
-            json!({ "grant_revision": principal.grant_revision }),
-        );
-    }
+/// Shared default-deny route-policy enforcement used by BOTH `v1_auth_middleware` and
+/// legacy `auth_middleware` (LC-02) so equivalent `/api/*` and `/api/v1/*` routes evaluate
+/// the exact same scopes, revocation/expiry rules, and global Hub policies.
+async fn enforce_principal_route_policy(
+    state: &AppState,
+    principal: &crate::access::AuthenticatedPrincipal,
+    method: &axum::http::Method,
+    path: &str,
+    has_auth_header: bool,
+) -> Result<(), Response> {
+    let policy = crate::access::route_policy_for(method, path);
 
     let policies = if !principal.is_admin()
         && matches!(
@@ -834,22 +782,17 @@ pub async fn v1_auth_middleware(
         match michi_db::get_global_hub_policies(&state.db).await {
             Ok(p) => Some(p),
             Err(_) => {
-                return scope_error(
+                return Err(scope_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "ACL_STORE_UNAVAILABLE",
                     "unable to verify global Hub policies; access temporarily denied",
                     json!({}),
-                );
+                ));
             }
         }
     } else {
         None
     };
-
-    let has_auth_header = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .is_some();
 
     // R4-A01: `/api/v1/aircat/status` is strictly restricted to verified Home sessions or
     // administrators (preserving S731-T15/T16 rejection of SERVER_CODE / LEGACY_QR / non-admin),
@@ -859,17 +802,17 @@ pub async fn v1_auth_middleware(
         && !principal.is_admin()
     {
         if !has_auth_header {
-            return auth_error(
+            return Err(auth_error(
                 StatusCode::UNAUTHORIZED,
                 "AirCat status requires Bearer Home session or administrator authentication",
-            );
+            ));
         }
-        return crate::routes::v1::aircat::aircat_error(
+        return Err(crate::routes::v1::aircat::aircat_error(
             StatusCode::FORBIDDEN,
             "HOME_SESSION_REQUIRED",
             "AirCat status requires an authenticated Michi Home session or administrator session",
         )
-        .into_response();
+        .into_response());
     }
 
     let check_single_scope = |scope: crate::access::AccessScope,
@@ -935,35 +878,107 @@ pub async fn v1_auth_middleware(
     match policy {
         crate::access::RoutePolicy::AdminOnly => {
             if !principal.is_admin() {
-                return scope_error(
+                return Err(scope_error(
                     StatusCode::FORBIDDEN,
                     "ADMIN_REQUIRED",
                     "administrator privileges required",
                     json!({ "principal_id": principal.principal_id }),
-                );
+                ));
             }
         }
         crate::access::RoutePolicy::AnyAuthenticated => {}
         crate::access::RoutePolicy::RequireScope(scope) => {
-            if let Err(resp) = check_single_scope(scope, policies.as_ref()) {
-                return resp;
-            }
+            check_single_scope(scope, policies.as_ref())?;
         }
         crate::access::RoutePolicy::RequireAllScopes(scopes) => {
             for &scope in scopes {
-                if let Err(resp) = check_single_scope(scope, policies.as_ref()) {
-                    return resp;
-                }
+                check_single_scope(scope, policies.as_ref())?;
             }
         }
         crate::access::RoutePolicy::Deny => {
-            return scope_error(
+            return Err(scope_error(
                 StatusCode::FORBIDDEN,
                 "SCOPE_DENIED",
                 "route or method is denied by default policy",
                 json!({}),
-            );
+            ));
         }
+    }
+
+    Ok(())
+}
+
+/// V1 authorization policy (MSH01):
+/// - Home enrollment admin and AirCat routes fail closed on cleartext HTTP via
+///   `HomeTlsTransportPolicy` before processing credentials;
+/// - `michi_home_*` bearer sessions NEVER travel over cleartext HTTP on ANY route,
+///   are validated exclusively against the dedicated Home session store (never legacy
+///   TokenStore), and fail closed on revocation or DB error (`Indeterminate` -> 503);
+/// - Resolves a typed `AuthenticatedPrincipal` derived exclusively from verified credentials
+///   plus persisted `device_access_grants` (failing closed with 503 on DB failure);
+/// - Enforces default-deny granular `(method, path)` authorization and attaches
+///   `AuthenticatedPrincipal` to `request.extensions_mut()`.
+pub async fn v1_auth_middleware(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_string();
+    let method = request.method().clone();
+
+    if is_home_tls_required_protected_route(&path) {
+        if let Err(err) = crate::home_tls_policy::HomeTlsTransportPolicy::enforce(
+            &state,
+            request.headers(),
+            request.extensions(),
+        )
+        .await
+        {
+            return err.into_response();
+        }
+    }
+
+    let token = match extract_token(&request) {
+        Some(token) => token,
+        None => return auth_error(StatusCode::UNAUTHORIZED, "missing authorization header"),
+    };
+
+    // Preserve exact admin-session check semantics when a non-user token hits an AdminOnly route
+    // while authenticating and attaching the typed principal cleanly.
+    let principal = match resolve_principal_from_token(
+        &state,
+        &token,
+        Some(request.headers()),
+        Some(request.extensions()),
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+
+    if principal.revoked || principal.expired {
+        return scope_error(
+            StatusCode::FORBIDDEN,
+            if principal.expired {
+                "GRANT_EXPIRED"
+            } else {
+                "GRANT_REVOKED"
+            },
+            "device access grant is revoked or expired",
+            json!({ "grant_revision": principal.grant_revision }),
+        );
+    }
+
+    let has_auth_header = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .is_some();
+
+    if let Err(resp) =
+        enforce_principal_route_policy(&state, &principal, &method, &path, has_auth_header).await
+    {
+        return resp;
     }
 
     request.extensions_mut().insert(principal);
@@ -1058,64 +1073,17 @@ pub async fn auth_middleware(
         );
     }
 
-    // R3-NEW-02 / V14: Legacy /api/* routes MUST enforce the same admin & scope boundaries as v1.
-    if !principal.is_admin() {
-        let path = request.uri().path();
-        let method = request.method().clone();
-        let is_destructive_admin = (path == "/api/library/tracks"
-            && method == axum::http::Method::DELETE)
-            || (path == "/api/library/scan" && method == axum::http::Method::POST)
-            || (path.starts_with("/api/tracks/")
-                && matches!(method, axum::http::Method::DELETE | axum::http::Method::PUT))
-            || (path == "/api/playlists/import" && method == axum::http::Method::POST)
-            || (path.ends_with("/share")
-                && matches!(
-                    method,
-                    axum::http::Method::POST | axum::http::Method::DELETE
-                ));
-        if is_destructive_admin {
-            return scope_error(
-                StatusCode::FORBIDDEN,
-                "ADMIN_REQUIRED",
-                "administrator privileges required on legacy mutation endpoint",
-                json!({}),
-            );
-        }
-        if (path.starts_with("/api/stream/") || path.starts_with("/api/hls/"))
-            && !principal.has_scope(crate::access::AccessScope::StreamRead)
-        {
-            return scope_error(
-                StatusCode::FORBIDDEN,
-                "SCOPE_DENIED",
-                "missing required scope 'stream.read'",
-                json!({ "required_scope": "stream.read" }),
-            );
-        }
-        if path == "/api/playback/state"
-            && method == axum::http::Method::POST
-            && !principal.has_scope(crate::access::AccessScope::PlaybackControl)
-        {
-            return scope_error(
-                StatusCode::FORBIDDEN,
-                "SCOPE_DENIED",
-                "missing required scope 'playback.control'",
-                json!({ "required_scope": "playback.control" }),
-            );
-        }
-        if path.starts_with("/api/playlists")
-            && matches!(
-                method,
-                axum::http::Method::POST | axum::http::Method::PUT | axum::http::Method::DELETE
-            )
-            && !principal.has_scope(crate::access::AccessScope::PlaylistWrite)
-        {
-            return scope_error(
-                StatusCode::FORBIDDEN,
-                "SCOPE_DENIED",
-                "missing required scope 'playlist.write'",
-                json!({ "required_scope": "playlist.write" }),
-            );
-        }
+    // LC-02: Enforce the unified default-deny route policy + global Hub policies on legacy /api/* routes.
+    let path = request.uri().path().to_string();
+    let method = request.method().clone();
+    let has_auth_header = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .is_some();
+    if let Err(resp) =
+        enforce_principal_route_policy(&state, &principal, &method, &path, has_auth_header).await
+    {
+        return resp;
     }
 
     request.extensions_mut().insert(principal);
