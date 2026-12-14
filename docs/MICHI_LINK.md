@@ -77,7 +77,8 @@ literal):
 
 Clients must not assume a feature is absent simply because their build predates
 it, and must not assume every advertised server feature is fully adopted by every
-client.
+client. The `multiroom` flag refers to room-group routing, not to a synchronized
+hardware multiroom certification.
 
 ## Capability negotiation and gating
 
