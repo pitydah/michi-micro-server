@@ -1995,3 +1995,388 @@ async fn test_tc02_cross_root_pk_resolution_durable_journal_seq_and_keyset_searc
         "TC02: delete_all must trigger ResetRequired for cursors before reset boundary"
     );
 }
+
+/// TC03 — LC-DEF-03 / LC-05 / LC-06 / LC-22:
+/// Proves:
+/// 1) `remove_owned_published_file` refuses `None` ownership (`RefusedUnprovenOwnership`),
+///    mismatched inode (`RefusedInodeMismatch`), and symlinks (`RefusedSymlink`), never deleting foreign files;
+/// 2) `prepare_temp_for_publish` uses unique nonce temp files and never unlinks pre-existing `.michi-pub-*.tmp`;
+/// 3) Simulated crash after `PUBLISH_INTENT` / `FILE_VISIBLE` forward-completes atomically on recovery,
+///    while partial crash compensates ONLY proven-inode files and keeps foreign files & staging intact;
+/// 4) Unproven ownership or inode mismatch during recovery marks `RECONCILIATION_REQUIRED` and leaves files intact;
+/// 5) Concurrent double commit races resolve deterministically (1 winner + 409) with authoritative DB `remote_track_id`.
+#[tokio::test]
+async fn test_tc03_durable_import_journal_proven_ownership_crash_recovery_and_concurrent_commit() {
+    use base64::Engine;
+    use michi_api::durable_publish::{
+        file_device_inode, prepare_temp_for_publish, remove_owned_published_file,
+        OwnedPublishedFile, RemoveOwnedOutcome,
+    };
+    use sha2::{Digest, Sha256};
+
+    fn make_wav(extra: &[u8]) -> Vec<u8> {
+        let data_len = extra.len() as u32;
+        let riff_len = 36u32 + data_len;
+        let mut wav = Vec::with_capacity(44 + extra.len());
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&riff_len.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.extend_from_slice(extra);
+        wav
+    }
+
+    // 1. Proven ownership guarantees in durable_publish
+    let tmp = tempfile::tempdir().unwrap();
+    let stage = tmp.path().join("stage");
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir_all(&stage).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+
+    let payload = make_wav(b"tc03-ownership-test");
+    let sha = hex::encode(Sha256::digest(&payload));
+    let staged_file = stage.join("owned.wav");
+    std::fs::write(&staged_file, &payload).unwrap();
+
+    // Pre-existing deterministic temp file must NOT be blindly deleted by prepare_temp_for_publish
+    let bystander_tmp = dest.join(".michi-pub-tc03-tok.tmp");
+    std::fs::write(&bystander_tmp, b"do-not-delete").unwrap();
+    let prepared =
+        prepare_temp_for_publish(&staged_file, &dest, "owned.wav", &sha, "tc03-tok").unwrap();
+    assert!(
+        bystander_tmp.exists(),
+        "TC03: prepare_temp_for_publish must never blindly unlink pre-existing temp files"
+    );
+    let owned = michi_api::durable_publish::finalize_prepared_publish(&prepared, &sha).unwrap();
+    assert!(owned.path.is_file());
+
+    // None device_inode MUST refuse deletion
+    let unproven = OwnedPublishedFile {
+        path: owned.path.clone(),
+        device_inode: None,
+    };
+    assert_eq!(
+        remove_owned_published_file(&unproven),
+        RemoveOwnedOutcome::RefusedUnprovenOwnership
+    );
+    assert!(owned.path.exists());
+
+    // Mismatched inode MUST refuse deletion
+    let wrong_ino = OwnedPublishedFile {
+        path: owned.path.clone(),
+        device_inode: Some("999:999999999".to_string()),
+    };
+    assert_eq!(
+        remove_owned_published_file(&wrong_ino),
+        RemoveOwnedOutcome::RefusedInodeMismatch
+    );
+    assert!(owned.path.exists());
+
+    // Symlink MUST refuse deletion
+    #[cfg(unix)]
+    {
+        let link_path = dest.join("sym.wav");
+        std::os::unix::fs::symlink(&owned.path, &link_path).unwrap();
+        let sym_owned = OwnedPublishedFile {
+            path: link_path.clone(),
+            device_inode: owned.device_inode.clone(),
+        };
+        assert_eq!(
+            remove_owned_published_file(&sym_owned),
+            RemoveOwnedOutcome::RefusedSymlink
+        );
+        assert!(std::fs::symlink_metadata(&link_path).is_ok());
+    }
+
+    // Exact proven inode removes cleanly
+    assert_eq!(
+        remove_owned_published_file(&owned),
+        RemoveOwnedOutcome::Removed
+    );
+    assert!(!owned.path.exists());
+
+    // 2. Crash recovery Case A (forward-complete when file is durably visible with proven inode)
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+    let music_root = state.config.music_paths[0].clone();
+
+    let sid_a = Uuid::new_v4();
+    let dev_id = Uuid::new_v4();
+    let now_iso = chrono::Utc::now().to_rfc3339();
+    let exp = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    let make_sess = |sid: Uuid, total_tracks: u32| michi_core::ImportSessionDb {
+        session_id: sid,
+        device_id: dev_id,
+        total_tracks,
+        total_playlists: 0,
+        imported_tracks: 0,
+        imported_playlists: 0,
+        total_size_bytes: 0,
+        status: "active".to_string(),
+        expires_at: exp.clone(),
+        created_at: now_iso.clone(),
+    };
+    michi_db::create_import_session(&state.db, &make_sess(sid_a, 1))
+        .await
+        .unwrap();
+    let claim = michi_db::try_claim_import_session_for_commit(&state.db, &sid_a)
+        .await
+        .unwrap();
+    assert_eq!(claim, michi_db::ImportCommitClaim::Claimed);
+
+    let wav_a = make_wav(b"tc03-crash-forward-complete-audio");
+    let sha_a = hex::encode(Sha256::digest(&wav_a));
+    let dest_a = music_root.join("crash_forward.wav");
+    std::fs::write(&dest_a, &wav_a).unwrap();
+    let ino_a = file_device_inode(&dest_a).unwrap();
+
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_a,
+        &format!("imp:{}:0", sid_a.simple()),
+        "crash_forward.wav",
+        "crash_forward.wav",
+        &dest_a.to_string_lossy(),
+        &sha_a,
+        wav_a.len() as i64,
+        "PUBLISH_INTENT",
+        Some(&ino_a),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // 3. Crash recovery Case B (unproven ownership on existing file -> RECONCILIATION_REQUIRED, NEVER deleted!)
+    let sid_b = Uuid::new_v4();
+    michi_db::create_import_session(&state.db, &make_sess(sid_b, 1))
+        .await
+        .unwrap();
+    michi_db::try_claim_import_session_for_commit(&state.db, &sid_b)
+        .await
+        .unwrap();
+    let dest_b = music_root.join("unproven_foreign.wav");
+    let wav_b = make_wav(b"tc03-unproven-foreign-keep");
+    let sha_b = hex::encode(Sha256::digest(&wav_b));
+    std::fs::write(&dest_b, &wav_b).unwrap();
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_b,
+        &format!("imp:{}:0", sid_b.simple()),
+        "unproven_foreign.wav",
+        "unproven_foreign.wav",
+        &dest_b.to_string_lossy(),
+        &sha_b,
+        wav_b.len() as i64,
+        "PUBLISH_INTENT",
+        None, // Unproven!
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // 4. Crash recovery Case C (partial crash: 1 proven owned file + 1 missing file + 1 reused foreign file)
+    let sid_c = Uuid::new_v4();
+    michi_db::create_import_session(&state.db, &make_sess(sid_c, 3))
+        .await
+        .unwrap();
+    michi_db::try_claim_import_session_for_commit(&state.db, &sid_c)
+        .await
+        .unwrap();
+    let dest_c_owned = music_root.join("partial_owned.wav");
+    let wav_c1 = make_wav(b"tc03-partial-owned");
+    let sha_c1 = hex::encode(Sha256::digest(&wav_c1));
+    std::fs::write(&dest_c_owned, &wav_c1).unwrap();
+    let ino_c1 = file_device_inode(&dest_c_owned).unwrap();
+    let dest_c_foreign = music_root.join("partial_foreign.wav");
+    let wav_c2 = make_wav(b"tc03-partial-foreign");
+    let sha_c2 = hex::encode(Sha256::digest(&wav_c2));
+    std::fs::write(&dest_c_foreign, &wav_c2).unwrap();
+    let dest_c_missing = music_root.join("partial_not_linked_yet.wav");
+
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_c,
+        &format!("imp:{}:0", sid_c.simple()),
+        "partial_owned.wav",
+        "partial_owned.wav",
+        &dest_c_owned.to_string_lossy(),
+        &sha_c1,
+        wav_c1.len() as i64,
+        "FILE_VISIBLE",
+        Some(&ino_c1),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_c,
+        &format!("imp:{}:1", sid_c.simple()),
+        "partial_foreign.wav",
+        "partial_foreign.wav",
+        &dest_c_foreign.to_string_lossy(),
+        &sha_c2,
+        wav_c2.len() as i64,
+        "REUSED_EXISTING",
+        None,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_c,
+        &format!("imp:{}:2", sid_c.simple()),
+        "partial_not_linked_yet.wav",
+        "partial_not_linked_yet.wav",
+        &dest_c_missing.to_string_lossy(),
+        &sha_c1,
+        wav_c1.len() as i64,
+        "PUBLISH_INTENT",
+        Some("1:12345"),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Run startup recovery!
+    let report = michi_api::routes::v1::import::recover_import_journal_sessions(
+        &state.db,
+        &state.config.music_paths,
+        &state.config.cache_path,
+    )
+    .await;
+    assert_eq!(report.sessions_inspected, 3);
+    assert_eq!(report.sessions_completed, 1, "Case A must forward-complete");
+    assert_eq!(
+        report.sessions_compensated_for_retry, 1,
+        "Case C must compensate owned file and revert to uploading"
+    );
+    assert_eq!(
+        report.rows_reconciliation_required, 1,
+        "Case B must require reconciliation without deleting unproven file"
+    );
+
+    // Verify Case A effects
+    let sess_a = michi_db::get_import_session_full(&state.db, &sid_a)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sess_a.status, "committed");
+    let track_a = michi_db::find_track_by_path(&state.db, &dest_a.to_string_lossy())
+        .await
+        .unwrap()
+        .expect("Case A track must be indexed atomically");
+    let rows_a = michi_db::list_import_file_journal_for_session(&state.db, &sid_a)
+        .await
+        .unwrap();
+    assert_eq!(rows_a[0].phase, "INDEXED");
+    assert_eq!(
+        rows_a[0].indexed_track_id.as_deref(),
+        Some(track_a.id.to_string().as_str())
+    );
+
+    // Verify Case B effects: unproven file MUST still exist and journal is RECONCILIATION_REQUIRED
+    assert!(
+        dest_b.exists(),
+        "TC03: recovery must NEVER delete unproven files"
+    );
+    let rows_b = michi_db::list_import_file_journal_for_session(&state.db, &sid_b)
+        .await
+        .unwrap();
+    assert_eq!(rows_b[0].phase, "RECONCILIATION_REQUIRED");
+    assert_eq!(rows_b[0].error_code.as_deref(), Some("UNPROVEN_OWNERSHIP"));
+
+    // Verify Case C effects: proven owned file compensated, foreign reused file INTACT, session reverted to uploading
+    assert!(
+        !dest_c_owned.exists(),
+        "TC03: proven owned file must be rolled back"
+    );
+    assert!(
+        dest_c_foreign.exists(),
+        "TC03: pre-existing foreign file must NEVER be deleted on compensation"
+    );
+    let sess_c = michi_db::get_import_session_full(&state.db, &sid_c)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sess_c.status, "uploading");
+
+    // 5. Concurrent double commit race via HTTP + authoritative remote_track_id receipt
+    let (st, sess) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/import/session",
+        Some(&admin_token),
+        Some(json!({ "total_tracks": 1, "total_playlists": 0 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sid_race = sess["session_id"].as_str().unwrap().to_string();
+    let wav_race = make_wav(b"tc03-concurrent-commit-race");
+    let b64_race = base64::engine::general_purpose::STANDARD.encode(&wav_race);
+    let (st_up, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/import/upload/{sid_race}"),
+        Some(&admin_token),
+        Some(json!({ "filename": "race_track.wav", "data": b64_race })),
+    )
+    .await;
+    assert_eq!(st_up, StatusCode::OK);
+
+    let commit_url = format!("/api/v1/import/commit/{sid_race}");
+    let (r1, r2) = tokio::join!(
+        send_json(
+            &app,
+            Method::POST,
+            &commit_url,
+            Some(&admin_token),
+            Some(json!({})),
+        ),
+        send_json(
+            &app,
+            Method::POST,
+            &commit_url,
+            Some(&admin_token),
+            Some(json!({})),
+        ),
+    );
+    let statuses = [r1.0, r2.0];
+    assert!(
+        statuses.contains(&StatusCode::OK),
+        "exactly one concurrent commit must succeed, got {statuses:?}"
+    );
+    assert!(
+        statuses.contains(&StatusCode::CONFLICT) || statuses.contains(&StatusCode::GONE),
+        "second concurrent commit must fail deterministically with 409/410, got {statuses:?}"
+    );
+    let winner_body = if r1.0 == StatusCode::OK { &r1.1 } else { &r2.1 };
+    let mapped_id = winner_body["mapping"][0]["remote_track_id"]
+        .as_str()
+        .expect("mapping must include remote_track_id");
+    let db_track = michi_db::find_track_by_path(
+        &state.db,
+        &music_root.join("race_track.wav").to_string_lossy(),
+    )
+    .await
+    .unwrap()
+    .expect("race_track.wav must exist in DB");
+    assert_eq!(
+        mapped_id,
+        db_track.id.to_string(),
+        "TC03: import receipt remote_track_id must match authoritative DB tracks.id"
+    );
+}

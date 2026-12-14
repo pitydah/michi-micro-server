@@ -6550,8 +6550,17 @@ pub async fn list_expired_import_sessions(
     pool: &SqlitePool,
     cutoff: &str,
 ) -> Result<Vec<Uuid>, DbError> {
+    // LC-DEF-03 / TC03: Never expire sessions actively committing or with active/pending/reconciliation journal entries.
     let rows = sqlx::query(
-        "SELECT session_id FROM import_sessions WHERE expires_at < ? AND status NOT IN ('committed', 'completed', 'rolled_back', 'expired')",
+        "SELECT s.session_id
+         FROM import_sessions s
+         WHERE s.expires_at < ?
+           AND s.status NOT IN ('committing', 'committed', 'completed', 'rolled_back', 'expired')
+           AND NOT EXISTS (
+               SELECT 1 FROM import_file_journal j
+               WHERE j.session_id = s.session_id
+                 AND j.phase IN ('INTENT_RESERVED', 'TEMP_SYNCED', 'PUBLISH_INTENT', 'FILE_VISIBLE', 'INDEX_PENDING', 'RECONCILIATION_REQUIRED')
+           )",
     )
     .bind(cutoff)
     .fetch_all(pool)
@@ -6562,14 +6571,308 @@ pub async fn list_expired_import_sessions(
         .collect())
 }
 
-pub async fn expire_import_session(pool: &SqlitePool, session_id: &Uuid) -> Result<(), DbError> {
-    sqlx::query(
-        "UPDATE import_sessions SET status = 'expired', status_text = 'expired' WHERE session_id = ? AND status NOT IN ('committed', 'completed', 'rolled_back', 'expired')",
+pub async fn expire_import_session(pool: &SqlitePool, session_id: &Uuid) -> Result<bool, DbError> {
+    let res = sqlx::query(
+        "UPDATE import_sessions
+         SET status = 'expired', status_text = 'expired'
+         WHERE session_id = ?
+           AND status NOT IN ('committing', 'committed', 'completed', 'rolled_back', 'expired')
+           AND NOT EXISTS (
+               SELECT 1 FROM import_file_journal j
+               WHERE j.session_id = import_sessions.session_id
+                 AND j.phase IN ('INTENT_RESERVED', 'TEMP_SYNCED', 'PUBLISH_INTENT', 'FILE_VISIBLE', 'INDEX_PENDING', 'RECONCILIATION_REQUIRED')
+           )",
     )
     .bind(session_id.to_string())
     .execute(pool)
     .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportCommitClaim {
+    Claimed,
+    AlreadyCommitting,
+    AlreadyCommitted,
+    Closed(String),
+    NotFound,
+}
+
+/// LC-DEF-03 / TC03: Atomically claims an import session for commit via BEGIN IMMEDIATE CAS.
+/// Prevents double concurrent commits and commit-vs-rollback/expiry races.
+pub async fn try_claim_import_session_for_commit(
+    pool: &SqlitePool,
+    session_id: &Uuid,
+) -> Result<ImportCommitClaim, DbError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM import_sessions WHERE session_id = ?")
+            .bind(session_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(st) = status else {
+        tx.rollback().await?;
+        return Ok(ImportCommitClaim::NotFound);
+    };
+    let outcome = match st.as_str() {
+        "committed" | "completed" => ImportCommitClaim::AlreadyCommitted,
+        "committing" => ImportCommitClaim::AlreadyCommitting,
+        "rolled_back" | "expired" | "failed" => ImportCommitClaim::Closed(st),
+        _ => {
+            sqlx::query(
+                "UPDATE import_sessions
+                 SET status = 'committing', status_text = 'committing', error_message = NULL
+                 WHERE session_id = ?",
+            )
+            .bind(session_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+            ImportCommitClaim::Claimed
+        }
+    };
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ImportFileJournalRow {
+    pub id: i64,
+    pub session_id: String,
+    pub op_id: String,
+    pub filename: String,
+    pub staged_rel_path: String,
+    pub dest_path: String,
+    pub content_sha256: String,
+    pub byte_len: i64,
+    pub phase: String,
+    pub owned_device_inode: Option<String>,
+    pub reused_foreign: bool,
+    pub indexed_track_id: Option<String>,
+    pub error_code: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn row_to_import_file_journal(row: &sqlx::sqlite::SqliteRow) -> ImportFileJournalRow {
+    ImportFileJournalRow {
+        id: row.get("id"),
+        session_id: row.get("session_id"),
+        op_id: row.get("op_id"),
+        filename: row.get("filename"),
+        staged_rel_path: row.get("staged_rel_path"),
+        dest_path: row.get("dest_path"),
+        content_sha256: row.get("content_sha256"),
+        byte_len: row.get("byte_len"),
+        phase: row.get("phase"),
+        owned_device_inode: row.get("owned_device_inode"),
+        reused_foreign: row.get::<i64, _>("reused_foreign") != 0,
+        indexed_track_id: row.get("indexed_track_id"),
+        error_code: row.get("error_code"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_import_file_journal_entry(
+    pool: &SqlitePool,
+    session_id: &Uuid,
+    op_id: &str,
+    filename: &str,
+    staged_rel_path: &str,
+    dest_path: &str,
+    content_sha256: &str,
+    byte_len: i64,
+    phase: &str,
+    owned_device_inode: Option<&str>,
+    reused_foreign: bool,
+    error_code: Option<&str>,
+) -> Result<(), DbError> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO import_file_journal (
+            session_id, op_id, filename, staged_rel_path, dest_path,
+            content_sha256, byte_len, phase, owned_device_inode, reused_foreign,
+            error_code, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(op_id) DO UPDATE SET
+            phase = excluded.phase,
+            owned_device_inode = COALESCE(excluded.owned_device_inode, import_file_journal.owned_device_inode),
+            reused_foreign = excluded.reused_foreign,
+            error_code = excluded.error_code,
+            updated_at = excluded.updated_at",
+    )
+    .bind(session_id.to_string())
+    .bind(op_id)
+    .bind(filename)
+    .bind(staged_rel_path)
+    .bind(dest_path)
+    .bind(content_sha256)
+    .bind(byte_len)
+    .bind(phase)
+    .bind(owned_device_inode)
+    .bind(if reused_foreign { 1i64 } else { 0i64 })
+    .bind(error_code)
+    .bind(&now)
+    .bind(&now)
+    .execute(pool)
+    .await?;
     Ok(())
+}
+
+pub async fn update_import_file_journal_phase(
+    pool: &SqlitePool,
+    op_id: &str,
+    phase: &str,
+    owned_device_inode: Option<&str>,
+    reused_foreign: Option<bool>,
+    indexed_track_id: Option<&Uuid>,
+    error_code: Option<&str>,
+) -> Result<(), DbError> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE import_file_journal
+         SET phase = ?,
+             owned_device_inode = COALESCE(?, owned_device_inode),
+             reused_foreign = COALESCE(?, reused_foreign),
+             indexed_track_id = COALESCE(?, indexed_track_id),
+             error_code = ?,
+             updated_at = ?
+         WHERE op_id = ?",
+    )
+    .bind(phase)
+    .bind(owned_device_inode)
+    .bind(reused_foreign.map(|v| if v { 1i64 } else { 0i64 }))
+    .bind(indexed_track_id.map(|id| id.to_string()))
+    .bind(error_code)
+    .bind(&now)
+    .bind(op_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_import_file_journal_by_op(
+    pool: &SqlitePool,
+    op_id: &str,
+) -> Result<Option<ImportFileJournalRow>, DbError> {
+    let row = sqlx::query(
+        "SELECT id, session_id, op_id, filename, staged_rel_path, dest_path, content_sha256,
+                byte_len, phase, owned_device_inode, reused_foreign, indexed_track_id, error_code,
+                created_at, updated_at
+         FROM import_file_journal WHERE op_id = ?",
+    )
+    .bind(op_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_import_file_journal))
+}
+
+pub async fn list_import_file_journal_for_session(
+    pool: &SqlitePool,
+    session_id: &Uuid,
+) -> Result<Vec<ImportFileJournalRow>, DbError> {
+    let rows = sqlx::query(
+        "SELECT id, session_id, op_id, filename, staged_rel_path, dest_path, content_sha256,
+                byte_len, phase, owned_device_inode, reused_foreign, indexed_track_id, error_code,
+                created_at, updated_at
+         FROM import_file_journal WHERE session_id = ? ORDER BY id ASC",
+    )
+    .bind(session_id.to_string())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_import_file_journal).collect())
+}
+
+pub async fn list_incomplete_import_journal_sessions(
+    pool: &SqlitePool,
+) -> Result<Vec<Uuid>, DbError> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT session_id FROM (
+             SELECT session_id FROM import_sessions WHERE status = 'committing'
+             UNION
+             SELECT session_id FROM import_file_journal
+             WHERE phase IN ('INTENT_RESERVED', 'TEMP_SYNCED', 'PUBLISH_INTENT', 'FILE_VISIBLE', 'INDEX_PENDING')
+         )",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|s| Uuid::parse_str(&s).ok())
+        .collect())
+}
+
+/// LC-DEF-03 / TC03: Atomically upserts all scanned tracks for an import session (preserving
+/// TC02 cross-root PK resolution), updates `import_file_journal` rows to `INDEXED`/`REUSED_EXISTING`
+/// with the authoritative `indexed_track_id`, and transitions `import_sessions` to `committed`
+/// inside a single `BEGIN IMMEDIATE` transaction.
+pub async fn commit_import_session_tracks_atomic(
+    pool: &SqlitePool,
+    session_id: &Uuid,
+    op_tracks: &[(String, bool, Track)],
+) -> Result<Vec<(String, Uuid)>, DbError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM import_sessions WHERE session_id = ?")
+            .bind(session_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+    match status.as_deref() {
+        Some("committing") => {}
+        Some("committed" | "completed") => {
+            tx.rollback().await?;
+            return Err(DbError::InvalidData(
+                "import session already committed".to_string(),
+            ));
+        }
+        Some(other) => {
+            tx.rollback().await?;
+            return Err(DbError::InvalidData(format!(
+                "import session in non-committing state: {other}"
+            )));
+        }
+        None => {
+            tx.rollback().await?;
+            return Err(DbError::InvalidData("import session not found".to_string()));
+        }
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let mut resolved = Vec::with_capacity(op_tracks.len());
+    for (op_id, reused_foreign, track) in op_tracks {
+        let resolved_id = upsert_track_tx_returning_id(&mut tx, track).await?;
+        let final_phase = if *reused_foreign {
+            "REUSED_EXISTING"
+        } else {
+            "INDEXED"
+        };
+        sqlx::query(
+            "UPDATE import_file_journal
+             SET phase = ?, indexed_track_id = ?, error_code = NULL, updated_at = ?
+             WHERE op_id = ? AND session_id = ?",
+        )
+        .bind(final_phase)
+        .bind(resolved_id.to_string())
+        .bind(&now)
+        .bind(op_id)
+        .bind(session_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        resolved.push((op_id.clone(), resolved_id));
+    }
+
+    sqlx::query(
+        "UPDATE import_sessions
+         SET status = 'committed', status_text = 'committed', error_message = NULL
+         WHERE session_id = ?",
+    )
+    .bind(session_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(resolved)
 }
 
 // --- Receiver functions ---

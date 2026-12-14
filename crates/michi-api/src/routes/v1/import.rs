@@ -803,6 +803,394 @@ pub async fn import_session_status_handler(
     })))
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ImportRecoveryReport {
+    pub sessions_inspected: usize,
+    pub sessions_completed: usize,
+    pub sessions_compensated_for_retry: usize,
+    pub rows_reconciliation_required: usize,
+}
+
+async fn rollback_journal_owned_files(
+    db: &sqlx::SqlitePool,
+    session_id: &Uuid,
+    error_code: &str,
+) -> usize {
+    let rows = match michi_db::list_import_file_journal_for_session(db, session_id).await {
+        Ok(r) => r,
+        Err(e) => {
+            error!(session_id = %session_id, error = %e, "failed reading import_file_journal during rollback");
+            return 0;
+        }
+    };
+    let mut reconciliation_count = 0usize;
+    for row in rows {
+        if matches!(row.phase.as_str(), "INDEXED" | "ABORTED") {
+            continue;
+        }
+        if row.reused_foreign {
+            // NEVER delete a pre-existing foreign file; only mark this session's journal row ABORTED.
+            let _ = michi_db::update_import_file_journal_phase(
+                db,
+                &row.op_id,
+                "ABORTED",
+                None,
+                None,
+                None,
+                Some(error_code),
+            )
+            .await;
+            continue;
+        }
+        let dest = std::path::PathBuf::from(&row.dest_path);
+        match row.owned_device_inode.clone() {
+            Some(ino) if !ino.trim().is_empty() => {
+                let owned = crate::durable_publish::OwnedPublishedFile {
+                    path: dest,
+                    device_inode: Some(ino),
+                };
+                let outcome = tokio::task::spawn_blocking(move || {
+                    crate::durable_publish::remove_owned_published_file(&owned)
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    crate::durable_publish::RemoveOwnedOutcome::IoError(e.to_string())
+                });
+                match outcome {
+                    crate::durable_publish::RemoveOwnedOutcome::Removed
+                    | crate::durable_publish::RemoveOwnedOutcome::Missing => {
+                        let _ = michi_db::update_import_file_journal_phase(
+                            db,
+                            &row.op_id,
+                            "ABORTED",
+                            None,
+                            None,
+                            None,
+                            Some(error_code),
+                        )
+                        .await;
+                    }
+                    crate::durable_publish::RemoveOwnedOutcome::RefusedUnprovenOwnership => {
+                        reconciliation_count += 1;
+                        let _ = michi_db::update_import_file_journal_phase(
+                            db,
+                            &row.op_id,
+                            "RECONCILIATION_REQUIRED",
+                            None,
+                            None,
+                            None,
+                            Some("UNPROVEN_OWNERSHIP"),
+                        )
+                        .await;
+                    }
+                    crate::durable_publish::RemoveOwnedOutcome::RefusedSymlink => {
+                        reconciliation_count += 1;
+                        let _ = michi_db::update_import_file_journal_phase(
+                            db,
+                            &row.op_id,
+                            "RECONCILIATION_REQUIRED",
+                            None,
+                            None,
+                            None,
+                            Some("DESTINATION_SYMLINK"),
+                        )
+                        .await;
+                    }
+                    crate::durable_publish::RemoveOwnedOutcome::RefusedInodeMismatch => {
+                        reconciliation_count += 1;
+                        let _ = michi_db::update_import_file_journal_phase(
+                            db,
+                            &row.op_id,
+                            "RECONCILIATION_REQUIRED",
+                            None,
+                            None,
+                            None,
+                            Some("INODE_MISMATCH"),
+                        )
+                        .await;
+                    }
+                    crate::durable_publish::RemoveOwnedOutcome::IoError(_) => {
+                        reconciliation_count += 1;
+                        let _ = michi_db::update_import_file_journal_phase(
+                            db,
+                            &row.op_id,
+                            "RECONCILIATION_REQUIRED",
+                            None,
+                            None,
+                            None,
+                            Some("COMPENSATION_IO_ERROR"),
+                        )
+                        .await;
+                    }
+                }
+            }
+            _ => {
+                // Unproven ownership: NEVER delete if file exists on disk!
+                let exists = std::fs::symlink_metadata(&dest).is_ok();
+                if exists {
+                    reconciliation_count += 1;
+                    let _ = michi_db::update_import_file_journal_phase(
+                        db,
+                        &row.op_id,
+                        "RECONCILIATION_REQUIRED",
+                        None,
+                        None,
+                        None,
+                        Some("UNPROVEN_OWNERSHIP"),
+                    )
+                    .await;
+                } else {
+                    let _ = michi_db::update_import_file_journal_phase(
+                        db,
+                        &row.op_id,
+                        "ABORTED",
+                        None,
+                        None,
+                        None,
+                        Some(error_code),
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+    reconciliation_count
+}
+
+/// LC-DEF-03 / TC03: Startup/retry crash recovery over `import_file_journal`.
+/// - Forward-completes sessions whose files are durably present with proven ownership or verified foreign reuse;
+/// - Safely compensates ONLY proven-inode files on partial crash and reverts session to `uploading` retaining staging;
+/// - Marks unproven/mismatched files `RECONCILIATION_REQUIRED` and NEVER deletes foreign or unproven files.
+pub async fn recover_import_journal_sessions(
+    db: &sqlx::SqlitePool,
+    music_paths: &[std::path::PathBuf],
+    cache_path: &std::path::Path,
+) -> ImportRecoveryReport {
+    let mut report = ImportRecoveryReport::default();
+    let sessions = match michi_db::list_incomplete_import_journal_sessions(db).await {
+        Ok(s) => s,
+        Err(e) => {
+            warn!(error = %e, "import journal recovery skipped due to DB query error");
+            return report;
+        }
+    };
+
+    for sid in sessions {
+        report.sessions_inspected += 1;
+        let session_lock = get_session_lock(&sid).await;
+        let mut session_guard = session_lock.lock().await;
+        if *session_guard {
+            continue;
+        }
+
+        let db_session = match michi_db::get_import_session_full(db, &sid).await {
+            Ok(Some(s)) => s,
+            _ => continue,
+        };
+        if matches!(db_session.status.as_str(), "committed" | "completed") {
+            continue;
+        }
+
+        let journal_rows = match michi_db::list_import_file_journal_for_session(db, &sid).await {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let staging_dir = get_session_dir(music_paths, cache_path, &sid);
+        let manifest = ImportSessionState::load_manifest(&staging_dir).await;
+        let expected_file_count = manifest
+            .as_ref()
+            .map(|m| m.files.len())
+            .unwrap_or(journal_rows.len());
+
+        let mut has_reconciliation = false;
+        let mut all_visible_and_verified = db_session.status == "committing"
+            && !journal_rows.is_empty()
+            && journal_rows.len() == expected_file_count;
+        let mut ready_tracks: Vec<(String, bool, michi_core::Track)> = Vec::new();
+        let final_dir = music_paths
+            .first()
+            .cloned()
+            .unwrap_or_else(|| staging_dir.clone());
+
+        for row in &journal_rows {
+            if matches!(row.phase.as_str(), "INDEXED" | "ABORTED") {
+                continue;
+            }
+            if row.phase == "RECONCILIATION_REQUIRED" {
+                has_reconciliation = true;
+                all_visible_and_verified = false;
+                report.rows_reconciliation_required += 1;
+                continue;
+            }
+
+            let dest = std::path::PathBuf::from(&row.dest_path);
+            let meta_opt = std::fs::symlink_metadata(&dest).ok();
+            if let Some(ref meta) = meta_opt {
+                if meta.file_type().is_symlink() {
+                    let _ = michi_db::update_import_file_journal_phase(
+                        db,
+                        &row.op_id,
+                        "RECONCILIATION_REQUIRED",
+                        None,
+                        None,
+                        None,
+                        Some("DESTINATION_SYMLINK"),
+                    )
+                    .await;
+                    has_reconciliation = true;
+                    all_visible_and_verified = false;
+                    report.rows_reconciliation_required += 1;
+                    continue;
+                }
+            }
+
+            if row.reused_foreign {
+                let dest_clone = dest.clone();
+                let sha_ok = meta_opt.is_some()
+                    && tokio::task::spawn_blocking(move || {
+                        crate::durable_publish::compute_file_sha256_and_len(&dest_clone)
+                    })
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .map(|(sha, _)| sha.eq_ignore_ascii_case(&row.content_sha256))
+                    .unwrap_or(false);
+                if sha_ok {
+                    if let Some(mut track) = michi_scanner::scan_single_file(&final_dir, &dest) {
+                        track.content_hash = Some(row.content_sha256.clone());
+                        ready_tracks.push((row.op_id.clone(), true, track));
+                    } else {
+                        all_visible_and_verified = false;
+                    }
+                } else {
+                    all_visible_and_verified = false;
+                }
+                continue;
+            }
+
+            match row
+                .owned_device_inode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                None => {
+                    if meta_opt.is_some() {
+                        // File exists at dest without proven inode ownership -> NEVER delete, mark RECONCILIATION_REQUIRED!
+                        let _ = michi_db::update_import_file_journal_phase(
+                            db,
+                            &row.op_id,
+                            "RECONCILIATION_REQUIRED",
+                            None,
+                            None,
+                            None,
+                            Some("UNPROVEN_OWNERSHIP"),
+                        )
+                        .await;
+                        has_reconciliation = true;
+                        report.rows_reconciliation_required += 1;
+                    }
+                    all_visible_and_verified = false;
+                }
+                Some(expected_ino) => {
+                    if meta_opt.is_none() {
+                        // Crash occurred before hard_link became visible; safe to compensate/retry.
+                        all_visible_and_verified = false;
+                        continue;
+                    }
+                    let cur_ino = crate::durable_publish::file_device_inode(&dest);
+                    if cur_ino.as_deref() != Some(expected_ino) {
+                        let _ = michi_db::update_import_file_journal_phase(
+                            db,
+                            &row.op_id,
+                            "RECONCILIATION_REQUIRED",
+                            None,
+                            None,
+                            None,
+                            Some("INODE_MISMATCH"),
+                        )
+                        .await;
+                        has_reconciliation = true;
+                        all_visible_and_verified = false;
+                        report.rows_reconciliation_required += 1;
+                        continue;
+                    }
+                    let dest_clone = dest.clone();
+                    let sha_ok = tokio::task::spawn_blocking(move || {
+                        crate::durable_publish::compute_file_sha256_and_len(&dest_clone)
+                    })
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .map(|(sha, _)| sha.eq_ignore_ascii_case(&row.content_sha256))
+                    .unwrap_or(false);
+                    if sha_ok {
+                        if let Some(mut track) = michi_scanner::scan_single_file(&final_dir, &dest)
+                        {
+                            track.content_hash = Some(row.content_sha256.clone());
+                            ready_tracks.push((row.op_id.clone(), false, track));
+                        } else {
+                            all_visible_and_verified = false;
+                        }
+                    } else {
+                        all_visible_and_verified = false;
+                    }
+                }
+            }
+        }
+
+        if has_reconciliation {
+            let _ = michi_db::set_import_session_status(
+                db,
+                &sid,
+                &ImportState::Failed,
+                Some("import recovery detected reconciliation_required files; manual inspection needed"),
+            )
+            .await;
+            continue;
+        }
+
+        if all_visible_and_verified && ready_tracks.len() == journal_rows.len() {
+            match michi_db::commit_import_session_tracks_atomic(db, &sid, &ready_tracks).await {
+                Ok(_) => {
+                    *session_guard = true;
+                    IMPORT_SESSIONS.write().await.remove(&sid);
+                    cleanup_session_dir(&staging_dir).await;
+                    report.sessions_completed += 1;
+                    continue;
+                }
+                Err(e) => {
+                    warn!(session_id = %sid, error = %e, "import recovery forward commit failed; compensating owned files");
+                }
+            }
+        }
+
+        // Partial crash compensation: unlink ONLY proven-inode owned files, preserve foreign files & staging for retry!
+        let rec = rollback_journal_owned_files(db, &sid, "CRASH_RECOVERY_COMPENSATED").await;
+        report.rows_reconciliation_required += rec;
+        if rec == 0 {
+            let _ = michi_db::set_import_session_status(
+                db,
+                &sid,
+                &ImportState::Uploading,
+                Some("recovered interrupted import commit; staging retained for retry"),
+            )
+            .await;
+            report.sessions_compensated_for_retry += 1;
+        } else {
+            let _ = michi_db::set_import_session_status(
+                db,
+                &sid,
+                &ImportState::Failed,
+                Some("import recovery requires reconciliation"),
+            )
+            .await;
+        }
+    }
+
+    report
+}
+
 pub async fn import_commit_handler(
     State(state): State<AppState>,
     Path(session_id): Path<Uuid>,
@@ -817,28 +1205,31 @@ pub async fn import_commit_handler(
         ));
     }
 
-    // Check durable SQLite status
-    match michi_db::get_import_session_full(&state.db, &session_id).await {
-        Ok(Some(db_session)) => {
-            if db_session.status == "committed" || db_session.status == "completed" {
-                return Err(v1_error(
-                    StatusCode::CONFLICT,
-                    "SESSION_ALREADY_COMMITTED",
-                    "session has already been committed",
-                ));
-            }
-            if db_session.status == "rolled_back"
-                || db_session.status == "expired"
-                || db_session.status == "failed"
-            {
-                return Err(v1_error(
-                    StatusCode::GONE,
-                    "SESSION_CLOSED",
-                    "import session is closed or terminal",
-                ));
-            }
+    // LC-DEF-03 / TC03: Atomic DB-level CAS claim preventing double concurrent commit or rollback/expiry race.
+    match michi_db::try_claim_import_session_for_commit(&state.db, &session_id).await {
+        Ok(michi_db::ImportCommitClaim::Claimed) => {}
+        Ok(michi_db::ImportCommitClaim::AlreadyCommitted) => {
+            return Err(v1_error(
+                StatusCode::CONFLICT,
+                "SESSION_ALREADY_COMMITTED",
+                "session has already been committed",
+            ));
         }
-        Ok(None) => {
+        Ok(michi_db::ImportCommitClaim::AlreadyCommitting) => {
+            return Err(v1_error(
+                StatusCode::CONFLICT,
+                "COMMIT_IN_PROGRESS",
+                "import session commit is already in progress",
+            ));
+        }
+        Ok(michi_db::ImportCommitClaim::Closed(_)) => {
+            return Err(v1_error(
+                StatusCode::GONE,
+                "SESSION_CLOSED",
+                "import session is closed or terminal",
+            ));
+        }
+        Ok(michi_db::ImportCommitClaim::NotFound) => {
             return Err(v1_error(
                 StatusCode::NOT_FOUND,
                 "SESSION_NOT_FOUND",
@@ -846,39 +1237,35 @@ pub async fn import_commit_handler(
             ));
         }
         Err(e) => {
-            error!(session_id = %session_id, error = %e, "database error checking session status");
+            error!(session_id = %session_id, error = %e, "database error claiming import session for commit");
             return Err(v1_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "DATABASE_ERROR",
-                &format!("failed to verify session status from database: {e}"),
+                &format!("failed to claim import session in database: {e}"),
             ));
         }
     }
 
-    let session_state = get_or_recover_session(
+    let Some(session_state) = get_or_recover_session(
         &session_id,
         &state.config.music_paths,
         &state.config.cache_path,
     )
     .await
-    .ok_or_else(|| {
-        v1_error(
+    else {
+        let _ = michi_db::set_import_session_status(
+            &state.db,
+            &session_id,
+            &ImportState::Failed,
+            Some("import session manifest not found on disk"),
+        )
+        .await;
+        return Err(v1_error(
             StatusCode::NOT_FOUND,
             "SESSION_NOT_FOUND",
             "import session not found or expired",
-        )
-    })?;
-
-    michi_db::set_import_session_status(&state.db, &session_id, &ImportState::Committing, None)
-        .await
-        .map_err(|e| {
-            error!(session_id = %session_id, error = %e, "failed to set session status committing");
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &format!("failed to update session state in database: {e}"),
-            )
-        })?;
+        ));
+    };
 
     let staging_dir = get_session_dir(
         &state.config.music_paths,
@@ -892,17 +1279,39 @@ pub async fn import_commit_handler(
         .cloned()
         .unwrap_or_else(|| staging_dir.clone());
 
-    tokio::fs::create_dir_all(&final_dir).await.map_err(|e| {
-        v1_error(
+    if let Err(e) = tokio::fs::create_dir_all(&final_dir).await {
+        let is_ro = crate::durable_publish::is_read_only_io_error(&e);
+        let _ = michi_db::set_import_session_status(
+            &state.db,
+            &session_id,
+            &ImportState::Uploading,
+            Some(&format!("failed to ensure destination directory: {e}")),
+        )
+        .await;
+        if is_ro {
+            return Err(v1_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MUSIC_ROOT_READ_ONLY",
+                &format!("destination root is read-only: {e}"),
+            ));
+        }
+        return Err(v1_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "IO_ERROR",
             &format!("failed to ensure destination directory: {e}"),
-        )
-    })?;
+        ));
+    }
 
-    // Step 1: Pre-validate all destination files using streaming SHA-256 + symlink rejection (LC-05)
+    // Step 1: Pre-validate all destination paths (containment, symlink rejection, streaming SHA-256).
     for file in &session_state.files {
-        let dest = final_dir.join(&file.safe_name);
+        let dest = crate::durable_publish::validate_dest_in_dir(&final_dir, &file.safe_name)
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_FILENAME",
+                    &format!("invalid destination filename {}: {e}", file.safe_name),
+                )
+            })?;
         if let Ok(meta) = std::fs::symlink_metadata(&dest) {
             if meta.file_type().is_symlink() {
                 let _ = michi_db::set_import_session_status(
@@ -958,123 +1367,410 @@ pub async fn import_commit_handler(
         }
     }
 
-    // Step 2: Durable no-clobber publication via shared durable_publish authority (LC-05).
-    // Tracks exact owned device:inode records so rollback NEVER deletes foreign/pre-existing files,
-    // and keeps staging intact + retryable if the destination root is read-only.
-    let mut newly_owned_files: Vec<crate::durable_publish::OwnedPublishedFile> = Vec::new();
-    let mut committed_files: Vec<(std::path::PathBuf, ImportFile, String)> = Vec::new();
+    // Step 2: Durable two-phase publication backed by SQLite `import_file_journal` (LC-DEF-03 / TC03).
+    // Persists `PUBLISH_INTENT` + proven `owned_device_inode` BEFORE `hard_link`; never adopts foreign
+    // files as owned, and rolls back ONLY journal-proven inodes.
+    struct PublishedEntry {
+        op_id: String,
+        dest: std::path::PathBuf,
+        file: ImportFile,
+        status: String,
+        reused_foreign: bool,
+    }
+    let mut committed_files: Vec<PublishedEntry> = Vec::with_capacity(session_state.files.len());
 
     for (idx, file) in session_state.files.iter().enumerate() {
         let src = staging_dir.join(&file.staging_filename);
-        let dest = final_dir.join(&file.safe_name);
         let actual_src = if src.exists() {
             src
         } else {
             staging_dir.join(&file.safe_name)
         };
+        let dest = crate::durable_publish::validate_dest_in_dir(&final_dir, &file.safe_name)
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_FILENAME",
+                    &format!("invalid destination filename {}: {e}", file.safe_name),
+                )
+            })?;
+        let sha_prefix = &file.checksum[..file.checksum.len().min(16)];
+        let op_id = format!("imp:{}:{idx}:{sha_prefix}", session_id.simple());
+        let dest_str = dest.to_string_lossy().to_string();
 
-        if dest.exists() {
-            committed_files.push((dest, file.clone(), "already_present".to_string()));
-        } else {
-            if !actual_src.exists() {
-                for owned in &newly_owned_files {
-                    crate::durable_publish::remove_owned_published_file(owned);
-                }
+        if let Ok(meta) = std::fs::symlink_metadata(&dest) {
+            if meta.file_type().is_symlink() {
+                rollback_journal_owned_files(&state.db, &session_id, "DESTINATION_SYMLINK").await;
+                let _ = michi_db::set_import_session_status(
+                    &state.db,
+                    &session_id,
+                    &ImportState::Failed,
+                    Some("destination path is a symlink"),
+                )
+                .await;
                 return Err(v1_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "IO_ERROR",
-                    &format!("staging source file for {} not found", file.safe_name),
+                    StatusCode::CONFLICT,
+                    "DESTINATION_SYMLINK",
+                    &format!("Refusing to publish onto symlink {}", file.safe_name),
                 ));
             }
-
-            let src_pub = actual_src.clone();
-            let dir_pub = final_dir.clone();
-            let safe_pub = file.safe_name.clone();
-            let sha_pub = file.checksum.clone();
-            let tok_pub = format!("{}-{idx}", session_id.simple());
-            let pub_res = tokio::task::spawn_blocking(move || {
-                crate::durable_publish::publish_staged_file_no_clobber(
-                    &src_pub, &dir_pub, &safe_pub, &sha_pub, &tok_pub,
-                )
+            let dest_for_hash = dest.clone();
+            let (existing_hash, existing_len) = tokio::task::spawn_blocking(move || {
+                crate::durable_publish::compute_file_sha256_and_len(&dest_for_hash)
             })
             .await
             .map_err(|e| {
-                for owned in &newly_owned_files {
-                    crate::durable_publish::remove_owned_published_file(owned);
-                }
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "IO_ERROR",
-                    &format!("publish worker join error for {}: {e}", file.safe_name),
+                    &format!("failed joining hash check for {}: {e}", file.safe_name),
+                )
+            })?
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "IO_ERROR",
+                    &format!("failed to read existing file {}: {e}", file.safe_name),
                 )
             })?;
+            if !existing_hash.eq_ignore_ascii_case(&file.checksum) {
+                rollback_journal_owned_files(&state.db, &session_id, "DESTINATION_CONFLICT").await;
+                let _ = michi_db::set_import_session_status(
+                    &state.db,
+                    &session_id,
+                    &ImportState::Failed,
+                    Some("destination conflict during publish"),
+                )
+                .await;
+                return Err(v1_error(
+                    StatusCode::CONFLICT,
+                    "DESTINATION_CONFLICT",
+                    &format!(
+                        "Destination file {} already exists with different checksum. Commit aborted.",
+                        file.safe_name
+                    ),
+                ));
+            }
 
-            match pub_res {
-                Ok(owned) => {
-                    committed_files.push((
-                        owned.path.clone(),
-                        file.clone(),
-                        "inserted".to_string(),
-                    ));
-                    newly_owned_files.push(owned);
-                }
-                Err(e) if crate::durable_publish::is_read_only_io_error(&e) => {
-                    for owned in &newly_owned_files {
-                        crate::durable_publish::remove_owned_published_file(owned);
-                    }
-                    // Retain staging and return session to Uploading so commit is safely retryable once writable.
-                    let _ = michi_db::set_import_session_status(
+            // Explicit foreign reuse: NEVER acquires ownership, NEVER deleted on rollback!
+            michi_db::upsert_import_file_journal_entry(
+                &state.db,
+                &session_id,
+                &op_id,
+                &file.safe_name,
+                &file.staging_filename,
+                &dest_str,
+                &file.checksum,
+                existing_len as i64,
+                "REUSED_EXISTING",
+                None,
+                true,
+                None,
+            )
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed recording foreign reuse in import_file_journal: {e}"),
+                )
+            })?;
+            committed_files.push(PublishedEntry {
+                op_id,
+                dest,
+                file: file.clone(),
+                status: "already_present".to_string(),
+                reused_foreign: true,
+            });
+            continue;
+        }
+
+        if !actual_src.exists() {
+            rollback_journal_owned_files(&state.db, &session_id, "STAGING_MISSING").await;
+            let _ = michi_db::set_import_session_status(
+                &state.db,
+                &session_id,
+                &ImportState::Uploading,
+                Some("staging source file missing"),
+            )
+            .await;
+            return Err(v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "IO_ERROR",
+                &format!("staging source file for {} not found", file.safe_name),
+            ));
+        }
+
+        // Phase 0: INTENT_RESERVED
+        michi_db::upsert_import_file_journal_entry(
+            &state.db,
+            &session_id,
+            &op_id,
+            &file.safe_name,
+            &file.staging_filename,
+            &dest_str,
+            &file.checksum,
+            file.size_bytes as i64,
+            "INTENT_RESERVED",
+            None,
+            false,
+            None,
+        )
+        .await
+        .map_err(|e| {
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &format!("failed recording INTENT_RESERVED: {e}"),
+            )
+        })?;
+
+        // Phase 1: Create unique exclusive O_NOFOLLOW temp file, verify SHA-256, fsync, capture proven device:inode
+        let src_pub = actual_src.clone();
+        let dir_pub = final_dir.clone();
+        let safe_pub = file.safe_name.clone();
+        let sha_pub = file.checksum.clone();
+        let tok_pub = format!("{}-{idx}", session_id.simple());
+        let prep_res = tokio::task::spawn_blocking(move || {
+            crate::durable_publish::prepare_temp_for_publish(
+                &src_pub, &dir_pub, &safe_pub, &sha_pub, &tok_pub,
+            )
+        })
+        .await
+        .map_err(|e| {
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "IO_ERROR",
+                &format!(
+                    "prepare publish worker join error for {}: {e}",
+                    file.safe_name
+                ),
+            )
+        })?;
+
+        let prepared = match prep_res {
+            Ok(p) => p,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Re-check concurrently appeared destination without TOCTOU blind reuse
+                let dest_for_hash = dest.clone();
+                let verified_match = std::fs::symlink_metadata(&dest)
+                    .map(|m| !m.file_type().is_symlink())
+                    .unwrap_or(false)
+                    && tokio::task::spawn_blocking(move || {
+                        crate::durable_publish::compute_file_sha256_and_len(&dest_for_hash)
+                    })
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .map(|(sha, _)| sha.eq_ignore_ascii_case(&file.checksum))
+                    .unwrap_or(false);
+                if verified_match {
+                    let _ = michi_db::update_import_file_journal_phase(
                         &state.db,
-                        &session_id,
-                        &ImportState::Uploading,
-                        Some("destination root is read-only; staging retained for retry"),
+                        &op_id,
+                        "REUSED_EXISTING",
+                        None,
+                        Some(true),
+                        None,
+                        None,
                     )
                     .await;
-                    return Err(v1_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "MUSIC_ROOT_READ_ONLY",
-                        &format!(
-                            "destination root is read-only while publishing {}; staged files retained for retry",
-                            file.safe_name
-                        ),
-                    ));
+                    committed_files.push(PublishedEntry {
+                        op_id,
+                        dest,
+                        file: file.clone(),
+                        status: "already_present".to_string(),
+                        reused_foreign: true,
+                    });
+                    continue;
                 }
-                Err(e) => {
-                    for owned in &newly_owned_files {
-                        crate::durable_publish::remove_owned_published_file(owned);
-                    }
+                rollback_journal_owned_files(&state.db, &session_id, "DESTINATION_CONFLICT").await;
+                let _ = michi_db::set_import_session_status(
+                    &state.db,
+                    &session_id,
+                    &ImportState::Failed,
+                    Some("destination appeared concurrently with mismatched content"),
+                )
+                .await;
+                return Err(v1_error(
+                    StatusCode::CONFLICT,
+                    "DESTINATION_CONFLICT",
+                    &format!(
+                        "Destination file {} appeared concurrently with different content",
+                        file.safe_name
+                    ),
+                ));
+            }
+            Err(e) if crate::durable_publish::is_read_only_io_error(&e) => {
+                rollback_journal_owned_files(&state.db, &session_id, "MUSIC_ROOT_READ_ONLY").await;
+                let _ = michi_db::set_import_session_status(
+                    &state.db,
+                    &session_id,
+                    &ImportState::Uploading,
+                    Some("destination root is read-only; staging retained for retry"),
+                )
+                .await;
+                return Err(v1_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "MUSIC_ROOT_READ_ONLY",
+                    &format!(
+                        "destination root is read-only while publishing {}; staged files retained for retry",
+                        file.safe_name
+                    ),
+                ));
+            }
+            Err(e) => {
+                rollback_journal_owned_files(&state.db, &session_id, "PUBLISH_IO_ERROR").await;
+                let _ = michi_db::set_import_session_status(
+                    &state.db,
+                    &session_id,
+                    &ImportState::Uploading,
+                    Some(&format!("publish failed; staging retained: {e}")),
+                )
+                .await;
+                return Err(v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "IO_ERROR",
+                    &format!(
+                        "failed to durably publish {} to destination: {e}",
+                        file.safe_name
+                    ),
+                ));
+            }
+        };
+
+        // Phase 2: Persist PUBLISH_INTENT + proven owned_device_inode to SQLite BEFORE hard_link!
+        if let Err(e) = michi_db::update_import_file_journal_phase(
+            &state.db,
+            &op_id,
+            "PUBLISH_INTENT",
+            Some(&prepared.owned_device_inode),
+            Some(false),
+            None,
+            None,
+        )
+        .await
+        {
+            let _ = std::fs::remove_file(&prepared.temp_path);
+            rollback_journal_owned_files(&state.db, &session_id, "JOURNAL_WRITE_ERROR").await;
+            let _ = michi_db::set_import_session_status(
+                &state.db,
+                &session_id,
+                &ImportState::Uploading,
+                Some("failed persisting PUBLISH_INTENT"),
+            )
+            .await;
+            return Err(v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &format!(
+                    "failed persisting PUBLISH_INTENT for {}: {e}",
+                    file.safe_name
+                ),
+            ));
+        }
+
+        // Phase 3: Atomic hard_link + unlink temp + fsync parent dir
+        let sha_fin = file.checksum.clone();
+        let fin_res = tokio::task::spawn_blocking(move || {
+            crate::durable_publish::finalize_prepared_publish(&prepared, &sha_fin)
+        })
+        .await
+        .map_err(|e| {
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "IO_ERROR",
+                &format!(
+                    "finalize publish worker join error for {}: {e}",
+                    file.safe_name
+                ),
+            )
+        })?;
+
+        match fin_res {
+            Ok(owned) => {
+                if let Err(e) = michi_db::update_import_file_journal_phase(
+                    &state.db,
+                    &op_id,
+                    "FILE_VISIBLE",
+                    owned.device_inode.as_deref(),
+                    Some(false),
+                    None,
+                    None,
+                )
+                .await
+                {
+                    rollback_journal_owned_files(&state.db, &session_id, "JOURNAL_WRITE_ERROR")
+                        .await;
                     let _ = michi_db::set_import_session_status(
                         &state.db,
                         &session_id,
                         &ImportState::Uploading,
-                        Some(&format!("publish failed; staging retained: {e}")),
+                        Some("failed persisting FILE_VISIBLE"),
                     )
                     .await;
                     return Err(v1_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        "IO_ERROR",
-                        &format!(
-                            "failed to durably publish {} to destination: {e}",
-                            file.safe_name
-                        ),
+                        "DATABASE_ERROR",
+                        &format!("failed updating FILE_VISIBLE for {}: {e}", file.safe_name),
                     ));
                 }
+                committed_files.push(PublishedEntry {
+                    op_id,
+                    dest: owned.path,
+                    file: file.clone(),
+                    status: "inserted".to_string(),
+                    reused_foreign: false,
+                });
+            }
+            Err(e) if crate::durable_publish::is_read_only_io_error(&e) => {
+                rollback_journal_owned_files(&state.db, &session_id, "MUSIC_ROOT_READ_ONLY").await;
+                let _ = michi_db::set_import_session_status(
+                    &state.db,
+                    &session_id,
+                    &ImportState::Uploading,
+                    Some("destination root is read-only; staging retained for retry"),
+                )
+                .await;
+                return Err(v1_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "MUSIC_ROOT_READ_ONLY",
+                    &format!(
+                        "destination root is read-only while finalizing {}; staged files retained for retry",
+                        file.safe_name
+                    ),
+                ));
+            }
+            Err(e) => {
+                rollback_journal_owned_files(&state.db, &session_id, "PUBLISH_IO_ERROR").await;
+                let _ = michi_db::set_import_session_status(
+                    &state.db,
+                    &session_id,
+                    &ImportState::Uploading,
+                    Some(&format!("publish finalize failed; staging retained: {e}")),
+                )
+                .await;
+                return Err(v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "IO_ERROR",
+                    &format!("failed to finalize publish for {}: {e}", file.safe_name),
+                ));
             }
         }
     }
 
     // Step 3: Scan imported tracks and attach verified content_hash
-    let mut imported_tracks: Vec<michi_core::Track> = Vec::new();
-    for (dest, file, _status) in &committed_files {
-        if let Some(mut track) = michi_scanner::scan_single_file(&final_dir, dest) {
-            track.content_hash = Some(file.checksum.clone());
-            imported_tracks.push(track);
+    let mut op_tracks: Vec<(String, bool, michi_core::Track)> = Vec::new();
+    for entry in &committed_files {
+        if let Some(mut track) = michi_scanner::scan_single_file(&final_dir, &entry.dest) {
+            track.content_hash = Some(entry.file.checksum.clone());
+            op_tracks.push((entry.op_id.clone(), entry.reused_foreign, track));
         }
     }
 
-    // Step 4: Check for unresolved conflicts
+    // Step 4: Check for unresolved duration conflicts
     let mut conflict = false;
-    for track in &imported_tracks {
+    for (_, _, track) in &op_tracks {
         if let Some(ref hash) = track.content_hash {
             let existing = michi_db::find_tracks_by_content_hash(&state.db, hash)
                 .await
@@ -1093,9 +1789,7 @@ pub async fn import_commit_handler(
     }
 
     if conflict {
-        for owned in &newly_owned_files {
-            crate::durable_publish::remove_owned_published_file(owned);
-        }
+        rollback_journal_owned_files(&state.db, &session_id, "UNRESOLVED_CONFLICTS").await;
         michi_db::set_import_session_status(
             &state.db,
             &session_id,
@@ -1111,65 +1805,67 @@ pub async fn import_commit_handler(
         ));
     }
 
-    // Step 5: Upsert tracks to DB
-    if !imported_tracks.is_empty() {
-        if let Err(e) = michi_db::upsert_tracks(&state.db, &imported_tracks).await {
-            for owned in &newly_owned_files {
-                crate::durable_publish::remove_owned_published_file(owned);
-            }
-            return Err(v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &format!("failed to upsert imported tracks: {e}"),
-            ));
+    // Transition journal rows to INDEX_PENDING before atomic indexing + commit
+    for (op_id, reused_foreign, _) in &op_tracks {
+        if !reused_foreign {
+            let _ = michi_db::update_import_file_journal_phase(
+                &state.db,
+                op_id,
+                "INDEX_PENDING",
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
         }
     }
 
-    // Step 6: Build mapping with canonical statuses
-    let mut mapping: Vec<serde_json::Value> = Vec::new();
-    for (_, file, status) in &committed_files {
-        let remote_id = if let Some(tr) = imported_tracks
-            .iter()
-            .find(|t| t.id == file.remote_track_id)
+    // Step 5: Single atomic SQLite transaction upserting tracks (with TC02 PK resolution),
+    // updating `import_file_journal` with authoritative `indexed_track_id`, and closing `import_sessions`!
+    let resolved_ids =
+        match michi_db::commit_import_session_tracks_atomic(&state.db, &session_id, &op_tracks)
+            .await
         {
-            tr.id
-        } else {
-            file.remote_track_id
+            Ok(ids) => ids,
+            Err(e) => {
+                rollback_journal_owned_files(&state.db, &session_id, "DATABASE_COMMIT_ERROR").await;
+                let _ = michi_db::set_import_session_status(
+                    &state.db,
+                    &session_id,
+                    &ImportState::Uploading,
+                    Some(&format!("atomic import commit failed: {e}")),
+                )
+                .await;
+                return Err(v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &format!("failed to atomically index & commit imported tracks: {e}"),
+                ));
+            }
         };
+    let resolved_map: HashMap<String, Uuid> = resolved_ids.into_iter().collect();
+
+    // Step 6: Build mapping receipts keyed strictly by `(op_id / dest_path)` using the authoritative DB PK!
+    let mut mapping: Vec<serde_json::Value> = Vec::with_capacity(committed_files.len());
+    for entry in &committed_files {
+        let remote_id = resolved_map
+            .get(&entry.op_id)
+            .copied()
+            .unwrap_or(entry.file.remote_track_id);
 
         mapping.push(serde_json::json!({
-            "local_track_id": file.local_track_id.unwrap_or(remote_id),
-            "status": status,
+            "local_track_id": entry.file.local_track_id.unwrap_or(remote_id),
+            "status": entry.status,
             "remote_track_id": remote_id,
-            "checksum": file.checksum,
+            "checksum": entry.file.checksum,
         }));
     }
-
-    // Step 7: Durably mark session as Committed in SQLite BEFORE cleaning staging
-    michi_db::set_import_session_status(&state.db, &session_id, &ImportState::Committed, None)
-        .await
-        .map_err(|e| {
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &format!("failed to mark import session committed in DB: {e}"),
-            )
-        })?;
-    michi_db::close_import_session(&state.db, &session_id)
-        .await
-        .map_err(|e| {
-            error!(session_id = %session_id, error = %e, "failed to close import session in DB");
-            v1_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DATABASE_ERROR",
-                &format!("failed to close import session in DB: {e}"),
-            )
-        })?;
 
     // Remove from active RAM sessions
     IMPORT_SESSIONS.write().await.remove(&session_id);
 
-    // Step 8: Best-effort cleanup of staging directory AFTER durable commit
+    // Step 7: Best-effort cleanup of staging directory ONLY AFTER atomic durable commit
     cleanup_session_dir(&staging_dir).await;
 
     *session_guard = true;
@@ -1235,7 +1931,10 @@ pub async fn import_rollback_handler(
         return Ok(Json(serde_json::json!({ "status": "already_closed" })));
     }
 
-    // Step 1: Durably set RolledBack status in SQLite BEFORE tearing down memory or staging
+    // Step 1: Compensate ONLY proven-inode journal-owned files (NEVER delete foreign files!)
+    let _ = rollback_journal_owned_files(&state.db, &session_id, "USER_ROLLBACK").await;
+
+    // Step 2: Durably set RolledBack status in SQLite BEFORE tearing down memory or staging
     michi_db::set_import_session_status(&state.db, &session_id, &ImportState::RolledBack, None)
         .await
         .map_err(|e| {
@@ -1289,13 +1988,17 @@ pub fn spawn_import_cleanup(
                         continue;
                     }
                     match michi_db::expire_import_session(&db, &sid).await {
-                        Ok(_) => {
+                        Ok(true) => {
                             *session_guard = true;
                             let dir = get_session_dir(&music_paths, &cache_path, &sid);
                             cleanup_session_dir(&dir).await;
                             IMPORT_SESSIONS.write().await.remove(&sid);
                             drop(session_guard);
                             remove_session_lock(&sid).await;
+                        }
+                        Ok(false) => {
+                            // Session transitioned to committing/terminal or has active journal rows -> preserve!
+                            drop(session_guard);
                         }
                         Err(e) => {
                             error!(session_id = %sid, error = %e, "database error expiring import session; preserving staging and RAM");

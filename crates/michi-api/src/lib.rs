@@ -2029,7 +2029,27 @@ impl AppState {
         let dm = self.disabled_modules.clone();
         let shutdown = self.shutdown_token.clone();
 
-        // Import cleanup (siempre corre)
+        // Import startup recovery + periodic cleanup (LC-DEF-03 / TC03)
+        let recovery_db = db.clone();
+        let recovery_music = self.config.music_paths.clone();
+        let recovery_cache = self.config.cache_path.clone();
+        self.track_task(tokio::spawn(async move {
+            let report = routes::v1::import::recover_import_journal_sessions(
+                &recovery_db,
+                &recovery_music,
+                &recovery_cache,
+            )
+            .await;
+            if report.sessions_inspected > 0 {
+                tracing::info!(
+                    inspected = report.sessions_inspected,
+                    completed = report.sessions_completed,
+                    compensated = report.sessions_compensated_for_retry,
+                    reconciliation_required = report.rows_reconciliation_required,
+                    "startup import_file_journal recovery completed"
+                );
+            }
+        }));
         let import_handle =
             routes::v1::import::spawn_import_cleanup(&self.config, db.clone(), shutdown.clone());
         self.track_task(import_handle);

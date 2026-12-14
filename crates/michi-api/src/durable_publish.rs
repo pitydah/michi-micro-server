@@ -18,10 +18,63 @@ pub enum HardLinkOutcome {
     CollisionTryNext,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoveOwnedOutcome {
+    Removed,
+    Missing,
+    RefusedUnprovenOwnership,
+    RefusedSymlink,
+    RefusedInodeMismatch,
+    IoError(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct OwnedPublishedFile {
     pub path: PathBuf,
     pub device_inode: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedPublishTemp {
+    pub temp_path: PathBuf,
+    pub dest_path: PathBuf,
+    pub dest_dir: PathBuf,
+    pub owned_device_inode: String,
+}
+
+/// Validates that `dest_filename` is a single safe path component inside `dest_dir`
+/// (rejecting path separators, `..`, NUL, or empty names).
+pub fn validate_dest_in_dir(dest_dir: &Path, dest_filename: &str) -> std::io::Result<PathBuf> {
+    if dest_filename.is_empty()
+        || dest_filename.contains('\0')
+        || dest_filename.contains('/')
+        || dest_filename.contains('\\')
+        || dest_filename == "."
+        || dest_filename == ".."
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid destination filename",
+        ));
+    }
+    let mut comps = Path::new(dest_filename).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => {}
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "destination filename must be a single normal path component",
+            ));
+        }
+    }
+    let dest = dest_dir.join(dest_filename);
+    if dest.parent() != Some(dest_dir) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "destination escapes authorized directory",
+        ));
+    }
+    Ok(dest)
 }
 
 pub fn is_read_only_io_error(err: &std::io::Error) -> bool {
@@ -153,19 +206,19 @@ pub fn try_hard_link_candidate(
     }
 }
 
-/// Publishes a staged file into `dest_dir / dest_filename` with zero-overwrite durability:
-/// 1) Creates exclusive `O_NOFOLLOW` temp file inside `dest_dir`, verifies SHA-256, `sync_all()`;
-/// 2) Records `device:inode` ownership BEFORE linking;
-/// 3) Atomically `hard_link`s temp -> final destination (returns `AlreadyExists` if occupied by foreign file);
-/// 4) Unlinks temp file and `sync_parent_dir(dest_dir)` fail-closed.
-pub fn publish_staged_file_no_clobber(
+/// Phase 1 of two-phase zero-overwrite publication (LC-DEF-03 / TC03):
+/// 1) Validates destination containment and rejects symlinks / pre-existing destination;
+/// 2) Creates a unique exclusive `O_NOFOLLOW` temp file (NEVER blindly unlinking any pre-existing file);
+/// 3) Streams & verifies SHA-256 and `sync_all()`s the temp file;
+/// 4) Captures the proven `device:inode` so the caller can durably persist `PUBLISH_INTENT` BEFORE `hard_link`.
+pub fn prepare_temp_for_publish(
     staged: &Path,
     dest_dir: &Path,
     dest_filename: &str,
     expected_sha256: &str,
     temp_token: &str,
-) -> std::io::Result<OwnedPublishedFile> {
-    let dest = dest_dir.join(dest_filename);
+) -> std::io::Result<PreparedPublishTemp> {
+    let dest = validate_dest_in_dir(dest_dir, dest_filename)?;
     if let Ok(meta) = std::fs::symlink_metadata(&dest) {
         if meta.file_type().is_symlink() {
             return Err(std::io::Error::new(
@@ -179,53 +232,109 @@ pub fn publish_staged_file_no_clobber(
         ));
     }
 
-    let temp_path = dest_dir.join(format!(".michi-pub-{temp_token}.tmp"));
-    let _ = std::fs::remove_file(&temp_path);
+    let safe_tok: String = temp_token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let temp_path = dest_dir.join(format!(".michi-pub-{safe_tok}-{nonce}.tmp"));
+    // Never blindly unlink a pre-existing file; rely strictly on `create_new(true)` + `O_NOFOLLOW`.
     prepare_synced_temp_file(staged, &temp_path, expected_sha256)?;
-    let owned_inode = file_device_inode(&temp_path);
+    let Some(owned_inode) = file_device_inode(&temp_path) else {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(std::io::Error::other(
+            "unable to determine device:inode ownership for staged temp file",
+        ));
+    };
 
-    match try_hard_link_candidate(&temp_path, &dest, expected_sha256) {
+    Ok(PreparedPublishTemp {
+        temp_path,
+        dest_path: dest,
+        dest_dir: dest_dir.to_path_buf(),
+        owned_device_inode: owned_inode,
+    })
+}
+
+/// Phase 2 of two-phase zero-overwrite publication (LC-DEF-03 / TC03):
+/// Atomically `hard_link`s the prepared temp file to its destination, unlinks the temp file,
+/// and `sync_parent_dir`s fail-closed (rolling back ONLY on proven inode ownership).
+pub fn finalize_prepared_publish(
+    prepared: &PreparedPublishTemp,
+    expected_sha256: &str,
+) -> std::io::Result<OwnedPublishedFile> {
+    match try_hard_link_candidate(&prepared.temp_path, &prepared.dest_path, expected_sha256) {
         Ok(HardLinkOutcome::Linked | HardLinkOutcome::IdempotentReuse) => {
-            let _ = std::fs::remove_file(&temp_path);
-            if let Err(e) = sync_parent_dir(dest_dir) {
-                remove_owned_published_file(&OwnedPublishedFile {
-                    path: dest.clone(),
-                    device_inode: owned_inode.clone(),
-                });
+            let _ = std::fs::remove_file(&prepared.temp_path);
+            let owned = OwnedPublishedFile {
+                path: prepared.dest_path.clone(),
+                device_inode: Some(prepared.owned_device_inode.clone()),
+            };
+            if let Err(e) = sync_parent_dir(&prepared.dest_dir) {
+                let _ = remove_owned_published_file(&owned);
                 return Err(e);
             }
-            Ok(OwnedPublishedFile {
-                path: dest,
-                device_inode: owned_inode,
-            })
+            Ok(owned)
         }
         Ok(HardLinkOutcome::CollisionTryNext) => {
-            let _ = std::fs::remove_file(&temp_path);
+            let _ = std::fs::remove_file(&prepared.temp_path);
             Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 "destination file appeared concurrently before link",
             ))
         }
         Err(e) => {
-            let _ = std::fs::remove_file(&temp_path);
+            let _ = std::fs::remove_file(&prepared.temp_path);
             Err(e)
         }
     }
 }
 
-/// Removes a published file ONLY if its current `device:inode` matches the recorded owned inode.
-/// Never deletes pre-existing or foreign files during rollback/compensation.
-pub fn remove_owned_published_file(owned: &OwnedPublishedFile) {
-    let Ok(meta) = std::fs::symlink_metadata(&owned.path) else {
-        return;
+/// Publishes a staged file into `dest_dir / dest_filename` with zero-overwrite durability:
+/// 1) Creates unique exclusive `O_NOFOLLOW` temp file inside `dest_dir`, verifies SHA-256, `sync_all()`;
+/// 2) Records proven `device:inode` ownership BEFORE linking;
+/// 3) Atomically `hard_link`s temp -> final destination (returns `AlreadyExists` if occupied by foreign file);
+/// 4) Unlinks temp file and `sync_parent_dir(dest_dir)` fail-closed.
+pub fn publish_staged_file_no_clobber(
+    staged: &Path,
+    dest_dir: &Path,
+    dest_filename: &str,
+    expected_sha256: &str,
+    temp_token: &str,
+) -> std::io::Result<OwnedPublishedFile> {
+    let prepared =
+        prepare_temp_for_publish(staged, dest_dir, dest_filename, expected_sha256, temp_token)?;
+    finalize_prepared_publish(&prepared, expected_sha256)
+}
+
+/// Removes a published file ONLY if its current `device:inode` is proven and matches the recorded owned inode.
+/// NEVER deletes when `device_inode` is `None`, empty, a symlink, or mismatched with the filesystem.
+pub fn remove_owned_published_file(owned: &OwnedPublishedFile) -> RemoveOwnedOutcome {
+    let Some(expected_ino) = owned
+        .device_inode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return RemoveOwnedOutcome::RefusedUnprovenOwnership;
+    };
+
+    let meta = match std::fs::symlink_metadata(&owned.path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return RemoveOwnedOutcome::Missing;
+        }
+        Err(e) => return RemoveOwnedOutcome::IoError(e.to_string()),
     };
     if meta.file_type().is_symlink() {
-        return;
+        return RemoveOwnedOutcome::RefusedSymlink;
     }
-    if let Some(ref expected_ino) = owned.device_inode {
-        if file_device_inode(&owned.path).as_deref() != Some(expected_ino.as_str()) {
-            return;
-        }
+    if file_device_inode(&owned.path).as_deref() != Some(expected_ino) {
+        return RemoveOwnedOutcome::RefusedInodeMismatch;
     }
-    let _ = std::fs::remove_file(&owned.path);
+    match std::fs::remove_file(&owned.path) {
+        Ok(()) => RemoveOwnedOutcome::Removed,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => RemoveOwnedOutcome::Missing,
+        Err(e) => RemoveOwnedOutcome::IoError(e.to_string()),
+    }
 }
