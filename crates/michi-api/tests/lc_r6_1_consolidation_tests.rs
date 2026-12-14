@@ -1238,3 +1238,101 @@ async fn test_p4_t09_supervised_ffmpeg_drop_reaping_and_permit_lifecycle() {
         "LC-07: legacy /api/playback/state must fail closed when playback module is disabled"
     );
 }
+
+/// P5 — R6-E03:
+/// Existing corrupt/unreadable `server_id` and `cursor_hmac.key` MUST fail closed (NEVER silently
+/// regenerate installation identity), while first initialization writes atomically and persists across reads.
+#[tokio::test]
+async fn test_p5_r6_e03_durable_server_id_and_cursor_hmac_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Fresh directory creates valid persistent server_id and reloads the EXACT same UUID
+    let id1 = michi_config::try_load_or_create_server_id(tmp.path()).unwrap();
+    let id2 = michi_config::try_load_or_create_server_id(tmp.path()).unwrap();
+    assert_eq!(id1, id2, "R6-E03: server_id must persist deterministically");
+
+    // 2. Corrupt existing server_id MUST fail closed WITHOUT overwriting the file!
+    let sid_path = tmp.path().join("server_id");
+    std::fs::write(&sid_path, "not-a-valid-uuid-corrupt").unwrap();
+    let err = michi_config::try_load_or_create_server_id(tmp.path()).unwrap_err();
+    assert!(
+        err.contains("corrupt") || err.contains("refusing"),
+        "R6-E03: corrupt server_id must fail closed, got: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&sid_path).unwrap(),
+        "not-a-valid-uuid-corrupt",
+        "R6-E03: failing closed must not overwrite corrupt server_id file"
+    );
+
+    // 3. cursor_hmac.key creates atomically with 32 bytes, reloads identically, and rejects corrupt length
+    let k1 = michi_api::try_load_or_create_cursor_hmac_key(tmp.path()).unwrap();
+    let k2 = michi_api::try_load_or_create_cursor_hmac_key(tmp.path()).unwrap();
+    assert_eq!(k1, k2);
+    let key_path = tmp.path().join("cursor_hmac.key");
+    std::fs::write(&key_path, b"short").unwrap();
+    let k_err = michi_api::try_load_or_create_cursor_hmac_key(tmp.path()).unwrap_err();
+    assert!(k_err.contains("corrupt cursor_hmac.key"));
+}
+
+/// P5 — LC-09:
+/// Concurrent `POST /api/v1/sync/pair/confirm` races with the SAME single-use pairing code
+/// MUST admit EXACTLY ONE caller and register EXACTLY ONE `sync_devices` row (atomic single-use).
+#[tokio::test]
+async fn test_p5_lc09_atomic_sync_pairing_single_use_under_concurrency() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+
+    // Start sync pairing
+    let (st, start_val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/sync/pair/start",
+        Some(&admin_token),
+        Some(json!({ "device_name": "RacePeer" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let code = start_val["code"].as_str().unwrap().to_string();
+
+    // Fire 12 concurrent confirm requests for the SAME code
+    let mut handles = Vec::new();
+    for _ in 0..12 {
+        let app_c = app.clone();
+        let tok_c = admin_token.clone();
+        let code_c = code.clone();
+        handles.push(tokio::spawn(async move {
+            send_json(
+                &app_c,
+                Method::POST,
+                "/api/v1/sync/pair/confirm",
+                Some(&tok_c),
+                Some(json!({ "code": code_c })),
+            )
+            .await
+        }));
+    }
+
+    let mut ok_count = 0usize;
+    let mut not_found_count = 0usize;
+    for h in handles {
+        let (status, _) = h.await.unwrap();
+        if status == StatusCode::OK {
+            ok_count += 1;
+        } else if status == StatusCode::NOT_FOUND {
+            not_found_count += 1;
+        }
+    }
+
+    assert_eq!(
+        ok_count, 1,
+        "LC-09: single-use sync pairing code must succeed for EXACTLY one concurrent caller"
+    );
+    assert_eq!(not_found_count, 11);
+
+    let devices = michi_db::list_sync_devices(&state.db).await.unwrap();
+    assert_eq!(
+        devices.len(),
+        1,
+        "LC-09: atomic confirm must register exactly one sync_devices row"
+    );
+}

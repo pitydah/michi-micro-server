@@ -5913,31 +5913,85 @@ pub async fn consume_pairing_token(
     pool: &SqlitePool,
     code: &str,
 ) -> Result<Option<(Uuid, String)>, DbError> {
-    let rows = sqlx::query(
-        "SELECT id, device_name, expires_at FROM sync_pairing_tokens WHERE code = ? AND used = 0",
+    // LC-09: Atomic single-use token consumption inside BEGIN IMMEDIATE transaction.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query(
+        "SELECT id, device_name, expires_at FROM sync_pairing_tokens WHERE code = ? AND used = 0 LIMIT 1",
     )
     .bind(code)
-    .fetch_all(pool)
+    .fetch_optional(&mut *tx)
     .await?;
-    if let Some(r) = rows.first() {
-        let expires_at: &str = r.get("expires_at");
-        if let Ok(exp) = chrono::DateTime::parse_from_rfc3339(expires_at) {
-            if exp < Utc::now() {
-                return Ok(None);
-            }
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let expires_at: &str = r.get("expires_at");
+    if let Ok(exp) = chrono::DateTime::parse_from_rfc3339(expires_at) {
+        if exp < Utc::now() {
+            return Ok(None);
         }
-        let token_id: &str = r.get("id");
-        sqlx::query("UPDATE sync_pairing_tokens SET used = 1 WHERE id = ?")
-            .bind(token_id)
-            .execute(pool)
-            .await?;
-        Ok(Some((
-            Uuid::parse_str(r.get::<&str, _>("id")).unwrap_or(Uuid::nil()),
-            r.get::<&str, _>("device_name").to_string(),
-        )))
-    } else {
-        Ok(None)
     }
+    let token_id: String = r.get("id");
+    let device_name: String = r.get("device_name");
+    let res = sqlx::query("UPDATE sync_pairing_tokens SET used = 1 WHERE id = ? AND used = 0")
+        .bind(&token_id)
+        .execute(&mut *tx)
+        .await?;
+    if res.rows_affected() != 1 {
+        return Ok(None);
+    }
+    tx.commit().await?;
+    Ok(Some((
+        Uuid::parse_str(&token_id).unwrap_or(Uuid::nil()),
+        device_name,
+    )))
+}
+
+/// Atomically consumes a single-use sync pairing code AND registers the paired `sync_devices`
+/// row in ONE `BEGIN IMMEDIATE` SQLite transaction (LC-09), preventing double redemption under
+/// concurrent confirm races and preserving existing `sync_devices` IDs.
+pub async fn consume_pairing_token_and_register_device(
+    pool: &SqlitePool,
+    code: &str,
+    device_id: &Uuid,
+    device_type: &str,
+) -> Result<Option<(Uuid, String)>, DbError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row = sqlx::query(
+        "SELECT id, device_name, expires_at FROM sync_pairing_tokens WHERE code = ? AND used = 0 LIMIT 1",
+    )
+    .bind(code)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let expires_at: &str = r.get("expires_at");
+    if let Ok(exp) = chrono::DateTime::parse_from_rfc3339(expires_at) {
+        if exp < Utc::now() {
+            return Ok(None);
+        }
+    }
+    let token_id: String = r.get("id");
+    let device_name: String = r.get("device_name");
+    let res = sqlx::query("UPDATE sync_pairing_tokens SET used = 1 WHERE id = ? AND used = 0")
+        .bind(&token_id)
+        .execute(&mut *tx)
+        .await?;
+    if res.rows_affected() != 1 {
+        return Ok(None);
+    }
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO sync_devices (id, name, device_type, fingerprint, paired_at) VALUES (?, ?, ?, NULL, ?)",
+    )
+    .bind(device_id.to_string())
+    .bind(&device_name)
+    .bind(device_type)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some((*device_id, device_name)))
 }
 
 pub async fn create_sync_job(

@@ -128,6 +128,28 @@ impl PairingSessionDisplayStore {
         Self::default()
     }
 
+    /// Returns the active pending PIN for `session_id` from the single authoritative bounded store (LC-10).
+    pub fn pin_for_session(&self, session_id: &str) -> Option<String> {
+        let uuid = Uuid::parse_str(session_id).ok()?;
+        self.active
+            .get(&uuid)
+            .filter(|r| r.status == PairingSessionDisplayStatus::Pending && !r.pin.is_empty())
+            .map(|r| r.pin.clone())
+    }
+
+    /// Returns the most recently created active pending PIN from the authoritative store (LC-10).
+    pub fn latest_pending_pin(&self) -> Option<String> {
+        self.active
+            .values()
+            .filter(|r| r.status == PairingSessionDisplayStatus::Pending && !r.pin.is_empty())
+            .max_by_key(|r| r.created_at)
+            .map(|r| r.pin.clone())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.active.is_empty()
+    }
+
     fn push_resolved(&mut self, mut rec: PendingPairingSessionRecord) {
         rec.pin.clear();
         while self.resolved.len() >= MAX_RESOLVED_PAIRING_HISTORY {
@@ -419,48 +441,13 @@ fn no_store_admin_headers() -> HeaderMap {
     headers
 }
 
-/// Synchronize expired sessions across `PairingRegistry`, `pairing_session_store`,
-/// and legacy test observer maps so obsolete PINs are never retained in RAM.
+/// Synchronize expired sessions across `PairingRegistry` and `pairing_session_store`
+/// so obsolete PINs are never retained in RAM (LC-10: single authoritative store).
 pub async fn cleanup_expired_pairing_state(state: &AppState) {
     let now = chrono::Utc::now();
-    let (expired_ids, current_display_still_pending) = {
-        let mut store = state.pairing_session_store.write().await;
-        let _ = state.pairing_registry.cleanup_expired();
-        let expired = store.cleanup_expired(now);
-        let current_pin = state.pairing_display.read().await.clone();
-        let still_valid = current_pin
-            .as_deref()
-            .map(|p| store.contains_pending_pin(p))
-            .unwrap_or(false);
-        (expired, still_valid)
-    };
-    if !expired_ids.is_empty() {
-        let mut legacy = state.pairing_sessions_display.write().await;
-        for id in expired_ids {
-            legacy.remove(&id.to_string());
-        }
-    }
-    if !current_display_still_pending {
-        *state.pairing_display.write().await = None;
-    }
-}
-
-async fn clear_legacy_observers_for_session(
-    state: &AppState,
-    session_id: Uuid,
-    wiped_pin: Option<&str>,
-) {
-    state
-        .pairing_sessions_display
-        .write()
-        .await
-        .remove(&session_id.to_string());
-    if let Some(old_pin) = wiped_pin.filter(|p| !p.is_empty()) {
-        let mut disp = state.pairing_display.write().await;
-        if disp.as_deref() == Some(old_pin) {
-            *disp = None;
-        }
-    }
+    let mut store = state.pairing_session_store.write().await;
+    let _ = state.pairing_registry.cleanup_expired();
+    let _ = store.cleanup_expired(now);
 }
 
 fn v1_error_code(
@@ -643,7 +630,7 @@ pub async fn link_pair_start(
     // 2. Enforce challenge_nonce anti-replay & active session cap fail-closed (never evict active sessions).
     // 3. Validate Ed25519 challenge + michi_id/public_key coherence in PairingRegistry::start_server.
     // 4. Atomically insert session into active allowlist + seen_challenge_nonces.
-    let (response, pin, active_ids_snapshot) = {
+    let response = {
         let mut store = state.pairing_session_store.write().await;
         let _ = state.pairing_registry.cleanup_expired();
         let now = chrono::Utc::now();
@@ -747,18 +734,13 @@ pub async fn link_pair_start(
             now,
         );
 
-        let active_ids: std::collections::HashSet<String> =
-            store.active.keys().map(|id| id.to_string()).collect();
-        (response, pin, active_ids)
+        let (response, _pin) = {
+            // keep scope clean without duplicate observer copies
+            (response, pin)
+        };
+        response
     };
 
-    // Update legacy testability observers outside the coordinator lock.
-    *state.pairing_display.write().await = Some(pin.clone());
-    {
-        let mut legacy = state.pairing_sessions_display.write().await;
-        legacy.retain(|k, _| active_ids_snapshot.contains(k));
-        legacy.insert(response.session_id.to_string(), pin);
-    }
     emit_pairing_session_event(&state, "started", response.session_id);
     tracing::info!(
         target: "michi_pairing_boundary",
@@ -904,9 +886,7 @@ pub async fn link_pair_confirm(
                     _ => None,
                 };
                 drop(store);
-                if let Some(old_pin) = maybe_wiped_pin {
-                    clear_legacy_observers_for_session(&state, body.session_id, Some(&old_pin))
-                        .await;
+                if maybe_wiped_pin.is_some() {
                     emit_pairing_session_event(&state, "resolved", body.session_id);
                 }
                 let (st, j) = pairing_error(&e);
@@ -929,8 +909,7 @@ pub async fn link_pair_confirm(
         }
     };
 
-    // Wipe legacy PIN observers immediately now that the session is consumed.
-    clear_legacy_observers_for_session(&state, body.session_id, wiped_pin.as_deref()).await;
+    let _ = wiped_pin;
 
     let device_token = generate_device_token();
     let refresh_token = generate_device_token();
@@ -1117,8 +1096,7 @@ pub async fn cancel_pairing_session_handler(
     };
 
     match cancel_result {
-        Ok((wiped_pin, _, _, _)) => {
-            clear_legacy_observers_for_session(&state, session_id, Some(&wiped_pin)).await;
+        Ok((_wiped_pin, _, _, _)) => {
             emit_pairing_session_event(&state, "cancelled", session_id);
             tracing::info!(
                 target: "michi_pairing_boundary",

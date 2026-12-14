@@ -242,10 +242,10 @@ async fn s731_t01_t02_irreversible_cancellation_under_tombstone_pressure() {
         .unwrap()
         .to_string();
     let pin0 = state
-        .pairing_sessions_display
+        .pairing_session_store
         .read()
         .await
-        .get(&s0)
+        .pin_for_session(&s0)
         .unwrap()
         .clone();
 
@@ -368,10 +368,10 @@ async fn s731_t03_concurrent_cancellation_of_multiple_sessions() {
             .unwrap()
             .to_string();
         let pin = state
-            .pairing_sessions_display
+            .pairing_session_store
             .read()
             .await
-            .get(&sid)
+            .pin_for_session(&sid)
             .unwrap()
             .clone();
         sessions.push((sid, pin, pk, mid, ip));
@@ -484,10 +484,10 @@ async fn s731_t04_linearizable_cancel_vs_confirm_races() {
             .unwrap()
             .to_string();
         let pin = state
-            .pairing_sessions_display
+            .pairing_session_store
             .read()
             .await
-            .get(&sid)
+            .pin_for_session(&sid)
             .unwrap()
             .clone();
 
@@ -602,10 +602,10 @@ async fn s731_t04_linearizable_cancel_vs_confirm_races() {
         .unwrap()
         .to_string();
     let pin_d = state
-        .pairing_sessions_display
+        .pairing_session_store
         .read()
         .await
-        .get(&sid_d)
+        .pin_for_session(&sid_d)
         .unwrap()
         .clone();
 
@@ -742,10 +742,10 @@ async fn s731_t05_t06_db_persistence_failure_zero_orphan_tokens_and_no_replay() 
         .unwrap()
         .to_string();
     let pin = state
-        .pairing_sessions_display
+        .pairing_session_store
         .read()
         .await
-        .get(&sid)
+        .pin_for_session(&sid)
         .unwrap()
         .clone();
 
@@ -786,8 +786,13 @@ async fn s731_t05_t06_db_persistence_failure_zero_orphan_tokens_and_no_replay() 
         .await
         .unwrap()
         .is_empty());
-    assert!(state.pairing_sessions_display.read().await.is_empty());
-    assert!(state.pairing_display.read().await.is_none());
+    assert!(state.pairing_session_store.read().await.is_empty());
+    assert!(state
+        .pairing_session_store
+        .read()
+        .await
+        .latest_pending_pin()
+        .is_none());
 
     let sessions_resp = app
         .clone()
@@ -976,10 +981,10 @@ async fn s731_t10_to_t14_public_start_hardening_replay_ratelimit_and_zero_pin_le
     let first_json = json_body(first).await;
     let sid1 = first_json["session_id"].as_str().unwrap().to_string();
     let pin1 = state
-        .pairing_sessions_display
+        .pairing_session_store
         .read()
         .await
-        .get(&sid1)
+        .pin_for_session(&sid1)
         .unwrap()
         .clone();
 
@@ -1154,10 +1159,10 @@ async fn s731_t15_t16_t17_t20_privilege_delimitation_legacy_qr_and_revocation() 
         .unwrap()
         .to_string();
     let pin = state
-        .pairing_sessions_display
+        .pairing_session_store
         .read()
         .await
-        .get(&sid)
+        .pin_for_session(&sid)
         .unwrap()
         .clone();
     let r_confirm = app
@@ -1703,10 +1708,10 @@ async fn s731_fase_b_real_https_and_wss_upgrade_with_rustls_client() {
     let start_json: Value = start_resp.json().await.unwrap();
     let sid = start_json["session_id"].as_str().unwrap().to_string();
     let secret_pin = state
-        .pairing_sessions_display
+        .pairing_session_store
         .read()
         .await
-        .get(&sid)
+        .pin_for_session(&sid)
         .unwrap()
         .clone();
 
