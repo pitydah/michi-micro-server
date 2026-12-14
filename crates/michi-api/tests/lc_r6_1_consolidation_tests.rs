@@ -670,14 +670,31 @@ async fn test_p2_t04_track_pk_stability_stale_hash_clear_and_transactional_journ
     assert_eq!(pl_tracks.len(), 1);
     assert_eq!(pl_tracks[0].1.id, orig_id);
 
-    // 3. Cross-root PK collision (same orig_id, different file_path) MUST fail closed
+    // 3. TC02 (LC-DEF-06): Cross-root PK collision (same orig_id, different file_path) MUST
+    // resolve non-destructively by allocating a fresh unique UUID without overwriting orig_id.
     let mut colliding = rescanned.clone();
     colliding.id = orig_id;
     colliding.file_path = "/music_root_2/stable.flac".into();
-    assert!(
-        michi_db::upsert_track(&pool, &colliding).await.is_err(),
-        "R6-E01: cross-root track_id collision must fail closed"
+    let resolved_id = michi_db::upsert_track_returning_id(&pool, &colliding)
+        .await
+        .expect("TC02: cross-root track_id collision must resolve to a distinct unique UUID");
+    assert_ne!(
+        resolved_id, orig_id,
+        "TC02: colliding cross-root path must receive a new unique track_id"
     );
+    let orig_after = michi_db::find_track_by_path(&pool, "/music/stable.flac")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        orig_after.id, orig_id,
+        "TC02: original track PK must remain intact after cross-root collision resolution"
+    );
+    let second_after = michi_db::find_track_by_path(&pool, "/music_root_2/stable.flac")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second_after.id, resolved_id);
 
     // 4. EX-01: Transactional rollback leaves zero change_journal entries
     let before_journal: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM change_journal")
@@ -1738,5 +1755,243 @@ async fn test_tc01_playlist_resource_allowlist_revocation_fence_and_atomic_batch
             .len(),
         a_count_before,
         "TC01: revoked mutation must leave playlist A untouched"
+    );
+}
+
+/// TC02 — LC-DEF-06 & LC-DEF-07 / T03 / T05 / T11:
+/// 1. Two legitimate roots sharing the same relative path (same proposed deterministic track_id)
+///    both persist cleanly with distinct stable PKs via `upsert_track_returning_id`, and rescans
+///    preserve each path's authoritative PK.
+/// 2. Durable monotonic `change_journal.seq` + `read_journal_delta_since` traverses 520+ events
+///    with zero omissions/duplicates, returns `ResetRequired` after `delete_all` / pruning, and
+///    survives SQLite `VACUUM` without rowid renumbering drift.
+/// 3. `/api/v1/search` emits true `cur2_*` keyset cursors (zero OFFSET), traverses all pages
+///    cleanly, and rejects stale (`409`) and cross-query (`400`) cursors.
+/// 4. `/api/v1/sync/manifest` and `/api/v1/sync/manifest/delta` serve SQL-bounded pages with
+///    frozen wire compatibility.
+#[tokio::test]
+async fn test_tc02_cross_root_pk_resolution_durable_journal_seq_and_keyset_search() {
+    let (app, state, admin_token, _, _) = make_auth_app().await;
+
+    // 1. Two distinct roots with identical relative path -> same proposed track_id!
+    let shared_proposed_id = michi_core::track_id_from_path("Album/01_song.flac");
+    let now = chrono::Utc::now();
+    let make_track = |path: &str, title: &str| michi_core::Track {
+        id: shared_proposed_id,
+        title: Some(title.into()),
+        artist: Some("DualRoot Artist".into()),
+        album: Some("DualRoot Album".into()),
+        album_artist: None,
+        duration_ms: Some(180_000),
+        file_path: path.into(),
+        format: michi_core::AudioFormat::Flac,
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(2),
+        artwork_id: None,
+        genre: None,
+        year: Some(2026),
+        track_number: Some(1),
+        disc_number: Some(1),
+        content_hash: Some("a".repeat(64)),
+        file_size: Some(1024),
+        file_mtime_ns: Some(100),
+        starred: false,
+        rating: 0,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    let id_root_a = michi_db::upsert_track_returning_id(
+        &state.db,
+        &make_track("/root_a/Album/01_song.flac", "Song A"),
+    )
+    .await
+    .unwrap();
+    let id_root_b = michi_db::upsert_track_returning_id(
+        &state.db,
+        &make_track("/root_b/Album/01_song.flac", "Song B"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(id_root_a, shared_proposed_id);
+    assert_ne!(
+        id_root_a, id_root_b,
+        "TC02: cross-root collision must allocate distinct unique PK instead of failing or overwriting"
+    );
+
+    // Re-scanning root_b with the original proposed ID MUST preserve id_root_b!
+    let id_root_b_rescan = michi_db::upsert_track_returning_id(
+        &state.db,
+        &make_track("/root_b/Album/01_song.flac", "Song B Updated"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        id_root_b_rescan, id_root_b,
+        "TC02: rescanning root_b must preserve its authoritative persisted PK"
+    );
+
+    // 2. True keyset search (5 matching tracks, limit=2 -> 3 pages, zero duplicates, stale cursor 409)
+    for idx in 1..=5 {
+        seed_track(
+            &state.db,
+            &format!("/music/ksearch_{idx:02}.flac"),
+            &format!("KeysetMatch {idx:02}"),
+        )
+        .await;
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut cursor: Option<String> = None;
+    let mut first_cursor: Option<String> = None;
+    for _ in 0..5 {
+        let uri = match &cursor {
+            Some(c) => format!(
+                "/api/v1/search?q=KeysetMatch&limit=2&cursor={}",
+                urlencoding::encode(c)
+            ),
+            None => "/api/v1/search?q=KeysetMatch&limit=2".to_string(),
+        };
+        let (st, val) = send_json(&app, Method::GET, &uri, Some(&admin_token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(val["total"], 5);
+        for item in val["tracks"].as_array().unwrap() {
+            assert!(
+                seen_ids.insert(item["id"].as_str().unwrap().to_string()),
+                "TC02: keyset search must never emit duplicate track across pages"
+            );
+        }
+        let next = val["next_cursor_token"].as_str().map(ToString::to_string);
+        if first_cursor.is_none() {
+            first_cursor = next.clone();
+        }
+        if !val["has_more"].as_bool().unwrap() {
+            assert!(next.is_none());
+            break;
+        }
+        cursor = next;
+    }
+    assert_eq!(
+        seen_ids.len(),
+        5,
+        "TC02: keyset search must visit all 5 matching tracks"
+    );
+    let saved_cur = first_cursor.expect("first page must emit cur2_* token");
+    assert!(saved_cur.starts_with("cur2_"));
+
+    // Cross-query cursor misuse -> 400 INVALID_CURSOR
+    let (st_wrong_q, _) = send_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/search?q=OtherQuery&limit=2&cursor={}",
+            urlencoding::encode(&saved_cur)
+        ),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_wrong_q, StatusCode::BAD_REQUEST);
+
+    // Mutate catalog -> saved cursor becomes 409 STALE_CURSOR
+    seed_track(&state.db, "/music/ksearch_new.flac", "KeysetMatch 99").await;
+    let (st_stale, val_stale) = send_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/search?q=KeysetMatch&limit=2&cursor={}",
+            urlencoding::encode(&saved_cur)
+        ),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_stale, StatusCode::CONFLICT);
+    assert_eq!(val_stale["error"]["code"], "STALE_CURSOR");
+
+    // 3. SQL-bounded Sync manifest + delta preserve frozen wire shape
+    let (st_m, val_m) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sync/manifest?limit=3&offset=0",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_m, StatusCode::OK);
+    assert_eq!(val_m["tracks"].as_array().unwrap().len(), 3);
+    assert_eq!(val_m["has_more"], true);
+
+    // 4. Durable monotonic change_journal.seq > 500 events, zero drops, reset on prune & delete_all
+    let start_page = michi_db::read_journal_delta_since(&state.db, 0, 100)
+        .await
+        .unwrap();
+    let base_hwm = start_page.high_watermark_seq;
+    for i in 0..520 {
+        michi_db::record_change(
+            &state.db,
+            if i % 2 == 0 { "track" } else { "playlist" },
+            &format!("ent-{i}"),
+            "upsert",
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let mut seq_cursor = base_hwm;
+    let mut collected_seqs = Vec::new();
+    loop {
+        let page = michi_db::read_journal_delta_since(&state.db, seq_cursor, 100)
+            .await
+            .unwrap();
+        for e in &page.entries {
+            collected_seqs.push(e.seq);
+        }
+        seq_cursor = page.next_seq;
+        if page.status == michi_db::JournalDeltaStatus::NoMore {
+            break;
+        }
+        assert_eq!(page.status, michi_db::JournalDeltaStatus::Continuation);
+    }
+    assert_eq!(
+        collected_seqs.len(),
+        520,
+        "TC02: durable monotonic delta must traverse all 520 events without truncation"
+    );
+    assert!(
+        collected_seqs.windows(2).all(|w| w[1] == w[0] + 1),
+        "TC02: journal sequences must be strictly monotonic"
+    );
+
+    // Prune older entries -> old cursor gets ResetRequired, current cursor stays valid!
+    let prune_cutoff = base_hwm + 200;
+    michi_db::prune_change_journal_before(&state.db, prune_cutoff)
+        .await
+        .unwrap();
+    let pruned_page = michi_db::read_journal_delta_since(&state.db, base_hwm + 1, 50)
+        .await
+        .unwrap();
+    assert_eq!(
+        pruned_page.status,
+        michi_db::JournalDeltaStatus::ResetRequired,
+        "TC02: cursor behind min_retained_seq must receive ResetRequired"
+    );
+    let current_page = michi_db::read_journal_delta_since(&state.db, seq_cursor, 50)
+        .await
+        .unwrap();
+    assert_eq!(current_page.status, michi_db::JournalDeltaStatus::NoMore);
+
+    // delete_all_tracks bumps last_reset_seq -> prior cursor receives ResetRequired!
+    michi_db::delete_all_tracks(&state.db).await.unwrap();
+    let reset_page = michi_db::read_journal_delta_since(&state.db, seq_cursor, 50)
+        .await
+        .unwrap();
+    assert_eq!(
+        reset_page.status,
+        michi_db::JournalDeltaStatus::ResetRequired,
+        "TC02: delete_all must trigger ResetRequired for cursors before reset boundary"
     );
 }

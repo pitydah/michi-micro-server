@@ -1686,13 +1686,13 @@ async fn test_r4_a06_migration_v59_to_v60_rollback_and_keyset_query_plan() {
     let backup_path = dir.path().join("michi_mig_v59_backup.db");
     let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
 
-    // 1. Fresh DB initializes to schema v60 cleanly
+    // 1. Fresh DB initializes to schema v61 cleanly
     let pool = michi_db::init_pool(&db_url).await.unwrap();
     let max_ver: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _migrations")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(max_ver, 60);
+    assert_eq!(max_ver, 61);
 
     // 2. Verify EXPLAIN QUERY PLAN uses true B-Tree keyset index SEARCH (NO full scan, NO OFFSET)
     let track_plan = michi_db::explain_tracks_keyset_query_plan(&pool)
@@ -1715,9 +1715,9 @@ async fn test_r4_a06_migration_v59_to_v60_rollback_and_keyset_query_plan() {
         "expected true B-Tree keyset index SEARCH for albums, got: {album_plan_joined}"
     );
 
-    // 3. Simulate a v59 database by dropping migration 60 marker + indexes + columns on a snapshot,
-    //    taking a bit-for-bit backup, upgrading to v60, and verifying rollback restores v59 cleanly.
-    sqlx::query("DELETE FROM _migrations WHERE version = 60")
+    // 3. Simulate a v59 database by dropping migration 60/61 markers + indexes + tables on a snapshot,
+    //    taking a bit-for-bit backup, upgrading to v61, and verifying rollback restores v59 cleanly.
+    sqlx::query("DELETE FROM _migrations WHERE version >= 60")
         .execute(&pool)
         .await
         .unwrap();
@@ -1726,6 +1726,14 @@ async fn test_r4_a06_migration_v59_to_v60_rollback_and_keyset_query_plan() {
         .await
         .unwrap();
     sqlx::query("DROP INDEX IF EXISTS idx_catalog_albums_keyset_r4")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE IF EXISTS change_journal_meta")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE IF EXISTS import_file_journal")
         .execute(&pool)
         .await
         .unwrap();
@@ -1738,13 +1746,13 @@ async fn test_r4_a06_migration_v59_to_v60_rollback_and_keyset_query_plan() {
     // Take isolated backup at simulated v59 state
     std::fs::copy(&db_path, &backup_path).unwrap();
 
-    // Upgrade v59 -> v60
+    // Upgrade v59 -> v61
     let pool_upgraded = michi_db::init_pool(&db_url).await.unwrap();
     let ver_up: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _migrations")
         .fetch_one(&pool_upgraded)
         .await
         .unwrap();
-    assert_eq!(ver_up, 60);
+    assert_eq!(ver_up, 61);
     // Re-open idempotency check
     pool_upgraded.close().await;
     let pool_idemp = michi_db::init_pool(&db_url).await.unwrap();
@@ -1752,7 +1760,7 @@ async fn test_r4_a06_migration_v59_to_v60_rollback_and_keyset_query_plan() {
         .fetch_one(&pool_idemp)
         .await
         .unwrap();
-    assert_eq!(ver_idemp, 60);
+    assert_eq!(ver_idemp, 61);
     pool_idemp.close().await;
 
     // Isolated rollback from backup verifies schema returns cleanly to v59 with exact bytes

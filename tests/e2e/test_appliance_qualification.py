@@ -128,12 +128,12 @@ def main():
         cursor = conn.cursor()
         cursor.execute("SELECT MAX(version) FROM _migrations")
         max_ver = cursor.fetchone()[0]
-        assert max_ver == 60, f"expected exact schema version 60, got {max_ver}"
+        assert max_ver == 61, f"expected exact schema version 61, got {max_ver}"
 
-        # Verify contiguous migration sequence up to 60 (no skipped/failed steps)
-        cursor.execute("SELECT COUNT(DISTINCT version) FROM _migrations WHERE version BETWEEN 1 AND 60")
+        # Verify contiguous migration sequence up to 61 (no skipped/failed steps)
+        cursor.execute("SELECT COUNT(DISTINCT version) FROM _migrations WHERE version BETWEEN 1 AND 61")
         applied_count = cursor.fetchone()[0]
-        assert applied_count == 60, f"expected all 60 migrations applied, got {applied_count}"
+        assert applied_count == 61, f"expected all 61 migrations applied, got {applied_count}"
 
         # Assert play_history client_event_id column is present
         cursor.execute("PRAGMA table_info(play_history)")
@@ -194,7 +194,7 @@ def main():
         assert "idx_catalog_albums_keyset_r4" in album_idxs, f"idx_catalog_albums_keyset_r4 missing: {album_idxs}"
 
         conn.close()
-    test("Database Migrations Complete & Schema Invariants (version == 60, home_revocations, home_members, home_enrollment_requests, auth_sessions, MSH Hub + K22-R4)", test_schema_version)
+    test("Database Migrations Complete & Schema Invariants (version == 61, home_revocations, home_members, home_enrollment_requests, auth_sessions, MSH Hub + K22-R4 + LC-R6.1)", test_schema_version)
 
     # 4. Range Streaming Verification
     def test_range_streaming():

@@ -524,7 +524,10 @@ pub async fn sync_manifest_handler(
             "sync module is disabled",
         ));
     }
-    let tracks = michi_db::get_all_tracks_manifest(&state.db)
+    let limit = query.limit.unwrap_or(1000).clamp(1, 1000) as i64;
+    let offset = query.offset.unwrap_or(0) as i64;
+    // TC02: SQL-bounded manifest page + consistent total inside a single read tx (zero full-library RAM load).
+    let (tracks, total_i64) = michi_db::get_tracks_manifest_paged(&state.db, limit, offset)
         .await
         .map_err(|e| {
             v1_error(
@@ -534,15 +537,12 @@ pub async fn sync_manifest_handler(
             )
         })?;
 
-    let total = tracks.len();
-    let limit = query.limit.unwrap_or(1000).clamp(1, 1000);
-    let offset = query.offset.unwrap_or(0);
-
-    let mut manifest: Vec<serde_json::Value> = Vec::new();
-    let mut max_index: i64 = offset as i64;
+    let total = total_i64.max(0) as usize;
+    let mut manifest: Vec<serde_json::Value> = Vec::with_capacity(tracks.len());
+    let mut max_index: i64 = offset;
 
     for (i, (_track_id, _file_path, title, artist, album, duration_ms, artwork_id)) in
-        tracks.into_iter().enumerate().skip(offset).take(limit)
+        tracks.into_iter().enumerate()
     {
         manifest.push(serde_json::json!({
             "track_id": _track_id,
@@ -552,15 +552,15 @@ pub async fn sync_manifest_handler(
             "duration_ms": duration_ms,
             "artwork_id": if artwork_id.is_empty() { None } else { Some(artwork_id) },
         }));
-        max_index = (i as i64) + 1;
+        max_index = offset + (i as i64) + 1;
     }
 
-    let has_more = offset.saturating_add(manifest.len()) < total;
+    let has_more = (offset as usize).saturating_add(manifest.len()) < total;
     Ok(Json(serde_json::json!({
         "tracks": manifest,
         "total": total,
-        "limit": limit,
-        "offset": offset,
+        "limit": limit as usize,
+        "offset": offset as usize,
         "has_more": has_more,
         "cursor": max_index,
     })))
@@ -595,7 +595,9 @@ pub async fn sync_manifest_delta_handler(
             "sync module is disabled",
         ));
     }
-    let all = michi_db::get_all_tracks_manifest(&state.db)
+    let cursor = query.cursor.or(query.manifest_id).unwrap_or(0).max(0);
+    // TC02: SQL-bounded delta page (preserves frozen wire shape without loading entire catalog into RAM).
+    let (page_rows, total_count) = michi_db::get_tracks_manifest_paged(&state.db, 5000, cursor)
         .await
         .map_err(|e| {
             v1_error(
@@ -605,35 +607,27 @@ pub async fn sync_manifest_delta_handler(
             )
         })?;
 
-    let total_count = all.len() as i64;
-    let cursor = query.cursor.or(query.manifest_id).unwrap_or(0);
-
-    let mut added: Vec<DeltaEntry> = Vec::new();
-    for (i, (track_id, _file_path, title, artist, album, duration_ms, artwork_id)) in
-        all.into_iter().enumerate()
-    {
-        let idx = i as i64;
-        if idx >= cursor {
-            added.push(DeltaEntry {
-                track_id,
-                title,
-                artist,
-                album,
-                duration_ms,
-                artwork_id: if artwork_id.is_empty() {
-                    None
-                } else {
-                    Some(artwork_id)
-                },
-            });
-        }
+    let mut added: Vec<DeltaEntry> = Vec::with_capacity(page_rows.len());
+    for (track_id, _file_path, title, artist, album, duration_ms, artwork_id) in page_rows {
+        added.push(DeltaEntry {
+            track_id,
+            title,
+            artist,
+            album,
+            duration_ms,
+            artwork_id: if artwork_id.is_empty() {
+                None
+            } else {
+                Some(artwork_id)
+            },
+        });
     }
 
     let mut deleted: Vec<String> = Vec::new();
     let mut updated: Vec<String> = Vec::new();
     if let Some(since) = query.since.as_ref() {
         let changes = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT entity_id, action, created_at FROM change_journal WHERE created_at > ? ORDER BY created_at ASC LIMIT 500",
+            "SELECT entity_id, action, created_at FROM change_journal WHERE created_at > ? ORDER BY seq ASC LIMIT 500",
         )
         .bind(since)
         .fetch_all(&state.db)
