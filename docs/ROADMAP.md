@@ -25,98 +25,81 @@
 | **transcode** | `core` | 🟢 `stable` | On-demand transcoding to MP3/Ogg/Opus via FFmpeg |
 <!-- END GENERATED V1 FEATURE MATRIX -->
 
+This matrix is generated from `spec/v1/product-truth.json` by
+`scripts/generate_product_truth.py`. Edit the specification, not the table.
+
 # Roadmap
 
-## Phase 1: Server Base
-- [x] Rust workspace setup
-- [x] HTTP server with Axum
-- [x] Core models (Track, Album, Artist, etc.)
-- [x] Configuration from environment
-- [x] Health check endpoints
-- [x] Unit tests for core models
+Michi Micro Server has completed its foundational product work: library,
+streaming, playback, Link, AirCat, Sync, receivers, Hub backend, security and
+the WebUI are implemented. The remaining work is not a greenfield feature list;
+it is closure of interoperability, release, client-adoption and physical-
+validation gaps.
 
-## Phase 2: Scanner + SQLite
-- [x] SQLite database layer with migrations
-- [x] Metadata reading with Lofty
-- [x] Directory scanner (spawn_blocking)
-- [x] CRUD endpoints for library
-- [x] Library management (scan, stats, clear)
-- [x] Path traversal protection
-- [x] Multiple music paths support
-- [x] Integration tests for DB and API
+## Current focus
 
-## Phase 3: Streaming
-- [x] Audio streaming endpoint with Range Requests
-- [x] MIME type detection by file extension
-- [x] Async file I/O (tokio::fs)
-- [x] FFmpeg transcoding (experimental, requires ffmpeg on server)
-- [x] Cover art serving
-- [x] HLS VOD single-rendition streaming
-- [ ] Multi-bitrate adaptive ABR / DASH streaming (post-v1)
+### 1. Release truth and distribution
 
-## Phase 4: Web UI
-- [x] Built-in HTML interface (vanilla, no build step)
-- [x] Server status and library statistics
-- [x] Library scan with WebSocket progress
-- [x] Tracks, Albums, Artists tabs
-- [x] In-browser audio playback with volume control
-- [x] Search, pagination, queue
-- [x] Playlist management (CRUD, reorder, import/export, share)
-- [x] Play History with ListenBrainz scrobbling
-- [x] Offline tracks via IndexedDB
-- [x] PWA support (manifest, service worker)
-- [x] Dark/light theme
-- [x] Keyboard shortcuts
+- Align `Cargo.toml`, git tags, GitHub releases, GHCR tags, compose manifests,
+  CasaOS/ZimaOS metadata and `spec/v1/product-truth.json`.
+- Decide whether the rc.3/rc.4 source line is published, withdrawn or superseded.
+- Keep installation docs pinned only to tags whose availability is verified.
 
-## Phase 5: Authentication
-- [x] Session-based auth (Bearer token)
-- [x] Admin user from env vars
-- [x] Optional user registration
-- [x] Per-user playlists and history
-- [x] Login/logout UI
+### 2. Interoperability sign-off
 
-## Phase 6: M3U + Multi-room
-- [x] M3U import/export
-- [x] Multi-room playback sync (WebSocket peer-to-peer)
-- [x] Playback state push/pull
+- Close the cross-repository `pair_start_v1` decision. The endpoint exists, but
+  the capability flag must remain absent until the contract sign-off is complete.
+- Keep the frozen Michi Link contract as the source of truth; do not mutate it
+  unilaterally.
+- Reconcile the documented Link pin with the vendored submodule and
+  `crates/michi-link/src/version.rs`.
 
-## Phase 7: Home Assistant
-- [x] MQTT discovery (sensors + buttons)
-- [x] Play/pause/next controls via HA
-- [x] Now playing state publishing
+### 3. Physical and multiroom validation
 
-## Phase 8: Extras
-- [x] TUI client (michi-tui, ratatui)
-- [x] Swagger UI at /api/docs
-- [x] End-to-end tests (WebSocket, M3U, streaming)
-- [x] Debian packaging + systemd unit + install script
-- [x] Docker multi-arch build
-- [x] Michi Link v1 contract stabilized (+ docs/CLIENT_INTEGRATION_SPEC.md)
-- [x] Persistent server_id
-- [x] conservative feature flags for stable v1 integration
-- [x] Michi Music Player Python client (CLI + desktop PySide6 skeleton)
-- [x] GHCR publish CI (multi-arch amd64+arm64)
-- [x] Docker image published to ghcr.io
+- Qualify the receiver path on real ESP32-S3/PCM5122 hardware.
+- Measure synchronized multiroom clock behavior; until then, do not advertise
+  native receiver fanout as synchronized multiroom.
+- Keep `snapcast_available: false` in the rooms API until Snapcast availability
+  is real and tested.
 
-## Phase 9: Future
-- [ ] Mobile client (Michi Music Player)
-- [x] Podcast support (RSS feeds via michi-ingest)
-- [ ] HLS/DASH adaptive streaming
-- [x] Docker image on ghcr.io
-- [x] Multi-room dynamic room groups (Party/Relax/Custom)
-- [x] QR Code pairing for devices
-- [x] Broadcast & Cast proxy streaming
-- [x] Bookmark system
-- [x] Job queue with audit log
-- [x] Stream sources / Radio stations
-- [x] Mount guard monitoring
-- [x] i18n (9 idiomas)
-- [x] Identity: Ed25519 + AEAD encryption
-- [x] Setup wizard (onboard)
-- [x] mDNS device discovery (connect)
+### 4. Client adoption
 
-## Phase 10: Future
-- [ ] Mobile client (Michi Music Player)
-- [ ] HLS/DASH adaptive streaming
-- [ ] AI-powered recommendations
-- [ ] Lyrics integration
+- Complete Michi Hub adoption in Michi Music Mobile (cursors, AirCat push states,
+  grant UI and Sync DTOs).
+- Complete the Micro consumer in Michi Music Player.
+- Keep the backend, client and contract release notes in sync.
+
+### 5. Documentation and evidence
+
+- Keep `docs/API.md` aligned with the router, especially the v1 surface and the
+  legacy-only OpenAPI coverage.
+- Refresh WebUI captures for Now Playing and mobile from a clean isolated
+  instance without error toasts or TLS warnings.
+- Maintain the capability matrix, project status and release truth together.
+
+## Post-v1 and explicitly deferred
+
+| Item | State |
+| --- | --- |
+| Adaptive HLS / ABR / DASH | post-v1, unavailable |
+| Sample-perfect gapless playback | post-v1, unavailable |
+| Bit-perfect / hardware-DAC certification | not claimed |
+| Commercial streaming integrations | out of scope |
+| Video/media-server features | out of scope |
+| Michi Fortress / Michi Slap / Michi Account | not implemented in this server |
+
+## How to read maturity
+
+- **Stable** — implemented, exercised by the normal test/CI surface and intended
+  for current integrations.
+- **Beta** — implemented but still subject to contract, client or physical
+  validation. Do not treat as production-certified.
+- **Unavailable** — deliberately not implemented.
+- **Client integration pending** — server capability exists, but the client
+  screen or consumer is not complete.
+- **Physical validation pending** — simulator/lab evidence exists, hardware
+  evidence does not.
+- **Planned** — future work, not a current capability.
+
+Do not convert a lab result into a hardware claim, and do not convert a merged
+PR into a published release.

@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Documentation
+
+- Rebuilt `README.md` as a product-facing overview of Michi Micro Server, with
+  an equivalent Spanish `README.es.md`.
+- Added a central documentation index, real WebUI screenshots with provenance,
+  and refreshed architecture, API, Michi Link, project-status and roadmap
+  documents.
+- Reconciled release truth: the source tree is `1.0.0-rc.4`, while the latest
+  public GitHub release and verified GHCR tags are `1.0.0-rc.2`.
+- Documented AirCat `IMPORT_PENDING` semantics, `pair_start_v1` gating, Signal
+  Truth limits, multiroom/physical-validation boundaries and client-adoption
+  status without changing code or contracts.
+- Removed stale migration counts, embedded-WebUI descriptions and historical
+  phase checklists from current product documentation.
+
 ## [1.0.0-rc.4] - 2026-09-27
 
 ### Added

@@ -1,8 +1,13 @@
 # Michi Ecosystem — Source-Verified Compatibility Matrix (R1.7.2)
 
-> Grounded in direct audit on 2026-11-28 (frozen scope: `michi-micro-server`, `michi-link`, and read-only `michi-music-mobile`; Player, Stream, and Big Server are frozen out of R1.7.2 implementation scope):
+> **Historical record.** This matrix documents the R1.7.2 audit window
+> (2026-11-28). It is retained for traceability, not as a statement of the
+> current release, open PRs or current client adoption. See
+> [PROJECT_STATUS.md](PROJECT_STATUS.md) for the current status.
+
+> Grounded in direct audit on 2026-11-28 (frozen scope: `michi-micro-server`, `michi-link`, and read-only `michi-music-mobile`; Player, Stream, and Michi Music Server (historically `Michi Big Server`) are frozen out of R1.7.2 implementation scope):
 > - `pitydah/michi-link`: `main` @ `c21692c8a47e6d141df8d3a26fed619a1cc531ff` (CI `46214512743` **6/6 PASS** — `LINK_CONTRACT_LOCKED`)
-> - `pitydah/michi-micro-server`: `refactor/killcritic-interop-r1` (PR #26, open — R1.7.2 lockdown)
+> - `pitydah/michi-micro-server`: `refactor/killcritic-interop-r1` (historical R1.7.2 lockdown branch; not a current release or open-PR statement)
 > - `pitydah/michi-music-mobile`: `master` @ `f07e53e8e07d84e25cf63e962f837842ed6cd3c1` (LOTE 05 CI `46203961122` 9/9 PASS; LOTE 06 in progress by OpenCode, read-only)
 > - `pitydah/michi-music-player`, `pitydah/michi-music-stream`, `pitydah/michi-big-server`: excluded from R1.7.2 implementation scope (preserved read-only reference below).
 
@@ -16,7 +21,7 @@
 | **Michi Music Mobile** | `v1` | Ed25519/BLAKE3 (`ed25519-blake3-v1`) | `mobile_player`, `remote_controller`, `sync_client` | `mobile` | Listener (active surface lifecycle) | `NsdManager` (`_michi-link._tcp.`) | Home Enrollment + Mutual Auth (HTTPS/SPKI) + Legacy fallback | Client Member | No (never requires permanent HTTP server) | No |
 | **Michi Music Player** | `v1` | Ed25519/BLAKE3 (`michi_ecosystem`) | `desktop_player`, `library_master`, `sync_host` | `desktop` | Listener (`transport.py`) | Listener (`_michi-link._tcp.local`) | Bearer / Legacy Receiver Pairing; **Micro Home/AirCat consumer NOT yet wired** | Local Authority for Stream; **Micro enrollment pending** | Local desktop library | No |
 | **Michi Music Stream** | `v1-lite` (frozen) | Ed25519/BLAKE3 (`michi_identity` ESP-IDF) | `audio_receiver` (strictly single role) | `stream` | Signed Announce (`<= 1200B`, TTL 1) | `_michi-link._tcp.local` (`v1-lite` TXT) | `HOME_MEMBERSHIP` + `SERVER_CODE` pairing | Enrolled Receiver | **NO (strictly forbidden)** | **YES** |
-| **Michi Big Server** | Scaffold `v0.1.0` | None yet | Scaffold-only (not in `michi-link` v1 enum) | N/A | None | None | None | None | Scaffold (`library: false`) | No |
+| **Michi Music Server** (historically `Michi Big Server`) | Scaffold `v0.1.0` | None yet | Scaffold-only (not in `michi-link` v1 enum) | N/A | None | None | None | None | Scaffold (`library: false`) | No |
 
 ---
 
@@ -31,4 +36,4 @@
 | **Micro → Stream** | Whisker `v1-lite` signed discovery + `ScentStore` presence + `ReceiverRegistry` + Home Trust V2 mutual auth + revocation + receiver session create/heartbeat/Snapcast audio routing | Treating Stream as library host or full `v1` server | Receiver `v1-lite` (`1.0.0-alpha.5`) | `true_cross_repo_certification_test` (3/3 PASS against real `receiver_sim.py`) + `test_stream_contract_drift.py` (44/44 PASS) + `ci-snapserver-real` PASS. **Physical ESP32 E2E not run in R1.7.** | **`NETWORK_TESTED`** (Real Simulator) / **`NOT_RUN`** (`PHYSICAL_TESTED` ESP32) |
 | **Player → Stream** | ESP32 flashing/bootstrap, Home authority, discovery, receiver management (`stream_factory_orchestrator.py`, `stream_management_service.py`) | Handled natively in Player repo; not modified in R1.7 | Receiver `v1-lite` (`1.0.0-alpha.5`) | Audited read-only in `michi-music-player` & `michi-music-stream` | **`IMPLEMENTED`** *(external repos; not re-run in R1.7)* |
 | **Mobile → Stream** | Discovery of `michi-stream-*` as `audio_receiver` peers; indirect playback control via Micro Server output selection | Treating Stream as library server; AirCat transfers from Stream | Receiver `v1-lite` (`1.0.0-alpha.5`) | Contractually defined in `michi-link`; Mobile enforces receiver-only role guard | **`CONTRACT_TESTED`** / **`NOT_RUN`** (Physical) |
-| **Any → Big Server** | None (early scaffold `v0.1.0` without identity/discovery/library/auth) | All R1.7 interop flows | N/A | Read-only audit of `michi-big-server/server/src/api/server.rs` | **`NOT_APPLICABLE`** |
+| **Any → Michi Music Server** (historically `Michi Big Server`) | None (early scaffold `v0.1.0` without identity/discovery/library/auth) | All R1.7 interop flows | N/A | Read-only audit of `michi-big-server/server/src/api/server.rs` | **`NOT_APPLICABLE`** |

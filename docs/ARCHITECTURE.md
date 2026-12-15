@@ -1,168 +1,304 @@
 # Architecture
 
-Michi Micro Server is organized as a Rust workspace with a modular crate structure.
+Michi Micro Server is a Rust workspace built around one server binary, a
+framework-free domain layer and a set of focused infrastructure crates. The
+architecture optimizes for local-first operation, explicit state ownership and
+the ability to run headless on small hardware.
 
-## Workspace Layout
+> **Control ≠ Server ≠ Audio Endpoint.**
+>
+> Controllers request. Micro Server owns catalog, session and orchestration
+> state. Michi Music Stream reproduces audio.
 
-```
+## Workspace layout
+
+```text
 michi-micro-server/
 ├── apps/
-│   └── michi-server/          # Main binary
+│   └── michi-server/              # Binary: bootstrap, TLS, watchdog, shutdown
 ├── crates/
-│   ├── michi-core/            # Shared models and types
-│   ├── michi-api/             # HTTP routes (Axum), auth, v1 API, WebSocket
-│   ├── michi-config/          # Configuration from env vars, server_id
-│   ├── michi-db/              # SQLite database layer + 35 migrations
-│   ├── michi-metadata/        # Audio metadata reading (Lofty)
-│   ├── michi-scanner/         # Music library scanner
-│   ├── michi-streaming/       # Audio streaming (+ experimental transcoding)
-│   ├── michi-m3u/             # M3U playlist import/export
-│   ├── michi-sync/            # Multi-server sync (device pairing, jobs, playback state)
-│   ├── michi-homeassistant/   # Home Assistant MQTT integration
-│   ├── michi-tui/             # Terminal UI client (ratatui)
-│   ├── michi-client/          # Client SDK for connecting to Michi servers
-│   ├── michi-opensubsonic/    # OpenSubsonic (Subsonic API) compatibility
-│   ├── michi-rooms/           # Snapcast multi-room integration
-│   ├── michi-link/            # Device linking: tokens, pairing codes, permissions
-│   ├── michi-receivers/       # Receiver adapter trait and client (Chromecast, etc.)
-│   ├── michi-security/        # Rate limiting, input validation, idempotency
-│   ├── michi-ingest/          # Universal stream ingest (radio, podcast, HLS) + SSRF protection
-│   ├── michi-identity/        # Cryptographic identity (Ed25519 keypair, AEAD encryption)
-│   ├── michi-connect/         # Multi-layer discovery: mDNS, QR codes, dynamic CORS
-│   └── michi-onboard/         # First-time setup wizard
-├── docs/                      # Documentation + MICHI_LINK.md
-├── deploy/                    # Systemd + Debian packaging
+│   ├── michi-core/                # Domain models and targets
+│   ├── michi-api/                 # Axum HTTP/WS/SSE, WebUI static assets
+│   ├── michi-config/              # Environment config, server_id
+│   ├── michi-db/                  # SQLite pool and in-code migrations
+│   ├── michi-metadata/            # Lofty metadata and artwork extraction
+│   ├── michi-scanner/             # Recursive scan, watcher, content hashing
+│   ├── michi-streaming/           # Range math, transcode/HLS decisions
+│   ├── michi-m3u/                 # M3U/CUE parsing and serialization
+│   ├── michi-sync/                # Peer sync, uploads, playback state
+│   ├── michi-homeassistant/       # MQTT discovery and state bridge
+│   ├── michi-tui/                 # Terminal client (ratatui)
+│   ├── michi-client/              # HTTP client SDK
+│   ├── michi-opensubsonic/        # OpenSubsonic JSON subset
+│   ├── michi-rooms/               # Snapcast room/client/group model
+│   ├── michi-link/                # Link protocol, roles, events, tokens
+│   ├── michi-receivers/           # Receiver sessions, authority, PawPass
+│   ├── michi-security/            # Rate limiting, idempotency, validation
+│   ├── michi-ingest/              # URL/stream ingest, RSS, SSRF guard
+│   ├── michi-connect/             # Whisker/mDNS discovery, Scent presence
+│   ├── michi-onboard/             # First-run setup wizard
+│   └── michi-playback/            # Autonomous playback engine
+├── vendor/
+│   └── michi-link/
+│       └── crates/michi-identity/ # Canonical identity contract (excluded)
+├── docs/
 ├── Dockerfile
-├── docker-compose.yml
-├── Makefile
-└── casaos/                    # CasaOS metadata
+└── docker-compose.yml
 ```
 
-## Design Principles
+The workspace has 21 library crates plus the `michi-server` binary. The canonical
+identity crate is vendored from Michi Link and intentionally excluded from the
+workspace (`Cargo.toml`). It is the cryptographic contract authority; the local
+`michi-link` crate is the protocol/authorization layer built on top of it.
 
-- **Separation of concerns**: Each crate has a single responsibility.
-- **Extensibility**: Future features are isolated in their own crates.
-- **Error handling**: All fallible operations return typed errors via `thiserror`.
-- **Observability**: All internal logging uses `tracing`.
-- **Configuration**: Environment-driven configuration with sensible defaults.
+## Layering
 
-## Crate Descriptions
+```mermaid
+flowchart TB
+    subgraph Interface["Interface layer"]
+        API["michi-api\nAxum HTTP / WS / SSE / WebUI"]
+        TUI["michi-tui"]
+        OS["michi-opensubsonic"]
+        HA["michi-homeassistant"]
+    end
 
-### michi-core
-Contains all shared data types: `Track`, `AudioFormat`, `AudioMetadata`,
-`LibraryStats`, `TrackUpdate`. These models are designed to be compatible
-with Michi Music Player for integration via Michi Link.
+    subgraph Contract["Contract and domain"]
+        Link["michi-link\nroles · events · tokens"]
+        Identity["michi-identity\nEd25519 · Michi ID · Home"]
+        Core["michi-core\nmodels · targets · zones"]
+    end
 
-Key utility functions:
-- `track_id_from_path()` — generates UUID v5 from a normalized full file path (legacy fallback)
-- `track_id_from_library_path()` — generates UUID v5 from the **relative** path
-  within the music library. This makes IDs stable across different mount points
-  (e.g., `/music` vs `/mnt/music`) as long as the relative path is the same.
-- `is_path_inside_library()` — canonicalizes both paths and validates that a file
-  resides within the library root. Prevents path traversal attacks.
-  Returns a `Result<bool, PathError>` with typed errors.
-- `PathError` — typed error enum for path resolution failures (`CannotCanonicalizeRoot`, `CannotCanonicalizeFile`).
-- `AudioFormat` — `#[non_exhaustive]` enum allowing new formats to be added without breaking changes. Implements `Display` and `FromStr`.
+    subgraph Orchestration["Orchestration"]
+        Playback["michi-playback"]
+        Receivers["michi-receivers"]
+        Rooms["michi-rooms"]
+        Sync["michi-sync"]
+    end
 
-### michi-api
-Axum-based HTTP router. Defines all endpoints and handlers. Receives shared state (Config).
+    subgraph Infrastructure["Infrastructure"]
+        DB["michi-db\nSQLite · migrations"]
+        Scanner["michi-scanner"]
+        Streaming["michi-streaming"]
+        Security["michi-security"]
+        Connect["michi-connect\ndiscovery · Scent"]
+        Ingest["michi-ingest"]
+        Config["michi-config"]
+        Metadata["michi-metadata"]
+        M3U["michi-m3u"]
+        Onboard["michi-onboard"]
+        Client["michi-client"]
+    end
 
-Serves both JSON API endpoints (`/api/*`) and the Web UI at `GET /`. The Web UI is a self-contained HTML page with embedded CSS and vanilla JavaScript that consumes the API endpoints.
-
-### michi-config
-Reads configuration from environment variables with defaults suitable for containerized deployment.
-
-### michi-db
-SQLite database layer using SQLx. Handles connection pooling and schema migrations (35 migrations covering users, playlists, play history, sync devices, pairing tokens, players, queues, track metadata, link devices, receivers, playback sessions, content hashing, and more).
-
-### michi-metadata
-Audio metadata extraction using the Lofty crate. Parses tags and audio properties from music files.
-
-### michi-scanner
-Recursively scans directories for audio files, reads metadata, and builds a track database. 
-
-Key behaviors:
-- IDs are generated from the **relative path** within the library root via `track_id_from_library_path()`, ensuring stable IDs across mount points.
-- Symlinks are **skipped** to prevent accidental traversal outside the library.
-- Unreadable/corrupt files do not stop the scan; a warning is logged and the file is still registered with unknown metadata.
-- Only supported audio extensions are processed (mp3, flac, ogg, opus, aac, m4a, wav, aiff, aif, dsf, dff).
-- Blocking I/O runs inside `tokio::task::spawn_blocking` to avoid blocking the async runtime.
-
-### michi-streaming
-Audio streaming with HTTP Range Request support. Provides:
-- `parse_range()` — parses `Range` headers into start/end byte offsets
-- `validate_track_path()` — canonicalizes paths and prevents directory traversal
-- `open_track_file_async()` — resolves a track's file path and opens it for async reading
-- `mime_type_for_ext()` — maps file extensions to audio MIME types
-
-The crate is consumed by `michi-api` handlers and calls `michi-db` to look up tracks. It intentionally contains no HTTP or database logic — only file I/O and range math.
-
-### michi-m3u
-M3U playlist import and export. Converts between M3U file format and the internal playlist database representation.
-
-### michi-sync
-Multi-server synchronization layer. Handles device pairing, sync job creation and execution, and playback state replication across linked servers.
-
-### michi-homeassistant
-Home Assistant integration via MQTT discovery and state reporting. Publishes sensor states (now playing, player status, track count) and accepts playback commands.
-
-### michi-tui
-Terminal UI client built with ratatui. Provides a text-based interface for browsing and controlling playback.
-
-### michi-client
-Client SDK for connecting to Michi servers. Provides `MichiClient` with connection state management, server feature detection, and a typed client error type.
-
-### michi-opensubsonic
-OpenSubsonic / Subsonic API compatibility layer. Implements the Subsonic REST API endpoints for interoperability with third-party clients (DSub, Ultrasonic, etc.).
-
-### michi-rooms
-Snapcast multi-room audio integration. Manages rooms, clients, and groups via Snapcast's JSON-RPC interface for synchronized multi-room playback.
-
-### michi-link
-Device linking and authorization. Provides token-based device authentication, 6-digit pairing codes, permission models, and version tracking for client-server connections.
-
-### michi-receivers
-Receiver abstraction layer. Defines the `ReceiverAdapter` trait with capabilities, play/pause/stop control, volume, and position tracking. Includes a `ReceiverClient` and session manager for receiver-based playback.
-
-### michi-security
-Security middleware layer. Provides IP-based rate limiting, idempotency keys for mutation safety, and input validation guards for API endpoints.
-
-### michi-ingest
-Universal stream ingest pipeline. Sniffs URLs to detect stream type (radio, podcast, direct file, HLS). Includes SSRF protection that blocks private/reserved IP ranges. Supports RSS/Atom podcast feed parsing with episode extraction.
-
-### michi-identity
-Cryptographic identity system. On first run, generates an Ed25519 keypair persisted to disk encrypted with ChaCha20-Poly1305 AEAD. The encryption key is derived from blake3(hostname + salt) so a copied identity file is not usable on another machine.
-
-### michi-connect
-Multi-layer server discovery and connection. Provides mDNS announcement of the server as `_michi._tcp`, QR code-based connection links (`michi://connect?id=...`), and dynamic CORS based on signed tokens.
-
-## Web UI
-
-The Web UI is a self-contained HTML page with embedded CSS and vanilla JavaScript served at `GET /`. It consumes the JSON API endpoints directly:
-- `/api/status` — Server health and version
-- `/api/library/stats` — Track/album/artist counts
-- `/api/tracks` — Full track listing (supports `?limit=&offset=` for pagination)
-- `/api/search?q=` — Case-insensitive search across title, artist, album, album_artist, format
-- `/api/stream/:id` — Audio playback with `<audio>` element
-- `/api/library/scan` — Trigger library rescan
-- `/api/library/tracks` — Clear library (with DELETE + confirm dialog)
-
-## Data Flow
-
-```
-Config (env) → main.rs → Router (michi-api)
-                                  ↓
-                           HTTP Request
-                                  ↓
-                           Handler → Response
+    Interface --> Contract
+    Interface --> Orchestration
+    Orchestration --> Contract
+    Orchestration --> Infrastructure
+    Contract --> Core
 ```
 
-When scanning:
-```
-Scanner → Metadata Reader → Database
+Dependency rules:
+
+1. `michi-core` must not depend on Axum, SQLx or any interface crate.
+2. `michi-link` defines the interoperability contract and token/permission
+   model; it does not own HTTP handlers.
+3. `michi-receivers` owns endpoint orchestration and transport abstractions; it
+   does not contain UI or library logic.
+4. `michi-api` is a transport/router layer that composes the domain and
+   infrastructure crates.
+5. `michi-identity` is the vendored contract authority and must not be forked
+   into a second identity implementation.
+
+## Crate responsibilities
+
+| Crate | Responsibility | Key modules / types |
+| --- | --- | --- |
+| `michi-core` | Framework-free domain model and DTOs | `Track`, `PlaybackChain`, `PlaybackTarget`, `AudioEndpoint`, `Zone`, `LibrarySource`, `ResourceProfile`, stable track IDs |
+| `michi-config` | Environment-driven configuration and persistent `server_id` | `Config`, `UiConfig`, `load_or_create_server_id` |
+| `michi-db` | SQLite/SQLx pool, schema and migrations | `init_pool_with_size`, `run_migrations`, in-code migration set, durability helpers |
+| `michi-metadata` | Tag and artwork extraction | `read_metadata`, `read_metadata_safe`, `extract_artwork` |
+| `michi-scanner` | Library scan, watcher and content hashing | `scan_single_file`, `ScanResult`, filesystem watcher |
+| `michi-streaming` | Range math, path validation, transcode/HLS decisions | `parse_range`, `validate_track_path`, `resolve_stream_decision` |
+| `michi-m3u` | M3U/CUE import and export | `parse_m3u`, `serialize_m3u`, `parse_cue` |
+| `michi-sync` | Peer state, manifests, uploads and playback transfer payloads | `SyncManager`, `SyncMessage`, `PlaybackState`, `playback_transfer`, `content_identity` |
+| `michi-homeassistant` | MQTT discovery, state publishing and command handling | `run`, `HaRuntimeStatus`, `MqttAckTracker` |
+| `michi-tui` | Terminal client | `api`, `app`, `ui` |
+| `michi-client` | Reusable HTTP client SDK | `MichiClient`, `ConnectionState`, `ClientError` |
+| `michi-opensubsonic` | OpenSubsonic JSON-only adapter | `router`, `OsAppState`, `ScanStatusProvider` |
+| `michi-rooms` | Snapcast room/client/group model | `Room`, `SnapClient`, `parse_groups_from_value` |
+| `michi-link` | Link protocol contract, roles, events, tokens and permissions | `TokenStore`, `DevicePermissions`, `ServerRole`, `LinkEvent` |
+| `michi-receivers` | Receiver discovery bridge, pairing, sessions, authority and PawPass | `ReceiverAdapter`, `ReceiverSessionManager`, authority client, session supervisor |
+| `michi-security` | Rate limiting, idempotency and validation | `SecurityConfig`, `SecurityState`, `IdempotencyStore` |
+| `michi-ingest` | URL/stream sniffing, RSS, SSRF guard | `validate_url_and_resolve`, `parse_rss_episodes`, `StreamType` |
+| `michi-connect` | Whisker/mDNS discovery and verified presence | `MichiConnect`, `ScentStore`, `WhiskerDiscoveryListener`, `MdnsResolver` |
+| `michi-onboard` | First-run setup wizard | `SetupStep`, `SetupStatus`, `discover_music_paths_wrapper` |
+| `michi-playback` | Autonomous playback engine | `PlaybackEngine`, `PlaybackEngineHandle`, decoder/resolver/sink |
+| `michi-server` | Binary bootstrap, TLS, watchdog and shutdown | `Watchdog`, `WorkerState`, `async_main` |
+| `michi-identity` (vendored) | Canonical Ed25519/Michi ID/Home contract | `IdentityManager`, `HomeRootAuthority`, `PairingRegistry`, `DiscoveryEngine` |
+
+`michi-db` uses in-code SQL migrations; there is no separate `migrations/`
+directory. Migration numbers are implementation details and are not repeated in
+public documentation.
+
+## State authorities
+
+| State | Authority | Persistence |
+| --- | --- | --- |
+| Library catalog | `michi-scanner` + `michi-db` | SQLite |
+| Queue and current item | Queue coordinator with server boot identity and idempotent commits | SQLite + in-memory projection |
+| Playback truth | Single-writer playback projection coordinator | In-memory engine reconciled into SQLite session state |
+| Identity and Home trust | `HomeRootAuthority` and vendored identity manager | `/config` key material |
+| Pairing sessions | Link pairing registry | RAM only, bounded |
+| Discovery presence | Scent store | RAM only, with expiry |
+| Sync uploads | `michi-sync` finalization lease and recovery | SQLite + cache staging |
+| AirCat push | Durable journal | SQLite + staging + published file |
+| Pending playback transfer | PawPass coordinator | RAM only, bounded TTL |
+
+Rules:
+
+- Do not derive playback truth from a successful socket write. A receiver is
+  playing only when the session, authority, heartbeat and transport evidence
+  agree.
+- Do not reconstruct receiver capabilities with invented defaults after a
+  restart. Persist the last verified evidence, mark it stale and revalidate.
+- Do not silently regenerate the Home root key. Missing key material is a
+  fatal, explicit condition.
+- Do not key persistent credentials by URL alone; use the stable Michi ID and
+  update the endpoint after verified discovery.
+
+## Concurrency and events
+
+- Tokio multi-thread runtime sized by the configured resource profile.
+- `broadcast` channels for server events and sync messages.
+- WebSocket at `/api/v1/events` and SSE at `/api/v1/events/sse`; legacy
+  `/api/ws` remains for older clients.
+- A cancellation tree (`shutdown_token`, per-module tokens, job tokens and
+  task handles) owns background work. Shutdown cancels and joins discovery,
+  heartbeat, session and transfer workers.
+- Per-module transition mutexes and a global-to-principal publication lock
+  order protect state transitions.
+- The server watchdog runs on a fixed tick and reports hung workers instead of
+  blocking request handling.
+- Mutating playback, queue and playlist operations require idempotency keys.
+
+## Session lifecycle and recovery
+
+**Playback.** The playback engine resolves a track to an output target, drives
+a decoder and writes to the selected sink. The queue coordinator commits queue
+mutations idempotently and rehydrates the queue on boot, degrading explicitly
+when persisted state cannot be reconciled.
+
+**Receivers.** A receiver session is created only after discovery/identity
+verification and capability negotiation. A heartbeat supervisor classifies
+terminal authority/session errors as immediate teardown and transient errors as
+bounded retries. Session loss stops the transport, marks the sink unhealthy and
+updates the playback projection; it never leaves a zombie "playing" state.
+
+**Transfers.** Sync uploads use a finalization lease and recover incomplete
+staging on startup. AirCat uses a durable journal (`INTENT` → `PUBLISHED_FILE` →
+`INDEXED`) and reconciles it on boot. A staged AirCat file that cannot be
+published on a read-only library root remains `IMPORT_PENDING`; it is not
+reported as indexed.
+
+**Discovery.** Whisker announcements are verified (signature, timestamp, nonce,
+role/profile) before entering the Scent store. mDNS resolves endpoints; it does
+not establish identity. Presence expires after the canonical window and never
+deletes pairing credentials.
+
+## Security architecture
+
+- Ed25519 identity, Michi ID and signed presence.
+- Argon2 password hashing for local users.
+- TLS listener and SPKI pinning for Home/AirCat transport. Home and strict
+  AirCat routes fail closed when TLS is unavailable.
+- Bearer-token sessions, refresh tokens and revocation.
+- Typed ACL scopes, presets and per-resource allowlists. Unmapped routes are
+  denied by default; ACL store failures return an error rather than opening
+  access.
+- Permission requests, approval flows and grant revision conflicts.
+- Rate limiting, bounded request bodies, idempotency keys and route-level
+  authorization.
+- SSRF protection for outbound ingest: private/link-local/ULA/IPv4-mapped
+  ranges rejected, DNS pinned per hop and redirects handled explicitly.
+- Audit log for security-relevant actions.
+
+The API has three distinct trust surfaces: public discovery/health, authenticated
+`/api/v1`, and legacy `/api/*` compatibility routes. They do not share the same
+authorization rules; see [API.md](API.md).
+
+## Data flows
+
+### Scan
+
+```text
+Library roots → scanner → metadata (Lofty) → SQLite catalog
+                              └→ artwork cache
 ```
 
-When streaming:
+### Direct stream
+
+```text
+Client → /api/v1/stream/:id → catalog lookup → path validation
+       → Range resolution → file I/O → HTTP 200/206/416
 ```
-Client → /api/stream/:id → michi-api handler → michi-db (lookup) → michi-streaming (file I/O) → Response
+
+### Transcode / HLS VOD
+
+```text
+Client → stream decision → FFmpeg plan → segmented/transcoded output
 ```
+
+### Playback
+
+```text
+Controller → playback/queue API → playback engine → output resolver
+                                             ├→ browser stream
+                                             ├→ receiver session → RTP
+                                             └→ room/chain fanout
+```
+
+### AirCat Push
+
+```text
+Propose → ADMITTED → RECEIVING (staging) → VERIFIED (size+SHA-256+audio probe)
+        → COMMITTING (journal) → PUBLISHED | IMPORT_PENDING
+```
+
+### Sync
+
+```text
+Manifest exchange → chunk upload → SHA-256 verification → finalization
+                  → state reconciliation (Lamport/epoch)
+```
+
+### Discovery
+
+```text
+Whisker signed announce → signature/nonce/freshness verification → Scent
+mDNS resolution → endpoint candidates → /server/info identity check → trusted URL
+```
+
+## WebUI architecture
+
+The WebUI is served by `michi-api` from `crates/michi-api/static/`:
+
+```text
+index.html
+styles.css
+app.js
+i18n/{en,es,pt,de,fr,it,ru,zh,ja}.json
+assets/ (logo, hero cat, PWA icons, Fluent icons)
+```
+
+It is a static single-page application with no separate build step. The server
+provides cache-busted asset URLs and ETags. The UI consumes `/api/v1` for
+authenticated operations and the public health/discovery endpoints for
+bootstrap.
+
+## Related documents
+
+- [Architecture boundaries](ARCHITECTURE_BOUNDARIES.md)
+- [State authority](STATE_AUTHORITY.md)
+- [Distributed playback](DISTRIBUTED_PLAYBACK_BIBLE.md)
+- [Autonomous playback](AUTONOMOUS_PLAYBACK.md)
+- [API reference](API.md)
+- [Michi Link](MICHI_LINK.md)
