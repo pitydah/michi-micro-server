@@ -586,11 +586,13 @@ function renderQueue(items,currentIndex){
   const clearBtn=$('#qh-queue-clear-btn');if(clearBtn)clearBtn.hidden=!Array.isArray(items)||!items.length||AuthSession.state!=='authenticated';
   const focused=c.contains(document.activeElement)?document.activeElement?.dataset?.qhQueueKey:null;
   c.replaceChildren();if(!Array.isArray(items)||!items.length){qhQueueMessage('queue_empty');return;}
-  items.forEach((item,idx)=>{const id=mode==='browser'?item.id:item.track_id, key=(mode==='browser'?idx+':'+id:item.id);const row=document.createElement('div');row.className='queue-item qh-queue-row'+(idx===currentIndex?' active':'');
+  items.forEach((item,idx)=>{const id=mode==='browser'?item.id:item.track_id, key=(mode==='browser'?idx+':'+id:item.id);const isUpNext=Number.isSafeInteger(currentIndex)&&currentIndex>=0&&idx===currentIndex+1;const row=document.createElement('div');row.className='queue-item qh-queue-row'+(idx===currentIndex?' active':'')+(isUpNext?' qh-queue-next':'');
+    const num=document.createElement('span');num.className='qh-queue-index';num.setAttribute('aria-hidden','true');num.textContent=String(idx+1).padStart(2,'0');
     const info=document.createElement('div');info.className='qh-queue-info';
     const name=document.createElement('span');name.className='qh-queue-name';name.textContent=qhQueueTrackName(item,mode);info.append(name);
     if(idx===currentIndex){row.setAttribute('aria-current','true');const state=document.createElement('small');state.textContent=t('qh.queue.current');state.className='qh-queue-current';info.append(state);}
-    row.append(info);
+    else if(isUpNext){const nextPill=document.createElement('small');nextPill.textContent=t('qh.history.next');nextPill.className='qh-queue-next-pill';info.append(nextPill);}
+    row.append(num,info);
     const hasIcon=typeof fluentIcon==='function';
     const ctrls=document.createElement('div');ctrls.className='qh-queue-actions';
     const up=document.createElement('button');up.type='button';up.className='btn btn-ghost qh-queue-move';up.disabled=idx===0;if(hasIcon){up.innerHTML=fluentIcon('arrow-down');up.firstElementChild?.classList.add('qh-icon-flip-y');}else up.textContent='^';up.setAttribute('aria-label',t('qh.queue.move_up')+': '+name.textContent);up.title=t('qh.queue.move_up');
