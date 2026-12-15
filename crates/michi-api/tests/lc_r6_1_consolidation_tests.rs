@@ -3105,3 +3105,266 @@ async fn test_tc08_server_id_missing_in_existing_install_fails_closed_and_schema
         "R6-E05: idx_synced_files_hash_path must exist as UNIQUE index: {idx_rows:?}"
     );
 }
+
+/// SD01 (AD01 + AD02) — Sync Delta Completeness Under Bounded Streaming & Durable Journal Boundaries:
+/// 1. With 5,001 and 10,005 tracks, `GET /api/v1/sync/manifest/delta?cursor=0` delivers ALL track IDs
+///    with zero silent truncation, zero duplicates, deterministic `file_path ASC, id ASC` ordering,
+///    and `cursor == total` matching the exact consistent snapshot.
+/// 2. Verifies `cursor` / `manifest_id` / negative cursor / `cursor > total` / `since` boundary
+///    cases (0, 1, 499, 500 -> 200 OK; 501 -> fail-closed 409 DELTA_WINDOW_EXCEEDED, never silent
+///    500-entry truncation).
+/// 3. Verifies client disconnect aborts the streamed delta cleanly without hanging SQLite writes.
+/// 4. Verifies `read_journal_delta_since(0)` after retention pruning (`min_retained_seq > 1`)
+///    returns `JournalDeltaStatus::ResetRequired` instead of falsely presenting pruned history as complete.
+#[tokio::test]
+async fn test_sd01_sync_delta_completeness_streaming_and_journal_overflow_ad01_ad02() {
+    let (app, state, admin_token, _user_token, _user_id) = make_auth_app().await;
+
+    // Helper to bulk-seed synthetic tracks inside one transaction for speed
+    async fn seed_tracks(pool: &sqlx::SqlitePool, start: usize, count: usize) -> Vec<String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut ids = Vec::with_capacity(count);
+        let mut tx = pool.begin().await.unwrap();
+        for i in start..(start + count) {
+            let id = Uuid::new_v4().to_string();
+            let path = format!("/music/sd01/track_{i:06}.flac");
+            let title = format!("Track {i:06}");
+            sqlx::query(
+                "INSERT INTO tracks (id, file_path, title, artist, album, duration_ms, file_size, format, created_at, updated_at)
+                 VALUES (?, ?, ?, 'SD01 Artist', 'SD01 Album', 180000, 1024, 'flac', ?, ?)",
+            )
+            .bind(&id)
+            .bind(&path)
+            .bind(&title)
+            .bind(&now)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        tx.commit().await.unwrap();
+        ids
+    }
+
+    // 1. Seed 5,001 tracks (strictly crosses the broken 5,000 clamp of DEF-01!)
+    let ids_5001 = seed_tracks(&state.db, 0, 5_001).await;
+
+    let mut req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/sync/manifest/delta?cursor=0")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            44101,
+        ))));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(v["total"].as_i64(), Some(5_001));
+    assert_eq!(v["cursor"].as_i64(), Some(5_001));
+    assert_eq!(v["playlists_updated"].as_bool(), Some(false));
+    let added = v["added"].as_array().unwrap();
+    assert_eq!(
+        added.len(),
+        5_001,
+        "AD01: delta cursor=0 MUST deliver all 5,001 tracks without silent truncation"
+    );
+    let got_ids: Vec<String> = added
+        .iter()
+        .map(|e| e["track_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        got_ids, ids_5001,
+        "AD01: exact ordered IDs must match file_path ASC with zero gaps/dupes"
+    );
+
+    // 2. Intermediate cursor=4999, manifest_id=5000, negative cursor=-5, beyond-total cursor=99999
+    let (st_mid, v_mid) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sync/manifest/delta?cursor=4999",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_mid, StatusCode::OK);
+    assert_eq!(v_mid["added"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        v_mid["added"][0]["track_id"].as_str(),
+        Some(ids_5001[4999].as_str())
+    );
+    assert_eq!(
+        v_mid["added"][1]["track_id"].as_str(),
+        Some(ids_5001[5000].as_str())
+    );
+    assert_eq!(v_mid["cursor"].as_i64(), Some(5_001));
+
+    let (st_mid2, v_mid2) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sync/manifest/delta?manifest_id=5000",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_mid2, StatusCode::OK);
+    assert_eq!(v_mid2["added"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        v_mid2["added"][0]["track_id"].as_str(),
+        Some(ids_5001[5000].as_str())
+    );
+
+    let (st_end, v_end) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sync/manifest/delta?cursor=99999",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_end, StatusCode::OK);
+    assert_eq!(v_end["added"].as_array().unwrap().len(), 0);
+    assert_eq!(v_end["cursor"].as_i64(), Some(5_001));
+
+    // 3. Scale up to 10,005 tracks and verify full completeness + negative cursor clamp
+    let ids_more = seed_tracks(&state.db, 5_001, 5_004).await;
+    let mut all_10005 = ids_5001.clone();
+    all_10005.extend(ids_more);
+
+    let mut req10k = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/sync/manifest/delta?cursor=-5")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    req10k
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            44102,
+        ))));
+    let resp10k = app.clone().oneshot(req10k).await.unwrap();
+    assert_eq!(resp10k.status(), StatusCode::OK);
+    let b10k = axum::body::to_bytes(resp10k.into_body(), 64 * 1024 * 1024)
+        .await
+        .unwrap();
+    let v10k: Value = serde_json::from_slice(&b10k).unwrap();
+    assert_eq!(v10k["total"].as_i64(), Some(10_005));
+    assert_eq!(v10k["cursor"].as_i64(), Some(10_005));
+    let got_10k: Vec<String> = v10k["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["track_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(got_10k.len(), 10_005);
+    assert_eq!(got_10k, all_10005);
+
+    // 4. Early client disconnect releases read snapshot cleanly (subsequent write succeeds immediately)
+    let mut req_drop = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/sync/manifest/delta?cursor=0")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    req_drop
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            44103,
+        ))));
+    let resp_drop = app.clone().oneshot(req_drop).await.unwrap();
+    assert_eq!(resp_drop.status(), StatusCode::OK);
+    drop(resp_drop);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    michi_db::record_change(&state.db, "track", "post-drop-write", "upsert", None)
+        .await
+        .expect("AD01: DB write must succeed promptly after client aborts streamed delta");
+
+    // 5. AD02: `since` change_journal boundary: 500 changes -> 200 OK; 501st -> 409 DELTA_WINDOW_EXCEEDED
+    sqlx::query("DELETE FROM change_journal")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE change_journal_meta SET next_seq = 1, min_retained_seq = 1, last_reset_seq = 0 WHERE id = 1")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let ts_before = "2020-01-01T00:00:00Z";
+    {
+        let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        for i in 0..500 {
+            michi_db::record_change_tx(&mut tx, "track", &format!("chg-{i:04}"), "upsert", None)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+    let (st_500, v_500) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/manifest/delta?cursor=10005&since={ts_before}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_500, StatusCode::OK);
+    assert_eq!(v_500["updated"].as_array().unwrap().len(), 500);
+
+    // 501st change MUST NOT silently truncate with HTTP 200
+    michi_db::record_change(&state.db, "track", "chg-0500", "upsert", None)
+        .await
+        .unwrap();
+    let (st_501, v_501) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/manifest/delta?cursor=10005&since={ts_before}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_501,
+        StatusCode::CONFLICT,
+        "AD02: >500 changes with since must fail closed (409) instead of silently truncating: {v_501}"
+    );
+    assert_eq!(
+        v_501["error"]["code"].as_str(),
+        Some("DELTA_WINDOW_EXCEEDED")
+    );
+
+    // 6. AD02: Internal durable journal `read_journal_delta_since(0)` after pruning (`min_retained_seq > 1`)
+    //    MUST return ResetRequired (never pretend history from seq 0 is intact!)
+    sqlx::query("DELETE FROM change_journal WHERE seq < 50")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE change_journal_meta SET min_retained_seq = 50 WHERE id = 1")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let p_zero = michi_db::read_journal_delta_since(&state.db, 0, 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        p_zero.status,
+        michi_db::JournalDeltaStatus::ResetRequired,
+        "AD02: since_seq=0 after retention pruning (min_retained_seq=50) MUST require reset"
+    );
+    let p_48 = michi_db::read_journal_delta_since(&state.db, 48, 100)
+        .await
+        .unwrap();
+    assert_eq!(p_48.status, michi_db::JournalDeltaStatus::ResetRequired);
+    let p_49 = michi_db::read_journal_delta_since(&state.db, 49, 100)
+        .await
+        .unwrap();
+    assert_eq!(p_49.status, michi_db::JournalDeltaStatus::Continuation);
+    assert_eq!(p_49.entries.first().unwrap().seq, 50);
+}

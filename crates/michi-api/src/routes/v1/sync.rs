@@ -587,7 +587,11 @@ pub struct DeltaEntry {
 pub async fn sync_manifest_delta_handler(
     State(state): State<AppState>,
     Query(query): Query<DeltaQuery>,
-) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<axum::response::Response, (StatusCode, Json<serde_json::Value>)> {
+    use axum::body::{Body, Bytes};
+    use axum::http::header;
+    use axum::response::IntoResponse;
+
     if state.disabled_modules.read().await.contains("sync") {
         return Err(v1_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -596,8 +600,20 @@ pub async fn sync_manifest_delta_handler(
         ));
     }
     let cursor = query.cursor.or(query.manifest_id).unwrap_or(0).max(0);
-    // TC02: SQL-bounded delta page (preserves frozen wire shape without loading entire catalog into RAM).
-    let (page_rows, total_count) = michi_db::get_tracks_manifest_paged(&state.db, 5000, cursor)
+
+    // SD01 (DEF-01 / DEF-02): Hold a single consistent SQLite read snapshot across total_count,
+    // change_journal, and streamed keyset batches of 500 tracks so large catalogs (>5,000 tracks)
+    // deliver 100% complete results with bounded memory and zero silent truncation.
+    let mut tx = state.db.begin().await.map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &e.to_string(),
+        )
+    })?;
+
+    let total_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
             v1_error(
@@ -606,31 +622,17 @@ pub async fn sync_manifest_delta_handler(
                 &e.to_string(),
             )
         })?;
-
-    let mut added: Vec<DeltaEntry> = Vec::with_capacity(page_rows.len());
-    for (track_id, _file_path, title, artist, album, duration_ms, artwork_id) in page_rows {
-        added.push(DeltaEntry {
-            track_id,
-            title,
-            artist,
-            album,
-            duration_ms,
-            artwork_id: if artwork_id.is_empty() {
-                None
-            } else {
-                Some(artwork_id)
-            },
-        });
-    }
 
     let mut deleted: Vec<String> = Vec::new();
     let mut updated: Vec<String> = Vec::new();
     if let Some(since) = query.since.as_ref() {
+        const MAX_SINCE_CHANGES: usize = 500;
         let changes = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT entity_id, action, created_at FROM change_journal WHERE created_at > ? ORDER BY seq ASC LIMIT 500",
+            "SELECT entity_id, action, created_at FROM change_journal WHERE created_at > ? ORDER BY seq ASC LIMIT ?",
         )
         .bind(since)
-        .fetch_all(&state.db)
+        .bind((MAX_SINCE_CHANGES + 1) as i64)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| {
             v1_error(
@@ -639,6 +641,15 @@ pub async fn sync_manifest_delta_handler(
                 &e.to_string(),
             )
         })?;
+
+        if changes.len() > MAX_SINCE_CHANGES {
+            let _ = tx.rollback().await;
+            return Err(v1_error(
+                StatusCode::CONFLICT,
+                "DELTA_WINDOW_EXCEEDED",
+                "more than 500 journal changes since timestamp; full sync required without 'since'",
+            ));
+        }
 
         for (entity_id, action, _created_at) in changes {
             match action.as_str() {
@@ -649,14 +660,150 @@ pub async fn sync_manifest_delta_handler(
         }
     }
 
-    Ok(Json(serde_json::json!({
-        "added": added,
-        "deleted": deleted,
-        "updated": updated,
-        "playlists_updated": false,
-        "cursor": total_count,
-        "total": total_count,
-    })))
+    let deleted_json = serde_json::to_string(&deleted).map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERIALIZATION_ERROR",
+            &e.to_string(),
+        )
+    })?;
+    let updated_json = serde_json::to_string(&updated).map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SERIALIZATION_ERROR",
+            &e.to_string(),
+        )
+    })?;
+
+    let expected_remaining = (total_count - cursor).max(0);
+    let initial_anchor = if expected_remaining == 0 || cursor == 0 {
+        None
+    } else {
+        michi_db::get_tracks_manifest_anchor_tx(&mut tx, cursor)
+            .await
+            .map_err(|e| {
+                v1_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &e.to_string(),
+                )
+            })?
+    };
+
+    let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+
+    tokio::spawn(async move {
+        const BATCH_SIZE: i64 = 500;
+        const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+        async fn send_chunk(
+            tx_ch: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+            item: Result<Bytes, std::io::Error>,
+        ) -> bool {
+            matches!(
+                tokio::time::timeout(SEND_TIMEOUT, tx_ch.send(item)).await,
+                Ok(Ok(()))
+            )
+        }
+
+        if !send_chunk(&chunk_tx, Ok(Bytes::from_static(br#"{"added":["#))).await {
+            return;
+        }
+
+        let mut emitted: i64 = 0;
+        let mut first = true;
+        if expected_remaining > 0 && (cursor == 0 || initial_anchor.is_some()) {
+            let mut anchor = initial_anchor;
+            loop {
+                let rows = match michi_db::get_tracks_manifest_batch_tx(
+                    &mut tx,
+                    anchor.as_ref().map(|(fp, id)| (fp.as_str(), id.as_str())),
+                    BATCH_SIZE,
+                )
+                .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = send_chunk(
+                            &chunk_tx,
+                            Err(std::io::Error::other(format!(
+                                "sync delta snapshot read failed: {e}"
+                            ))),
+                        )
+                        .await;
+                        return;
+                    }
+                };
+
+                if rows.is_empty() {
+                    break;
+                }
+
+                let mut buf = Vec::with_capacity(rows.len() * 192);
+                let mut next_anchor: Option<(String, String)> = None;
+                for (track_id, file_path, title, artist, album, duration_ms, artwork_id) in rows {
+                    if !first {
+                        buf.push(b',');
+                    }
+                    first = false;
+                    let entry = DeltaEntry {
+                        track_id,
+                        title,
+                        artist,
+                        album,
+                        duration_ms,
+                        artwork_id: if artwork_id.is_empty() {
+                            None
+                        } else {
+                            Some(artwork_id)
+                        },
+                    };
+                    if let Err(e) = serde_json::to_writer(&mut buf, &entry) {
+                        let _ = send_chunk(
+                            &chunk_tx,
+                            Err(std::io::Error::other(format!(
+                                "sync delta serialization failed: {e}"
+                            ))),
+                        )
+                        .await;
+                        return;
+                    }
+                    next_anchor = Some((file_path, track_id.to_string()));
+                    emitted += 1;
+                }
+
+                if !send_chunk(&chunk_tx, Ok(Bytes::from(buf))).await {
+                    return;
+                }
+                anchor = next_anchor;
+            }
+        }
+
+        if emitted != expected_remaining {
+            let _ = send_chunk(
+                &chunk_tx,
+                Err(std::io::Error::other(format!(
+                    "sync delta snapshot inconsistency: emitted {emitted} != expected {expected_remaining}"
+                ))),
+            )
+            .await;
+            return;
+        }
+
+        let tail = format!(
+            r#"],"deleted":{deleted_json},"updated":{updated_json},"playlists_updated":false,"cursor":{total_count},"total":{total_count}}}"#
+        );
+        let _ = send_chunk(&chunk_tx, Ok(Bytes::from(tail))).await;
+        let _ = tx.commit().await;
+    });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(chunk_rx);
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        Body::from_stream(stream),
+    )
+        .into_response())
 }
 
 #[derive(Debug, Deserialize)]
