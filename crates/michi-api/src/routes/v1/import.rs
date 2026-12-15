@@ -811,26 +811,51 @@ pub struct ImportRecoveryReport {
     pub rows_reconciliation_required: usize,
 }
 
+#[derive(Debug, Clone, Default)]
+struct JournalRollbackOutcome {
+    compensated_count: usize,
+    reconciliation_count: usize,
+    journal_write_errors: usize,
+}
+
+impl JournalRollbackOutcome {
+    fn is_clean(&self) -> bool {
+        self.reconciliation_count == 0 && self.journal_write_errors == 0
+    }
+}
+
+/// SD02 (§3.2.1): Typed journal-backed rollback compensating ONLY proven-inode owned files.
+/// Never swallows DB read/write errors, never treats pre-existing `RECONCILIATION_REQUIRED`
+/// rows as clean, and never deletes unproven, foreign, or symlinked files.
 async fn rollback_journal_owned_files(
     db: &sqlx::SqlitePool,
     session_id: &Uuid,
     error_code: &str,
-) -> usize {
-    let rows = match michi_db::list_import_file_journal_for_session(db, session_id).await {
-        Ok(r) => r,
-        Err(e) => {
-            error!(session_id = %session_id, error = %e, "failed reading import_file_journal during rollback");
-            return 0;
-        }
-    };
-    let mut reconciliation_count = 0usize;
+) -> Result<JournalRollbackOutcome, String> {
+    let rows = michi_db::list_import_file_journal_for_session(db, session_id)
+        .await
+        .map_err(|e| {
+            error!(
+                session_id = %session_id,
+                error = %e,
+                "failed reading import_file_journal during rollback"
+            );
+            format!("failed reading import_file_journal: {e}")
+        })?;
+
+    let mut outcome = JournalRollbackOutcome::default();
     for row in rows {
         if matches!(row.phase.as_str(), "INDEXED" | "ABORTED") {
             continue;
         }
+        if row.phase == "RECONCILIATION_REQUIRED" {
+            // Preserve existing reconciliation requirement across repeated rollbacks!
+            outcome.reconciliation_count += 1;
+            continue;
+        }
         if row.reused_foreign {
             // NEVER delete a pre-existing foreign file; only mark this session's journal row ABORTED.
-            let _ = michi_db::update_import_file_journal_phase(
+            if let Err(e) = michi_db::update_import_file_journal_phase(
                 db,
                 &row.op_id,
                 "ABORTED",
@@ -839,7 +864,13 @@ async fn rollback_journal_owned_files(
                 None,
                 Some(error_code),
             )
-            .await;
+            .await
+            {
+                error!(op_id = %row.op_id, error = %e, "failed persisting ABORTED on reused foreign journal row");
+                outcome.journal_write_errors += 1;
+            } else {
+                outcome.compensated_count += 1;
+            }
             continue;
         }
         let dest = std::path::PathBuf::from(&row.dest_path);
@@ -849,87 +880,57 @@ async fn rollback_journal_owned_files(
                     path: dest,
                     device_inode: Some(ino),
                 };
-                let outcome = tokio::task::spawn_blocking(move || {
+                let rm = tokio::task::spawn_blocking(move || {
                     crate::durable_publish::remove_owned_published_file(&owned)
                 })
                 .await
                 .unwrap_or_else(|e| {
                     crate::durable_publish::RemoveOwnedOutcome::IoError(e.to_string())
                 });
-                match outcome {
+                let (next_phase, reason, is_rec) = match rm {
                     crate::durable_publish::RemoveOwnedOutcome::Removed
                     | crate::durable_publish::RemoveOwnedOutcome::Missing => {
-                        let _ = michi_db::update_import_file_journal_phase(
-                            db,
-                            &row.op_id,
-                            "ABORTED",
-                            None,
-                            None,
-                            None,
-                            Some(error_code),
-                        )
-                        .await;
+                        ("ABORTED", error_code, false)
                     }
                     crate::durable_publish::RemoveOwnedOutcome::RefusedUnprovenOwnership => {
-                        reconciliation_count += 1;
-                        let _ = michi_db::update_import_file_journal_phase(
-                            db,
-                            &row.op_id,
-                            "RECONCILIATION_REQUIRED",
-                            None,
-                            None,
-                            None,
-                            Some("UNPROVEN_OWNERSHIP"),
-                        )
-                        .await;
+                        ("RECONCILIATION_REQUIRED", "UNPROVEN_OWNERSHIP", true)
                     }
                     crate::durable_publish::RemoveOwnedOutcome::RefusedSymlink => {
-                        reconciliation_count += 1;
-                        let _ = michi_db::update_import_file_journal_phase(
-                            db,
-                            &row.op_id,
-                            "RECONCILIATION_REQUIRED",
-                            None,
-                            None,
-                            None,
-                            Some("DESTINATION_SYMLINK"),
-                        )
-                        .await;
+                        ("RECONCILIATION_REQUIRED", "DESTINATION_SYMLINK", true)
                     }
                     crate::durable_publish::RemoveOwnedOutcome::RefusedInodeMismatch => {
-                        reconciliation_count += 1;
-                        let _ = michi_db::update_import_file_journal_phase(
-                            db,
-                            &row.op_id,
-                            "RECONCILIATION_REQUIRED",
-                            None,
-                            None,
-                            None,
-                            Some("INODE_MISMATCH"),
-                        )
-                        .await;
+                        ("RECONCILIATION_REQUIRED", "INODE_MISMATCH", true)
                     }
                     crate::durable_publish::RemoveOwnedOutcome::IoError(_) => {
-                        reconciliation_count += 1;
-                        let _ = michi_db::update_import_file_journal_phase(
-                            db,
-                            &row.op_id,
-                            "RECONCILIATION_REQUIRED",
-                            None,
-                            None,
-                            None,
-                            Some("COMPENSATION_IO_ERROR"),
-                        )
-                        .await;
+                        ("RECONCILIATION_REQUIRED", "COMPENSATION_IO_ERROR", true)
                     }
+                };
+                if is_rec {
+                    outcome.reconciliation_count += 1;
+                }
+                if let Err(e) = michi_db::update_import_file_journal_phase(
+                    db,
+                    &row.op_id,
+                    next_phase,
+                    None,
+                    None,
+                    None,
+                    Some(reason),
+                )
+                .await
+                {
+                    error!(op_id = %row.op_id, error = %e, "failed persisting journal rollback phase");
+                    outcome.journal_write_errors += 1;
+                } else if !is_rec {
+                    outcome.compensated_count += 1;
                 }
             }
             _ => {
                 // Unproven ownership: NEVER delete if file exists on disk!
                 let exists = std::fs::symlink_metadata(&dest).is_ok();
                 if exists {
-                    reconciliation_count += 1;
-                    let _ = michi_db::update_import_file_journal_phase(
+                    outcome.reconciliation_count += 1;
+                    if let Err(e) = michi_db::update_import_file_journal_phase(
                         db,
                         &row.op_id,
                         "RECONCILIATION_REQUIRED",
@@ -938,23 +939,74 @@ async fn rollback_journal_owned_files(
                         None,
                         Some("UNPROVEN_OWNERSHIP"),
                     )
-                    .await;
+                    .await
+                    {
+                        error!(op_id = %row.op_id, error = %e, "failed persisting RECONCILIATION_REQUIRED");
+                        outcome.journal_write_errors += 1;
+                    }
+                } else if let Err(e) = michi_db::update_import_file_journal_phase(
+                    db,
+                    &row.op_id,
+                    "ABORTED",
+                    None,
+                    None,
+                    None,
+                    Some(error_code),
+                )
+                .await
+                {
+                    error!(op_id = %row.op_id, error = %e, "failed persisting ABORTED on absent unproven row");
+                    outcome.journal_write_errors += 1;
                 } else {
-                    let _ = michi_db::update_import_file_journal_phase(
-                        db,
-                        &row.op_id,
-                        "ABORTED",
-                        None,
-                        None,
-                        None,
-                        Some(error_code),
-                    )
-                    .await;
+                    outcome.compensated_count += 1;
                 }
             }
         }
     }
-    reconciliation_count
+    Ok(outcome)
+}
+
+async fn compensate_commit_and_set_status(
+    db: &sqlx::SqlitePool,
+    session_id: &Uuid,
+    error_code: &str,
+    clean_state: ImportState,
+    clean_detail: &str,
+) {
+    match rollback_journal_owned_files(db, session_id, error_code).await {
+        Ok(out) if out.is_clean() => {
+            let _ = michi_db::set_import_session_status(
+                db,
+                session_id,
+                &clean_state,
+                Some(clean_detail),
+            )
+            .await;
+        }
+        Ok(out) => {
+            let msg = format!(
+                "{clean_detail}; rollback incomplete (reconciliation={}, journal_write_errors={})",
+                out.reconciliation_count, out.journal_write_errors
+            );
+            let _ = michi_db::set_import_session_status(
+                db,
+                session_id,
+                &ImportState::Failed,
+                Some(&msg),
+            )
+            .await;
+        }
+        Err(e) => {
+            let msg = format!("{clean_detail}; journal rollback read error: {e}");
+            let _ = michi_db::set_import_session_status(
+                db,
+                session_id,
+                &ImportState::Failed,
+                Some(&msg),
+            )
+            .await;
+        }
+    }
 }
 
 /// LC-DEF-03 / TC03: Startup/retry crash recovery over `import_file_journal`.
@@ -987,7 +1039,10 @@ pub async fn recover_import_journal_sessions(
             Ok(Some(s)) => s,
             _ => continue,
         };
-        if matches!(db_session.status.as_str(), "committed" | "completed") {
+        if matches!(
+            db_session.status.as_str(),
+            "committed" | "completed" | "rolled_back" | "expired"
+        ) {
             continue;
         }
 
@@ -997,15 +1052,31 @@ pub async fn recover_import_journal_sessions(
         };
         let staging_dir = get_session_dir(music_paths, cache_path, &sid);
         let manifest = ImportSessionState::load_manifest(&staging_dir).await;
-        let expected_file_count = manifest
-            .as_ref()
-            .map(|m| m.files.len())
-            .unwrap_or(journal_rows.len());
+        // SD02 (§3.2.1): Never treat a missing/corrupt manifest as "journal_rows.len() expected".
+        // Forward commit requires either a valid manifest whose full file set matches journal_rows,
+        // OR durable SQLite session metadata proving `total_tracks > 0 && journal_rows.len() == total_tracks`.
+        let expected_set_complete = match manifest.as_ref() {
+            Some(m) => {
+                !m.files.is_empty()
+                    && m.files.len() == journal_rows.len()
+                    && (db_session.total_tracks == 0
+                        || (m.files.len() as u32) == db_session.total_tracks)
+                    && m.files.iter().all(|mf| {
+                        journal_rows.iter().any(|jr| {
+                            jr.staged_rel_path == mf.staging_filename
+                                && jr.content_sha256.eq_ignore_ascii_case(&mf.checksum)
+                        })
+                    })
+            }
+            None => {
+                db_session.total_tracks > 0
+                    && (journal_rows.len() as u32) == db_session.total_tracks
+            }
+        };
 
         let mut has_reconciliation = false;
-        let mut all_visible_and_verified = db_session.status == "committing"
-            && !journal_rows.is_empty()
-            && journal_rows.len() == expected_file_count;
+        let mut all_visible_and_verified =
+            db_session.status == "committing" && !journal_rows.is_empty() && expected_set_complete;
         let mut ready_tracks: Vec<(String, bool, michi_core::Track)> = Vec::new();
         let final_dir = music_paths
             .first()
@@ -1166,25 +1237,45 @@ pub async fn recover_import_journal_sessions(
         }
 
         // Partial crash compensation: unlink ONLY proven-inode owned files, preserve foreign files & staging for retry!
-        let rec = rollback_journal_owned_files(db, &sid, "CRASH_RECOVERY_COMPENSATED").await;
-        report.rows_reconciliation_required += rec;
-        if rec == 0 {
-            let _ = michi_db::set_import_session_status(
-                db,
-                &sid,
-                &ImportState::Uploading,
-                Some("recovered interrupted import commit; staging retained for retry"),
-            )
-            .await;
-            report.sessions_compensated_for_retry += 1;
-        } else {
-            let _ = michi_db::set_import_session_status(
-                db,
-                &sid,
-                &ImportState::Failed,
-                Some("import recovery requires reconciliation"),
-            )
-            .await;
+        match rollback_journal_owned_files(db, &sid, "CRASH_RECOVERY_COMPENSATED").await {
+            Ok(rb) if rb.is_clean() => {
+                // Only revert to Uploading when expected file set or manifest is intact for safe retry;
+                // a missing manifest with a partial journal set is marked Failed honestly.
+                let (next_state, msg) = if manifest.is_some() || expected_set_complete {
+                    (
+                        ImportState::Uploading,
+                        "recovered interrupted import commit; staging retained for retry",
+                    )
+                } else {
+                    (
+                        ImportState::Failed,
+                        "interrupted import commit had missing manifest and incomplete journal set; owned files compensated and session marked failed",
+                    )
+                };
+                let _ = michi_db::set_import_session_status(db, &sid, &next_state, Some(msg)).await;
+                report.sessions_compensated_for_retry += 1;
+            }
+            Ok(rb) => {
+                report.rows_reconciliation_required +=
+                    rb.reconciliation_count + rb.journal_write_errors;
+                let _ = michi_db::set_import_session_status(
+                    db,
+                    &sid,
+                    &ImportState::Failed,
+                    Some("import recovery requires reconciliation"),
+                )
+                .await;
+            }
+            Err(e) => {
+                report.rows_reconciliation_required += 1;
+                let _ = michi_db::set_import_session_status(
+                    db,
+                    &sid,
+                    &ImportState::Failed,
+                    Some(&format!("import recovery journal error: {e}")),
+                )
+                .await;
+            }
         }
     }
 
@@ -1400,12 +1491,12 @@ pub async fn import_commit_handler(
 
         if let Ok(meta) = std::fs::symlink_metadata(&dest) {
             if meta.file_type().is_symlink() {
-                rollback_journal_owned_files(&state.db, &session_id, "DESTINATION_SYMLINK").await;
-                let _ = michi_db::set_import_session_status(
+                compensate_commit_and_set_status(
                     &state.db,
                     &session_id,
-                    &ImportState::Failed,
-                    Some("destination path is a symlink"),
+                    "DESTINATION_SYMLINK",
+                    ImportState::Failed,
+                    "destination path is a symlink",
                 )
                 .await;
                 return Err(v1_error(
@@ -1434,12 +1525,12 @@ pub async fn import_commit_handler(
                 )
             })?;
             if !existing_hash.eq_ignore_ascii_case(&file.checksum) {
-                rollback_journal_owned_files(&state.db, &session_id, "DESTINATION_CONFLICT").await;
-                let _ = michi_db::set_import_session_status(
+                compensate_commit_and_set_status(
                     &state.db,
                     &session_id,
-                    &ImportState::Failed,
-                    Some("destination conflict during publish"),
+                    "DESTINATION_CONFLICT",
+                    ImportState::Failed,
+                    "destination conflict during publish",
                 )
                 .await;
                 return Err(v1_error(
@@ -1486,12 +1577,12 @@ pub async fn import_commit_handler(
         }
 
         if !actual_src.exists() {
-            rollback_journal_owned_files(&state.db, &session_id, "STAGING_MISSING").await;
-            let _ = michi_db::set_import_session_status(
+            compensate_commit_and_set_status(
                 &state.db,
                 &session_id,
-                &ImportState::Uploading,
-                Some("staging source file missing"),
+                "STAGING_MISSING",
+                ImportState::Uploading,
+                "staging source file missing",
             )
             .await;
             return Err(v1_error(
@@ -1584,12 +1675,12 @@ pub async fn import_commit_handler(
                     });
                     continue;
                 }
-                rollback_journal_owned_files(&state.db, &session_id, "DESTINATION_CONFLICT").await;
-                let _ = michi_db::set_import_session_status(
+                compensate_commit_and_set_status(
                     &state.db,
                     &session_id,
-                    &ImportState::Failed,
-                    Some("destination appeared concurrently with mismatched content"),
+                    "DESTINATION_CONFLICT",
+                    ImportState::Failed,
+                    "destination appeared concurrently with mismatched content",
                 )
                 .await;
                 return Err(v1_error(
@@ -1602,12 +1693,12 @@ pub async fn import_commit_handler(
                 ));
             }
             Err(e) if crate::durable_publish::is_read_only_io_error(&e) => {
-                rollback_journal_owned_files(&state.db, &session_id, "MUSIC_ROOT_READ_ONLY").await;
-                let _ = michi_db::set_import_session_status(
+                compensate_commit_and_set_status(
                     &state.db,
                     &session_id,
-                    &ImportState::Uploading,
-                    Some("destination root is read-only; staging retained for retry"),
+                    "MUSIC_ROOT_READ_ONLY",
+                    ImportState::Uploading,
+                    "destination root is read-only; staging retained for retry",
                 )
                 .await;
                 return Err(v1_error(
@@ -1620,12 +1711,12 @@ pub async fn import_commit_handler(
                 ));
             }
             Err(e) => {
-                rollback_journal_owned_files(&state.db, &session_id, "PUBLISH_IO_ERROR").await;
-                let _ = michi_db::set_import_session_status(
+                compensate_commit_and_set_status(
                     &state.db,
                     &session_id,
-                    &ImportState::Uploading,
-                    Some(&format!("publish failed; staging retained: {e}")),
+                    "PUBLISH_IO_ERROR",
+                    ImportState::Uploading,
+                    &format!("publish failed; staging retained: {e}"),
                 )
                 .await;
                 return Err(v1_error(
@@ -1652,12 +1743,12 @@ pub async fn import_commit_handler(
         .await
         {
             let _ = std::fs::remove_file(&prepared.temp_path);
-            rollback_journal_owned_files(&state.db, &session_id, "JOURNAL_WRITE_ERROR").await;
-            let _ = michi_db::set_import_session_status(
+            compensate_commit_and_set_status(
                 &state.db,
                 &session_id,
-                &ImportState::Uploading,
-                Some("failed persisting PUBLISH_INTENT"),
+                "JOURNAL_WRITE_ERROR",
+                ImportState::Uploading,
+                "failed persisting PUBLISH_INTENT",
             )
             .await;
             return Err(v1_error(
@@ -1700,13 +1791,12 @@ pub async fn import_commit_handler(
                 )
                 .await
                 {
-                    rollback_journal_owned_files(&state.db, &session_id, "JOURNAL_WRITE_ERROR")
-                        .await;
-                    let _ = michi_db::set_import_session_status(
+                    compensate_commit_and_set_status(
                         &state.db,
                         &session_id,
-                        &ImportState::Uploading,
-                        Some("failed persisting FILE_VISIBLE"),
+                        "JOURNAL_WRITE_ERROR",
+                        ImportState::Uploading,
+                        "failed persisting FILE_VISIBLE",
                     )
                     .await;
                     return Err(v1_error(
@@ -1724,12 +1814,12 @@ pub async fn import_commit_handler(
                 });
             }
             Err(e) if crate::durable_publish::is_read_only_io_error(&e) => {
-                rollback_journal_owned_files(&state.db, &session_id, "MUSIC_ROOT_READ_ONLY").await;
-                let _ = michi_db::set_import_session_status(
+                compensate_commit_and_set_status(
                     &state.db,
                     &session_id,
-                    &ImportState::Uploading,
-                    Some("destination root is read-only; staging retained for retry"),
+                    "MUSIC_ROOT_READ_ONLY",
+                    ImportState::Uploading,
+                    "destination root is read-only; staging retained for retry",
                 )
                 .await;
                 return Err(v1_error(
@@ -1742,12 +1832,12 @@ pub async fn import_commit_handler(
                 ));
             }
             Err(e) => {
-                rollback_journal_owned_files(&state.db, &session_id, "PUBLISH_IO_ERROR").await;
-                let _ = michi_db::set_import_session_status(
+                compensate_commit_and_set_status(
                     &state.db,
                     &session_id,
-                    &ImportState::Uploading,
-                    Some(&format!("publish finalize failed; staging retained: {e}")),
+                    "PUBLISH_IO_ERROR",
+                    ImportState::Uploading,
+                    &format!("publish finalize failed; staging retained: {e}"),
                 )
                 .await;
                 return Err(v1_error(
@@ -1789,15 +1879,14 @@ pub async fn import_commit_handler(
     }
 
     if conflict {
-        rollback_journal_owned_files(&state.db, &session_id, "UNRESOLVED_CONFLICTS").await;
-        michi_db::set_import_session_status(
+        compensate_commit_and_set_status(
             &state.db,
             &session_id,
-            &ImportState::Failed,
-            Some("unresolved conflicts"),
+            "UNRESOLVED_CONFLICTS",
+            ImportState::Failed,
+            "unresolved conflicts",
         )
-        .await
-        .ok();
+        .await;
         return Err(v1_error(
             StatusCode::CONFLICT,
             "UNRESOLVED_CONFLICTS",
@@ -1829,12 +1918,12 @@ pub async fn import_commit_handler(
         {
             Ok(ids) => ids,
             Err(e) => {
-                rollback_journal_owned_files(&state.db, &session_id, "DATABASE_COMMIT_ERROR").await;
-                let _ = michi_db::set_import_session_status(
+                compensate_commit_and_set_status(
                     &state.db,
                     &session_id,
-                    &ImportState::Uploading,
-                    Some(&format!("atomic import commit failed: {e}")),
+                    "DATABASE_COMMIT_ERROR",
+                    ImportState::Uploading,
+                    &format!("atomic import commit failed: {e}"),
                 )
                 .await;
                 return Err(v1_error(
@@ -1931,8 +2020,47 @@ pub async fn import_rollback_handler(
         return Ok(Json(serde_json::json!({ "status": "already_closed" })));
     }
 
-    // Step 1: Compensate ONLY proven-inode journal-owned files (NEVER delete foreign files!)
-    let _ = rollback_journal_owned_files(&state.db, &session_id, "USER_ROLLBACK").await;
+    // Step 1: Compensate ONLY proven-inode journal-owned files (NEVER delete foreign files,
+    // NEVER mark RolledBack or remove staging when compensation is incomplete or DB fails!).
+    let rb = rollback_journal_owned_files(&state.db, &session_id, "USER_ROLLBACK")
+        .await
+        .map_err(|e| {
+            error!(session_id = %session_id, error = %e, "database error reading import journal during rollback");
+            v1_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &format!("rollback aborted due to journal read error; staging preserved: {e}"),
+            )
+        })?;
+
+    if !rb.is_clean() {
+        let diag = format!(
+            "rollback incomplete: {} file(s) require reconciliation, {} journal write error(s); staging and journal preserved",
+            rb.reconciliation_count, rb.journal_write_errors
+        );
+        let _ = michi_db::set_import_session_status(
+            &state.db,
+            &session_id,
+            &ImportState::Failed,
+            Some(&diag),
+        )
+        .await;
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": {
+                    "code": "ROLLBACK_RECONCILIATION_REQUIRED",
+                    "message": diag,
+                    "details": {
+                        "compensated_count": rb.compensated_count,
+                        "reconciliation_count": rb.reconciliation_count,
+                        "journal_write_errors": rb.journal_write_errors,
+                        "staging_preserved": true
+                    }
+                }
+            })),
+        ));
+    }
 
     // Step 2: Durably set RolledBack status in SQLite BEFORE tearing down memory or staging
     michi_db::set_import_session_status(&state.db, &session_id, &ImportState::RolledBack, None)

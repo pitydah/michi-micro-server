@@ -3368,3 +3368,413 @@ async fn test_sd01_sync_delta_completeness_streaming_and_journal_overflow_ad01_a
     assert_eq!(p_49.status, michi_db::JournalDeltaStatus::Continuation);
     assert_eq!(p_49.entries.first().unwrap().seq, 50);
 }
+
+/// SD02 (AD03 + AD04) — AirCat Temp/Inode Ownership Proof & Import Rollback Non-Terminal Reconciliation:
+/// 1. AirCat `reconcile_aircat_push_journal`:
+///    - `FILE_VISIBLE`/`PUBLISHED_FILE`/`INDEX_PENDING` with `device_inode = None` MUST NOT adopt/index
+///      (fail-closed quarantine, file bytes preserved intact).
+///    - `temp_dest_path` replaced by foreign file (mismatched inode) or symlink MUST NOT be unlinked
+///      (quarantined, foreign bytes preserved intact).
+/// 2. Import `POST /api/v1/import/session/:id/rollback` (AD04):
+///    - Session with 1 proven-owned file + 1 mismatched/unproven file returns HTTP 409
+///      `ROLLBACK_RECONCILIATION_REQUIRED`, unlinks ONLY the owned file, preserves foreign bytes,
+///      preserves staging directory and journal rows, persists non-terminal `failed` status (NOT
+///      `rolled_back`), is NOT expired by cleanup, and repeating rollback STILL returns 409!
+///    - Session with only proven-owned files returns HTTP 200 `rolled_back` and cleans staging.
+/// 3. Import `recover_import_journal_sessions` with missing manifest and partial journal rows
+///    MUST NOT forward-commit; compensates proven-owned files safely and marks `failed`.
+#[tokio::test]
+async fn test_sd02_aircat_temp_ownership_and_import_rollback_reconciliation_ad03_ad04() {
+    use sha2::{Digest, Sha256};
+
+    let (app, state, admin_token, _user_token, _user_id) = make_auth_app().await;
+    let music_root = state.config.music_paths[0].clone();
+
+    // --- PART A (AD03): AirCat FILE_VISIBLE with device_inode=None MUST NOT adopt ---
+    let foreign_bytes = b"SD02-FOREIGN-AUDIO-BYTES-DO-NOT-ADOPT-OR-DELETE";
+    let foreign_sha = hex::encode(Sha256::digest(foreign_bytes));
+    let foreign_dest = music_root.join("sd02_foreign_no_inode.wav");
+    std::fs::write(&foreign_dest, foreign_bytes).unwrap();
+    let staging_a = state
+        .config
+        .cache_path
+        .join("aircat_staging")
+        .join("sd02-sess-a")
+        .join("payload.bin");
+    std::fs::create_dir_all(staging_a.parent().unwrap()).unwrap();
+    std::fs::write(&staging_a, foreign_bytes).unwrap();
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let exp = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    sqlx::query(
+        "INSERT INTO aircat_push_sessions (session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename, declared_size_bytes, received_bytes, expected_sha256, staging_rel_path, created_at, updated_at, expires_at)
+         VALUES ('sd02-sess-a', 'admin:test', 'admin', 'COMMITTING', 'sd02_foreign_no_inode.wav', 'sd02_foreign_no_inode.wav', ?, ?, ?, 'sd02-sess-a/payload.bin', ?, ?, ?)",
+    )
+    .bind(foreign_bytes.len() as i64)
+    .bind(foreign_bytes.len() as i64)
+    .bind(&foreign_sha)
+    .bind(&now)
+    .bind(&now)
+    .bind(&exp)
+    .execute(&state.db)
+    .await
+    .unwrap();
+
+    let j_no_inode = michi_db::AirCatPushJournalV2 {
+        session_id: "sd02-sess-a".to_string(),
+        destination_root_id: "root_0".to_string(),
+        staging_path: staging_a.to_string_lossy().to_string(),
+        temp_dest_path: None,
+        final_dest_path: Some(foreign_dest.to_string_lossy().to_string()),
+        candidate_rel_path: Some("sd02_foreign_no_inode.wav".to_string()),
+        temp_rel_path: None,
+        attempt_seq: 1,
+        device_inode: None, // Missing ownership proof!
+        quarantine_reason: None,
+        expected_sha256: foreign_sha.clone(),
+        expected_size_bytes: foreign_bytes.len() as i64,
+        owner_principal_id: "admin:test".to_string(),
+        grant_revision: 1,
+        phase: "FILE_VISIBLE".to_string(),
+        track_id: None,
+        error_code: None,
+        error_message: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    michi_db::upsert_aircat_push_journal_v2(&state.db, &j_no_inode)
+        .await
+        .unwrap();
+
+    // --- PART B (AD03): AirCat TEMP_SYNCED whose temp_dest_path was replaced by foreign file ---
+    let foreign_tmp_bytes = b"SD02-REPLACED-FOREIGN-TEMP-MUST-SURVIVE";
+    let foreign_tmp = music_root.join(".michi-pub-sd02-replaced.tmp");
+    std::fs::write(&foreign_tmp, foreign_tmp_bytes).unwrap();
+    let staging_b = state
+        .config
+        .cache_path
+        .join("aircat_staging")
+        .join("sd02-sess-b")
+        .join("payload.bin");
+    std::fs::create_dir_all(staging_b.parent().unwrap()).unwrap();
+    std::fs::write(&staging_b, foreign_bytes).unwrap();
+
+    sqlx::query(
+        "INSERT INTO aircat_push_sessions (session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename, declared_size_bytes, received_bytes, expected_sha256, staging_rel_path, created_at, updated_at, expires_at)
+         VALUES ('sd02-sess-b', 'admin:test', 'admin', 'COMMITTING', 'sd02_tmp_replaced.wav', 'sd02_tmp_replaced.wav', ?, ?, ?, 'sd02-sess-b/payload.bin', ?, ?, ?)",
+    )
+    .bind(foreign_bytes.len() as i64)
+    .bind(foreign_bytes.len() as i64)
+    .bind(&foreign_sha)
+    .bind(&now)
+    .bind(&now)
+    .bind(&exp)
+    .execute(&state.db)
+    .await
+    .unwrap();
+
+    let j_foreign_tmp = michi_db::AirCatPushJournalV2 {
+        session_id: "sd02-sess-b".to_string(),
+        destination_root_id: "root_0".to_string(),
+        staging_path: staging_b.to_string_lossy().to_string(),
+        temp_dest_path: Some(foreign_tmp.to_string_lossy().to_string()),
+        final_dest_path: Some(
+            music_root
+                .join("sd02_tmp_replaced.wav")
+                .to_string_lossy()
+                .to_string(),
+        ),
+        candidate_rel_path: Some("sd02_tmp_replaced.wav".to_string()),
+        temp_rel_path: Some(".michi-pub-sd02-replaced.tmp".to_string()),
+        attempt_seq: 1,
+        device_inode: Some("999999:999999999".to_string()), // Mismatched inode!
+        quarantine_reason: None,
+        expected_sha256: foreign_sha.clone(),
+        expected_size_bytes: foreign_bytes.len() as i64,
+        owner_principal_id: "admin:test".to_string(),
+        grant_revision: 1,
+        phase: "TEMP_SYNCED".to_string(),
+        track_id: None,
+        error_code: None,
+        error_message: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    michi_db::upsert_aircat_push_journal_v2(&state.db, &j_foreign_tmp)
+        .await
+        .unwrap();
+
+    let rec_summary =
+        michi_api::routes::v1::aircat_push::reconcile_aircat_push_journal(&state).await;
+    assert_eq!(
+        rec_summary.published_reindexed, 0,
+        "AD03: FILE_VISIBLE with device_inode=None MUST NOT be adopted or indexed"
+    );
+    assert_eq!(
+        rec_summary.quarantined, 2,
+        "AD03: both unproven FILE_VISIBLE and mismatched-inode temp_dest_path must be quarantined: {rec_summary:?}"
+    );
+    assert_eq!(
+        std::fs::read(&foreign_dest).unwrap(),
+        foreign_bytes,
+        "AD03: foreign destination bytes must remain untouched"
+    );
+    assert_eq!(
+        std::fs::read(&foreign_tmp).unwrap(),
+        foreign_tmp_bytes,
+        "AD03: foreign file at temp_dest_path MUST NOT be unlinked"
+    );
+    assert!(
+        michi_db::find_track_by_path(&state.db, &foreign_dest.to_string_lossy())
+            .await
+            .unwrap()
+            .is_none(),
+        "AD03: unproven destination must not be indexed in tracks"
+    );
+
+    let make_imp_sess = |sid: Uuid, total_tracks: u32, status: &str, expires_at: &str| {
+        michi_core::ImportSessionDb {
+            session_id: sid,
+            device_id: Uuid::new_v4(),
+            total_tracks,
+            total_playlists: 0,
+            total_size_bytes: 200,
+            imported_tracks: 0,
+            imported_playlists: 0,
+            status: status.to_string(),
+            created_at: now.clone(),
+            expires_at: expires_at.to_string(),
+        }
+    };
+
+    // --- PART C (AD04): Import HTTP Rollback with 1 owned file + 1 mismatched-inode file ---
+    let sid_inc = Uuid::new_v4();
+    let sess_inc = make_imp_sess(sid_inc, 2, "uploading", "2020-01-01T00:00:00Z");
+    michi_db::create_import_session(&state.db, &sess_inc)
+        .await
+        .unwrap();
+
+    let staging_inc = state
+        .config
+        .cache_path
+        .join("import_staging")
+        .join(sid_inc.to_string());
+    std::fs::create_dir_all(&staging_inc).unwrap();
+    std::fs::write(
+        staging_inc.join("staged_keep.bin"),
+        b"keep-staging-evidence",
+    )
+    .unwrap();
+
+    let owned_file = music_root.join("sd02_imp_owned.wav");
+    std::fs::write(&owned_file, b"owned-by-import").unwrap();
+    let owned_ino = michi_api::durable_publish::file_device_inode(&owned_file).unwrap();
+
+    let foreign_imp = music_root.join("sd02_imp_foreign.wav");
+    std::fs::write(&foreign_imp, b"foreign-replaced-bytes").unwrap();
+
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_inc,
+        &format!("sd02-op-owned-{}", sid_inc.simple()),
+        "sd02_imp_owned.wav",
+        "staged_1",
+        &owned_file.to_string_lossy(),
+        &foreign_sha,
+        15,
+        "FILE_VISIBLE",
+        Some(&owned_ino),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_inc,
+        &format!("sd02-op-foreign-{}", sid_inc.simple()),
+        "sd02_imp_foreign.wav",
+        "staged_2",
+        &foreign_imp.to_string_lossy(),
+        &foreign_sha,
+        22,
+        "FILE_VISIBLE",
+        Some("888888:888888888"), // mismatched inode!
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let rb_url = format!("/api/v1/import/rollback/{sid_inc}");
+    let (st_rb1, v_rb1) = send_json(
+        &app,
+        Method::POST,
+        &rb_url,
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st_rb1,
+        StatusCode::CONFLICT,
+        "AD04: incomplete rollback MUST return 409 Conflict, never 200 rolled_back: {v_rb1}"
+    );
+    assert_eq!(
+        v_rb1["error"]["code"].as_str(),
+        Some("ROLLBACK_RECONCILIATION_REQUIRED")
+    );
+    assert!(
+        !owned_file.exists(),
+        "AD04: proven-owned file must be compensated"
+    );
+    assert_eq!(
+        std::fs::read(&foreign_imp).unwrap(),
+        b"foreign-replaced-bytes",
+        "AD04: foreign file with mismatched inode MUST remain intact"
+    );
+    assert!(
+        staging_inc.join("staged_keep.bin").exists(),
+        "AD04: staging directory MUST be preserved on incomplete rollback"
+    );
+    let db_after_rb1 = michi_db::get_import_session_full(&state.db, &sid_inc)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        db_after_rb1.status, "failed",
+        "AD04: session status must be non-terminal failed, NOT rolled_back"
+    );
+    // Cleanup MUST NOT expire a session holding RECONCILIATION_REQUIRED rows
+    let exp_list = michi_db::list_expired_import_sessions(&state.db, "2099-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert!(
+        !exp_list.contains(&sid_inc),
+        "AD04: cleanup must never expire sessions with pending RECONCILIATION_REQUIRED"
+    );
+
+    // Repeating rollback MUST STILL return 409 (never fabricate success on second call!)
+    let (st_rb2, v_rb2) = send_json(
+        &app,
+        Method::POST,
+        &rb_url,
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st_rb2,
+        StatusCode::CONFLICT,
+        "AD04: repeated rollback must NOT turn reconciliation_required into fake rolled_back: {v_rb2}"
+    );
+
+    // --- PART D (AD04): Clean Import HTTP Rollback succeeds and removes staging ---
+    let sid_clean = Uuid::new_v4();
+    let sess_clean = make_imp_sess(sid_clean, 1, "uploading", &exp);
+    michi_db::create_import_session(&state.db, &sess_clean)
+        .await
+        .unwrap();
+    let staging_clean = state
+        .config
+        .cache_path
+        .join("import_staging")
+        .join(sid_clean.to_string());
+    std::fs::create_dir_all(&staging_clean).unwrap();
+    let owned_clean = music_root.join("sd02_imp_clean.wav");
+    std::fs::write(&owned_clean, b"clean-owned").unwrap();
+    let clean_ino = michi_api::durable_publish::file_device_inode(&owned_clean).unwrap();
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_clean,
+        &format!("sd02-op-clean-{}", sid_clean.simple()),
+        "sd02_imp_clean.wav",
+        "staged_clean",
+        &owned_clean.to_string_lossy(),
+        &foreign_sha,
+        11,
+        "FILE_VISIBLE",
+        Some(&clean_ino),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    let (st_clean, v_clean) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/import/rollback/{sid_clean}"),
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st_clean,
+        StatusCode::OK,
+        "AD04: clean rollback must return 200: {v_clean}"
+    );
+    assert_eq!(v_clean["status"].as_str(), Some("rolled_back"));
+    assert!(!owned_clean.exists());
+    assert!(!staging_clean.exists());
+
+    // --- PART E (AD04): Startup recovery with missing manifest MUST NOT forward-commit ---
+    let sid_nomani = Uuid::new_v4();
+    let sess_nomani = make_imp_sess(sid_nomani, 2, "committing", &exp);
+    michi_db::create_import_session(&state.db, &sess_nomani)
+        .await
+        .unwrap();
+    let partial_owned = music_root.join("sd02_partial_nomani.wav");
+    let mut wav_bytes = Vec::with_capacity(48);
+    wav_bytes.extend_from_slice(b"RIFF");
+    wav_bytes.extend_from_slice(&40u32.to_le_bytes());
+    wav_bytes.extend_from_slice(b"WAVEfmt ");
+    wav_bytes.extend_from_slice(&16u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&44100u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&88200u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&2u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&16u16.to_le_bytes());
+    wav_bytes.extend_from_slice(b"data");
+    wav_bytes.extend_from_slice(&4u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&[0u8; 4]);
+    let wav_sha = hex::encode(Sha256::digest(&wav_bytes));
+    std::fs::write(&partial_owned, &wav_bytes).unwrap();
+    let partial_ino = michi_api::durable_publish::file_device_inode(&partial_owned).unwrap();
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_nomani,
+        &format!("sd02-op-nomani-{}", sid_nomani.simple()),
+        "sd02_partial_nomani.wav",
+        "staged_partial",
+        &partial_owned.to_string_lossy(),
+        &wav_sha,
+        wav_bytes.len() as i64,
+        "FILE_VISIBLE",
+        Some(&partial_ino),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    // Intentionally NO manifest.json in staging!
+    let rep = michi_api::routes::v1::import::recover_import_journal_sessions(
+        &state.db,
+        &state.config.music_paths,
+        &state.config.cache_path,
+    )
+    .await;
+    assert_eq!(
+        rep.sessions_completed, 0,
+        "AD04: recovery MUST NOT forward-commit a partial journal when manifest is missing"
+    );
+    assert!(
+        !partial_owned.exists(),
+        "AD04: partial proven-owned file compensated"
+    );
+    let db_nomani = michi_db::get_import_session_full(&state.db, &sid_nomani)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(db_nomani.status, "failed");
+}
