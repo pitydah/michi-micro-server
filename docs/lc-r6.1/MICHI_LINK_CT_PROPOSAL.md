@@ -25,7 +25,8 @@ PR #39 accidentally collapsed `CT-01`/`CT-02` together, promoted artists/keyset 
 - **Exact References**:
   - **Micro Server Producer**: `crates/michi-api/src/routes/v1/sync.rs:510-567` (`sync_manifest_handler`, bounded single-tx `michi_db::get_tracks_manifest_paged`, default `limit=1000`, `offset=0`).
   - **Mobile Consumer**: `michi-link-client/src/main/java/org/michimusic/link/LinkClient.kt:1549-1557` (`fetchSyncManifest(deviceId)` — single unpaginated `GET /api/v1/sync/manifest?device_id=...`), `dto/SyncManifestDto.kt:11-92` (`SyncManifestDto` + `ManifestTrackDto`).
-  - **Frozen Michi Link OpenAPI**: `openapi/michi-link-v1.yaml:3084-3101`, `5869-5905` (`SyncManifest` expects checksums `tracks_checksum`, `albums_checksum`, `artists_checksum`, `playlists_checksum`, opaque string `cursor`).
+  - **Frozen Michi Link OpenAPI**: `openapi/michi-link-v1.yaml:3084-3101`, `5869-5905` (`SyncManifest` requires `cursor`, `tracks_checksum`, `albums_checksum`, `artists_checksum`, `playlists_checksum`).
+  - **Frozen Michi Link JSON Schema**: `vendor/michi-link/schemas/sync-manifest.schema.json:7-28` (`required: ["cursor", "generated_at", "tracks"]`, `additionalProperties: false`, `tracks` referencing `track.schema.json` — directly contradicting `openapi/michi-link-v1.yaml` within the same frozen `c21692c8` pin!).
 - **Observed Wire Payloads (Sanitized)**:
   - *Micro Server actual response*:
     ```json
@@ -49,7 +50,8 @@ PR #39 accidentally collapsed `CT-01`/`CT-02` together, promoted artists/keyset 
     ```
   - *Mobile `SyncManifestDto` expected fields*: `cursor: String`, `manifest_id: String`, `total_tracks: Int`, `total_size: Long`, `tracks: List<ManifestTrackDto>` (expects `size: Long`, `format: String`, `duration: Int`, `cover_id: String`, `checksum: String?`, `download_path: String`).
   - *Michi Link OpenAPI `SyncManifest`*: `cursor: string`, `tracks_checksum`, `albums_checksum`, `artists_checksum`, `playlists_checksum`, `updated_at`.
-- **Discrepancy**: Three-way drift — Micro Server returns paginated JSON with numeric `cursor`, `total`, `duration_ms`, and `artwork_id`; Mobile issues a single call expecting `cursor: String`, `manifest_id`, `total_tracks`, `total_size`, `duration`, `cover_id`; Michi Link OpenAPI defines a checksum-only envelope.
+  - *Michi Link JSON Schema `sync-manifest.schema.json`*: `cursor: string`, `generated_at: date-time`, `tracks: Track[]` (`additionalProperties: false`).
+- **Discrepancy**: Four-way drift — Micro Server returns paginated JSON with numeric `cursor`, `total`, `duration_ms`, and `artwork_id`; Mobile issues a single call expecting `cursor: String`, `manifest_id`, `total_tracks`, `total_size`, `duration`, `cover_id`; Michi Link OpenAPI defines a checksum-only envelope; Michi Link JSON Schema defines a full-array `generated_at + tracks` envelope with `additionalProperties: false`.
 - **Proposed Bilateral Resolution (Do NOT ship unilaterally)**:
   1. Agree in `michi-link` v1.x on an explicit snapshot-consistent paginated manifest envelope with opaque string `cursor`, `snapshot_seq`, `total_tracks`, `total_size`, `has_more`, and typed `ManifestTrack` metadata (`duration_ms`, `size_bytes`, `format`, `cover_id`, `content_hash`).
   2. Rollout order: (a) ratify schema in `michi-link` → (b) Micro Server implements v1.x negotiated version (preserving current response under legacy callers) → (c) Mobile updates `fetchSyncManifest` loop to follow `has_more`/`cursor` until completion.

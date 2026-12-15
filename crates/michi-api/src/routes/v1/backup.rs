@@ -391,39 +391,68 @@ async fn execute_restore_in_tx(
 ) -> Result<RestoreCounts, (StatusCode, Json<serde_json::Value>)> {
     use sqlx::Row;
 
-    // Snapshot existing playlist versions & explicitly disabled shares BEFORE clearing so restore:
+    // Snapshot existing playlist versions & live share state BEFORE clearing so restore:
     // 1) keeps playlist.version strictly monotonic (never rolls back CAS revision);
-    // 2) NEVER reactivates a share that was explicitly revoked/disabled on this server.
-    let existing_pl_rows =
-        sqlx::query("SELECT id, COALESCE(version, 1) AS version, is_public FROM playlists")
+    // 2) NEVER reactivates a revoked/disabled share, NEVER reverts a rotated share_code to an
+    //    older revoked code, and NEVER resurrects public share links for deleted/unknown playlists.
+    let existing_pl_rows = sqlx::query(
+        "SELECT id, COALESCE(version, 1) AS version, is_public, share_code FROM playlists",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| {
+        v1_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &format!("failed to read existing playlist revisions before restore: {e}"),
+        )
+    })?;
+    let mut existing_versions = std::collections::HashMap::<Uuid, i64>::new();
+    let mut existing_shares = std::collections::HashMap::<Uuid, (i64, Option<String>)>::new();
+    for r in &existing_pl_rows {
+        if let Ok(pid) = Uuid::parse_str(r.get::<&str, _>("id")) {
+            existing_versions.insert(pid, r.get("version"));
+            existing_shares.insert(
+                pid,
+                (
+                    r.get::<i64, _>("is_public"),
+                    r.get::<Option<String>, _>("share_code"),
+                ),
+            );
+        }
+    }
+
+    // SD04 (§5.3.1): Propagate SQL errors reading `users` (NEVER `unwrap_or_default()`) and fail
+    // closed BEFORE any DELETE/mutation if an enriched backup references a nonexistent owner_user_id
+    // (NEVER silently downgrade a private user-owned playlist into a global unowned playlist).
+    let valid_user_ids: std::collections::HashSet<String> =
+        sqlx::query_scalar("SELECT CAST(id AS TEXT) FROM users")
             .fetch_all(&mut **tx)
             .await
             .map_err(|e| {
                 v1_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "DATABASE_ERROR",
-                    &format!("failed to read existing playlist revisions before restore: {e}"),
+                    &format!("failed to read users table before restore: {e}"),
                 )
-            })?;
-    let mut existing_versions = std::collections::HashMap::<Uuid, i64>::new();
-    let mut revoked_shares = std::collections::HashSet::<Uuid>::new();
-    for r in &existing_pl_rows {
-        if let Ok(pid) = Uuid::parse_str(r.get::<&str, _>("id")) {
-            existing_versions.insert(pid, r.get("version"));
-            if r.get::<i64, _>("is_public") == 0 {
-                revoked_shares.insert(pid);
+            })?
+            .into_iter()
+            .collect();
+
+    for pl in &body.playlists {
+        if let Some(ref uid) = pl.owner_user_id {
+            if !valid_user_ids.contains(uid.as_str()) {
+                return Err(v1_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "MISSING_PLAYLIST_OWNER",
+                    &format!(
+                        "playlist '{}' references owner_user_id '{}' which does not exist on this server; refusing to downgrade to global visibility",
+                        pl.name, uid
+                    ),
+                ));
             }
         }
     }
-
-    // Collect existing valid user IDs so cross-server restore never violates playlists.user_id FK.
-    let valid_user_ids: std::collections::HashSet<String> =
-        sqlx::query_scalar("SELECT CAST(id AS TEXT) FROM users")
-            .fetch_all(&mut **tx)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
 
     if clear_existing {
         sqlx::query("DELETE FROM playlist_tracks")
@@ -520,17 +549,18 @@ async fn execute_restore_in_tx(
                 .get(&pl_id)
                 .map(|&prev| backup_ver.max(prev + 1))
                 .unwrap_or(backup_ver);
-            let owner_uid = pl
-                .owner_user_id
-                .as_ref()
-                .filter(|uid| valid_user_ids.contains(uid.as_str()))
-                .cloned();
-            let (share_code, is_public) = if revoked_shares.contains(&pl_id) {
-                (None, 0i64)
-            } else if pl.is_public.unwrap_or(false) && pl.share_code.is_some() {
-                (pl.share_code.clone(), 1i64)
-            } else {
-                (None, 0i64)
+            // Owner was pre-validated above: explicit Some(uid) is guaranteed valid, None stays None.
+            let owner_uid = pl.owner_user_id.clone();
+            // SD04 (§5.3.1): Fail-closed share preservation:
+            // - Existing playlist currently revoked/private -> keep private (None, 0).
+            // - Existing playlist currently shared -> preserve live server share_code (prevents
+            //   rolling back a rotated code to a revoked historical code in an older backup).
+            // - Playlist not present in current DB (e.g. deleted after backup) -> restore content
+            //   privately (None, 0) rather than resurrecting an unverified historical share link.
+            let (share_code, is_public) = match existing_shares.get(&pl_id) {
+                Some((1, Some(live_code))) => (Some(live_code.clone()), 1i64),
+                Some(_) => (None, 0i64),
+                None => (None, 0i64),
             };
             let created_at = pl.created_at.as_deref().unwrap_or(&now_iso);
             let updated_at = pl.updated_at.as_deref().unwrap_or(&now_iso);

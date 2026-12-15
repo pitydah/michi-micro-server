@@ -4094,3 +4094,230 @@ async fn test_sd03_composite_playback_search_v1_cursor_and_late_disjoint_scans_a
         "AD05: coordinator must return cleanly to idle"
     );
 }
+
+/// SD04 (AD10 / §5.3.1) — Backup Restore Owner Fail-Closed & Share Rotation/Deletion Privacy:
+/// 1. Backup referencing a nonexistent `owner_user_id` MUST fail closed (422 MISSING_PLAYLIST_OWNER)
+///    atomically BEFORE mutating/deleting existing tracks or playlists (never downgrading to `None`).
+/// 2. Backup captured BEFORE share code rotation (`old_code` -> `new_code`) preserves live `new_code`
+///    and keeps `GET /api/shared/{old_code}` returning 404.
+/// 3. Backup captured BEFORE deleting a public shared playlist restores its content PRIVATELY
+///    (`is_public=0, share_code=None`) so deleted public share links are never resurrected.
+/// 4. Explicit global (`owner_user_id: None`) and valid owner (`owner_user_id: Some(existing_uid)`)
+///    playlists restore cleanly with preserved IDs, entries, and monotonic versions.
+#[tokio::test]
+async fn test_sd04_backup_owner_fail_closed_share_rotation_and_deleted_share_privacy_ad10() {
+    let (app, state, admin_token, _user_token, user_id) = make_auth_app().await;
+
+    let tid = Uuid::new_v4();
+    let t = Track {
+        id: tid,
+        file_path: "/music/sd04_track.flac".into(),
+        title: Some("SD04 Track".into()),
+        artist: Some("SD04 Artist".into()),
+        album: Some("SD04 Album".into()),
+        album_artist: None,
+        genre: None,
+        year: Some(2026),
+        track_number: Some(1),
+        disc_number: Some(1),
+        duration_ms: Some(180_000),
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(2),
+        format: AudioFormat::Flac,
+        file_size: Some(4096),
+        artwork_id: None,
+        content_hash: None,
+        file_mtime_ns: None,
+        starred: false,
+        rating: 0,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    michi_db::upsert_track(&state.db, &t).await.unwrap();
+
+    // Seed 3 playlists:
+    // (1) pl_rotated: owned by user_id, shared with old_code
+    // (2) pl_deleted: global (None), shared with deleted_code
+    let (pl_rot, _, _) = michi_db::create_playlist_with_tracks(
+        &state.db,
+        &michi_core::PlaylistCreate {
+            name: "SD04 Rotated Share".into(),
+            description: None,
+        },
+        Some(&user_id),
+        &[tid],
+    )
+    .await
+    .unwrap();
+    let (pl_del, _, _) = michi_db::create_playlist_with_tracks(
+        &state.db,
+        &michi_core::PlaylistCreate {
+            name: "SD04 Deleted Share".into(),
+            description: None,
+        },
+        None,
+        &[tid],
+    )
+    .await
+    .unwrap();
+
+    let old_code = "sd04oldcode111";
+    let new_code = "sd04newcode222";
+    let del_code = "sd04delcode333";
+    sqlx::query("UPDATE playlists SET is_public = 1, share_code = ? WHERE id = ?")
+        .bind(old_code)
+        .bind(pl_rot.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE playlists SET is_public = 1, share_code = ? WHERE id = ?")
+        .bind(del_code)
+        .bind(pl_del.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    // Capture authentic backup BEFORE rotation and deletion
+    let (st_exp, backup_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/backup",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_exp, StatusCode::OK);
+
+    // Now rotate pl_rot's share code (old_code -> new_code) AND delete pl_del completely!
+    sqlx::query("UPDATE playlists SET share_code = ? WHERE id = ?")
+        .bind(new_code)
+        .bind(pl_rot.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
+        .bind(pl_del.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM playlists WHERE id = ?")
+        .bind(pl_del.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    // 1. Tamper backup copy to inject a nonexistent owner_user_id -> MUST fail 422 atomically!
+    let mut bad_owner_backup = backup_json.clone();
+    bad_owner_backup["force"] = json!(true);
+    bad_owner_backup["playlists"][0]["owner_user_id"] = json!(Uuid::new_v4().to_string());
+    let (st_bad, v_bad) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/backup/restore",
+        Some(&admin_token),
+        Some(bad_owner_backup),
+    )
+    .await;
+    assert_eq!(
+        st_bad,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "AD10: nonexistent owner_user_id MUST fail closed 422 before mutating DB: {v_bad}"
+    );
+    assert_eq!(
+        v_bad["error"]["code"].as_str(),
+        Some("MISSING_PLAYLIST_OWNER")
+    );
+    // Existing DB must remain 100% intact (pl_rot still has new_code, track still exists!)
+    assert!(michi_db::get_track(&state.db, &tid)
+        .await
+        .unwrap()
+        .is_some());
+    let live_code_after_fail: Option<String> =
+        sqlx::query_scalar("SELECT share_code FROM playlists WHERE id = ?")
+            .bind(pl_rot.id.to_string())
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(live_code_after_fail.as_deref(), Some(new_code));
+
+    // 2. Restore the genuine pre-rotation/pre-deletion backup:
+    let mut force_backup = backup_json.clone();
+    force_backup["force"] = json!(true);
+    let (st_ok, v_ok) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/backup/restore",
+        Some(&admin_token),
+        Some(force_backup),
+    )
+    .await;
+    assert_eq!(
+        st_ok,
+        StatusCode::OK,
+        "AD10: valid backup restore must succeed: {v_ok}"
+    );
+    assert_eq!(v_ok["restore_mode"].as_str(), Some("identity_preserving"));
+
+    // pl_rot MUST retain owner user_id AND live rotated `new_code` (old_code MUST NOT reactivate!)
+    let (rot_owner, rot_pub, rot_code): (Option<String>, i64, Option<String>) =
+        sqlx::query_as("SELECT user_id, is_public, share_code FROM playlists WHERE id = ?")
+            .bind(pl_rot.id.to_string())
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(rot_owner.as_deref(), Some(user_id.to_string().as_str()));
+    assert_eq!(rot_pub, 1);
+    assert_eq!(
+        rot_code.as_deref(),
+        Some(new_code),
+        "AD10: rotated share code must be preserved; old revoked share code must NEVER return"
+    );
+
+    let (st_old_share, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/shared/{old_code}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_old_share,
+        StatusCode::NOT_FOUND,
+        "AD10: old rotated share link MUST return 404 after restoring older backup"
+    );
+
+    // pl_del content is restored cleanly, but PRIVATELY (del_code MUST NOT be resurrected!)
+    let (del_owner, del_pub, del_code_after): (Option<String>, i64, Option<String>) =
+        sqlx::query_as("SELECT user_id, is_public, share_code FROM playlists WHERE id = ?")
+            .bind(pl_del.id.to_string())
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(del_owner, None);
+    assert_eq!(
+        del_pub, 0,
+        "AD10: deleted shared playlist must restore privately (is_public=0)"
+    );
+    assert_eq!(
+        del_code_after, None,
+        "AD10: deleted share code must NOT be resurrected by restoring older backup"
+    );
+    let (st_del_share, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/shared/{del_code}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_del_share,
+        StatusCode::NOT_FOUND,
+        "AD10: deleted playlist share link MUST stay 404"
+    );
+}
