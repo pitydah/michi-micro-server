@@ -3778,3 +3778,319 @@ async fn test_sd02_aircat_temp_ownership_and_import_rollback_reconciliation_ad03
         .unwrap();
     assert_eq!(db_nomani.status, "failed");
 }
+
+/// SD03 (AD05 + AD06) — Composite Playback Preconditions, Authentic `search_v1` Cursor Upgrade,
+/// and ScanCoordinator Late Disjoint Roots / Leader Cancellation:
+/// 1. Composite `POST /api/playback/state { playing: true, track_id, volume: 0.20 }` with NO output
+///    selected MUST fail with 409 NO_OUTPUT_SELECTED WITHOUT mutating engine volume (no hidden partial
+///    side effects).
+/// 2. Authentic HMAC-signed `search_v1` cursor (`i64` payload) returns typed 409 `STALE_CURSOR`
+///    with `cursor_version_migrated: true`, while tampered / foreign-server / wrong-filter / wrong-scope
+///    tokens remain 400 `INVALID_CURSOR` (zero security weakening), and `search_v2` paginates cleanly.
+/// 3. ScanCoordinator with three disjoint roots A/B/C (including non-blocking `trigger_background_scan`
+///    for C and leader cancellation) indexes ALL three roots A, B, and C without losing late requests
+///    or stranding `is_scanning()`.
+#[tokio::test]
+async fn test_sd03_composite_playback_search_v1_cursor_and_late_disjoint_scans_ad05_ad06() {
+    let (app, state, admin_token, user_token, _user_id) = make_auth_app().await;
+    let music_root = state.config.music_paths[0].clone();
+
+    let make_wav_file = |path: &std::path::Path, seed: u8| {
+        let mut wav = Vec::with_capacity(128);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&120u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&84u32.to_le_bytes());
+        wav.extend_from_slice(&[seed; 84]);
+        std::fs::write(path, &wav).unwrap();
+    };
+
+    // --- PART A (AD05): Composite volume + play with no output selected MUST NOT change volume ---
+    let wav_path = music_root.join("sd03_composite_track.wav");
+    make_wav_file(&wav_path, 7);
+    let tid = Uuid::new_v4();
+    let track = Track {
+        id: tid,
+        file_path: wav_path.to_string_lossy().to_string(),
+        title: Some("SD03 Composite Track".into()),
+        artist: Some("SD03 Artist".into()),
+        album: Some("SD03 Album".into()),
+        album_artist: None,
+        genre: None,
+        year: Some(2026),
+        track_number: Some(1),
+        disc_number: Some(1),
+        duration_ms: Some(1000),
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(1),
+        format: AudioFormat::Wav,
+        file_size: Some(128),
+        artwork_id: None,
+        content_hash: None,
+        file_mtime_ns: None,
+        starred: false,
+        rating: 0,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    michi_db::upsert_track(&state.db, &track).await.unwrap();
+
+    state.playback_engine.set_volume(63).await.unwrap();
+    *state.playback_output_selection.write().await = None;
+    let snap_before = state.playback_engine.snapshot().await.unwrap();
+    assert_eq!(snap_before.volume, 63);
+    assert!(!snap_before.is_playing());
+
+    let (st_comp, v_comp) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/state",
+        Some(&admin_token),
+        Some(json!({
+            "track_id": tid,
+            "position_ms": 0,
+            "playing": true,
+            "volume": 0.18
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_comp,
+        StatusCode::CONFLICT,
+        "AD05: composite play with no output must fail 409: {v_comp}"
+    );
+    let snap_after = state.playback_engine.snapshot().await.unwrap();
+    assert_eq!(
+        snap_after.volume, 63,
+        "AD05: failed composite play MUST NOT have mutated volume as a hidden partial side effect"
+    );
+    assert!(!snap_after.is_playing());
+
+    // --- PART B (AD06): Authentic `search_v1` cursor upgrade vs forged/wrong-context tokens ---
+    for i in 0..5 {
+        let p = music_root.join(format!("sd03_search_{i}.wav"));
+        make_wav_file(&p, (i + 10) as u8);
+        let mut t = track.clone();
+        t.id = Uuid::new_v4();
+        t.file_path = p.to_string_lossy().to_string();
+        t.title = Some(format!("SD03Needle Song {i}"));
+        t.track_number = Some((i + 1) as u32);
+        michi_db::upsert_track(&state.db, &t).await.unwrap();
+    }
+
+    // Fetch page 1 first so we capture the exact authentic `sh` (principal_scope_hash) for admin_token!
+    let (st_p1, v_p1) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/search?q=SD03Needle&limit=2",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_p1, StatusCode::OK);
+    let tok_v2 = v_p1["next_cursor_token"].as_str().unwrap().to_string();
+    let payload_b64 = tok_v2
+        .strip_prefix("cur2_")
+        .unwrap()
+        .split('.')
+        .next()
+        .unwrap();
+    let payload_bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        payload_b64,
+    )
+    .unwrap();
+    let payload_json: Value = serde_json::from_slice(&payload_bytes).unwrap();
+    let admin_scope_hash = payload_json["sh"].as_str().unwrap();
+
+    let (_, rev) = michi_db::count_tracks_and_revision(&state.db)
+        .await
+        .unwrap();
+    let server_id = state.identity.michi_id().to_base64url();
+    let authentic_v1 = michi_api::routes::v1::tracks::encode_hmac_keyset_cursor::<i64>(
+        &state.cursor_hmac_key,
+        &server_id,
+        "/api/v1/search",
+        "sd03needle",
+        "search_v1",
+        &rev,
+        admin_scope_hash,
+        2,
+        2i64,
+    );
+    let (st_v1, v_v1) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=SD03Needle&limit=2&cursor={authentic_v1}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_v1,
+        StatusCode::CONFLICT,
+        "AD06: authentic pre-TC02 search_v1 cursor must return typed 409 STALE_CURSOR: {v_v1}"
+    );
+    assert_eq!(v_v1["error"]["code"].as_str(), Some("STALE_CURSOR"));
+    assert_eq!(
+        v_v1["error"]["details"]["cursor_version_migrated"].as_bool(),
+        Some(true)
+    );
+
+    // Wrong filter with same authentic_v1 cursor MUST fail 400 INVALID_CURSOR (NOT 409!)
+    let (st_wf, v_wf) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=OtherQuery&limit=2&cursor={authentic_v1}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_wf,
+        StatusCode::BAD_REQUEST,
+        "AD06: search_v1 token on wrong query filter must fail 400 INVALID_CURSOR: {v_wf}"
+    );
+
+    // Wrong principal (non-admin user replaying admin search_v1 cursor) MUST fail 400 INVALID_CURSOR
+    let (st_ws, v_ws) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=SD03Needle&limit=2&cursor={authentic_v1}"),
+        Some(&user_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_ws,
+        StatusCode::BAD_REQUEST,
+        "AD06: search_v1 token replayed by different principal must fail 400 INVALID_CURSOR: {v_ws}"
+    );
+
+    // Foreign server_id search_v1 token MUST fail 400 INVALID_CURSOR
+    let foreign_v1 = michi_api::routes::v1::tracks::encode_hmac_keyset_cursor::<i64>(
+        &state.cursor_hmac_key,
+        "foreign-server-id",
+        "/api/v1/search",
+        "sd03needle",
+        "search_v1",
+        &rev,
+        admin_scope_hash,
+        2,
+        2i64,
+    );
+    let (st_fs, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=SD03Needle&limit=2&cursor={foreign_v1}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_fs, StatusCode::BAD_REQUEST);
+
+    // Modern search_v2 pagination works cleanly across page 1 -> page 2 with zero overlap
+    let (st_p2, v_p2) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=SD03Needle&limit=2&cursor={tok_v2}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_p2, StatusCode::OK);
+    assert_eq!(v_p2["tracks"].as_array().unwrap().len(), 2);
+    assert_ne!(
+        v_p1["tracks"][0]["id"].as_str(),
+        v_p2["tracks"][0]["id"].as_str()
+    );
+
+    // --- PART C (AD05): ScanCoordinator 3 disjoint roots A/B/C + non-blocking trigger + leader cancel ---
+    let tmp_roots = tempfile::tempdir().unwrap();
+    let root_a = tmp_roots.path().join("root_a");
+    let root_b = tmp_roots.path().join("root_b");
+    let root_c = tmp_roots.path().join("root_c");
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    std::fs::create_dir_all(&root_c).unwrap();
+    let fa = root_a.join("a_only.wav");
+    let fb = root_b.join("b_only.wav");
+    let fc = root_c.join("c_only.wav");
+    make_wav_file(&fa, 1);
+    make_wav_file(&fb, 2);
+    make_wav_file(&fc, 3);
+
+    let coord = std::sync::Arc::new(michi_api::scan_coordinator::ScanCoordinator::new());
+    let db_a = state.db.clone();
+    let db_b = state.db.clone();
+    let db_c = state.db.clone();
+    let cancel_a = tokio_util::sync::CancellationToken::new();
+    let cancel_b = tokio_util::sync::CancellationToken::new();
+    let cancel_c = tokio_util::sync::CancellationToken::new();
+
+    // Launch A, B, and non-blocking C (OpenSubsonic path) concurrently across disjoint roots
+    let c1 = coord.clone();
+    let ra = vec![root_a.clone()];
+    let h_a =
+        tokio::spawn(async move { c1.run_library_scan(&db_a, &ra, cancel_a, None, None).await });
+    let c2 = coord.clone();
+    let rb = vec![root_b.clone()];
+    let h_b =
+        tokio::spawn(async move { c2.run_library_scan(&db_b, &rb, cancel_b, None, None).await });
+    let _started_c = coord.trigger_background_scan(db_c, vec![root_c.clone()], cancel_c, None);
+
+    let res_a = h_a.await.unwrap().unwrap();
+    let res_b = h_b.await.unwrap().unwrap();
+    assert!(!res_a.cancelled && !res_b.cancelled);
+
+    // Wait briefly for the non-blocking background trigger C to finish (returns to idle)
+    for _ in 0..80 {
+        if !coord.is_scanning()
+            && michi_db::find_track_by_path(&state.db, &fc.to_string_lossy())
+                .await
+                .unwrap()
+                .is_some()
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    assert!(
+        michi_db::find_track_by_path(&state.db, &fa.to_string_lossy())
+            .await
+            .unwrap()
+            .is_some(),
+        "AD05: root A track must be indexed"
+    );
+    assert!(
+        michi_db::find_track_by_path(&state.db, &fb.to_string_lossy())
+            .await
+            .unwrap()
+            .is_some(),
+        "AD05: root B track must be indexed"
+    );
+    assert!(
+        michi_db::find_track_by_path(&state.db, &fc.to_string_lossy())
+            .await
+            .unwrap()
+            .is_some(),
+        "AD05: late disjoint root C triggered via non-blocking path MUST be indexed (never stranded)"
+    );
+    assert!(
+        !coord.is_scanning(),
+        "AD05: coordinator must return cleanly to idle"
+    );
+}

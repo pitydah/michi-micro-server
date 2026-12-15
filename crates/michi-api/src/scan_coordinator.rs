@@ -39,9 +39,12 @@ struct CoordinatorState {
     running: bool,
     current_gen: u64,
     completed_gen: u64,
+    notify_seq: u64,
     pending_rerun: bool,
     pending_roots: Vec<PathBuf>,
     last_outcome: Option<Result<ScanOutcome, String>>,
+    /// Bounded ring of recent `(gen, scanned_roots, outcome)` so waiters match their exact covered roots.
+    gen_outcomes: Vec<(u64, Vec<PathBuf>, Result<ScanOutcome, String>)>,
     total_passes_executed: u64,
 }
 
@@ -62,13 +65,14 @@ struct ActiveScanGuard {
 impl Drop for ActiveScanGuard {
     fn drop(&mut self) {
         self.scanning.store(false, Ordering::SeqCst);
-        let gen_val = if let Ok(mut st) = self.state.lock() {
+        let notify = if let Ok(mut st) = self.state.lock() {
             st.running = false;
-            st.completed_gen
+            st.notify_seq = st.notify_seq.wrapping_add(1);
+            st.notify_seq
         } else {
             0
         };
-        let _ = self.gen_tx.send(gen_val);
+        let _ = self.gen_tx.send(notify);
     }
 }
 
@@ -119,8 +123,9 @@ impl ScanCoordinator {
     }
 
     /// Non-blocking trigger used by asynchronous APIs such as OpenSubsonic `startScan`.
-    /// Returns `Ok(true)` if a new background scan was started, or `Ok(false)` if a scan is
-    /// already running (still coalescing `music_paths` into a single bounded follow-up pass).
+    /// Returns `true` if a new background scan was started immediately, or `false` if a scan is
+    /// already running (still queueing `music_paths` AND spawning a coalesced successor task so
+    /// late disjoint roots are never stranded if the active leader is cancelled or reaches its burst cap).
     pub fn trigger_background_scan(
         self: &Arc<Self>,
         db: SqlitePool,
@@ -138,16 +143,13 @@ impl ScanCoordinator {
                 false
             }
         };
-        if already_running {
-            return false;
-        }
         let coord = Arc::clone(self);
         tokio::spawn(async move {
             let _ = coord
                 .run_library_scan(&db, &music_paths, cancel, tx.as_ref(), None)
                 .await;
         });
-        true
+        !already_running
     }
 
     /// Runs a root-aware, mount-safe, cancellable library scan and reconciliation.
@@ -180,23 +182,33 @@ impl ScanCoordinator {
         let mut requested_target_gen: Option<u64> = None;
 
         loop {
-            let become_leader = {
+            let become_leader: Option<(u64, Vec<PathBuf>)> = {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(target) = requested_target_gen {
-                    if st.completed_gen >= target {
-                        if let Some(res) = st.last_outcome.clone() {
-                            return res;
-                        }
+                    // SD03 (§4.3): Return ONLY a generation >= target that actually covered ALL
+                    // of this caller's requested roots (never return an unrelated generation outcome!).
+                    if let Some((_, _, res)) = st.gen_outcomes.iter().rev().find(|(g, roots, _)| {
+                        *g >= target && music_paths.iter().all(|p| roots.contains(p))
+                    }) {
+                        return res.clone();
+                    }
+                    // If the active leader finished/cancelled without covering our roots, re-arm!
+                    if !st.running {
+                        requested_target_gen = None;
                     }
                 }
                 if !st.running {
                     st.running = true;
                     st.current_gen += 1;
                     let my_gen = st.current_gen;
+                    // SD03 (§4.3): Preserve and merge any queued pending_roots from a cancelled/capped
+                    // predecessor instead of clearing them!
+                    let mut start_roots = music_paths.to_vec();
+                    let inherited = std::mem::take(&mut st.pending_roots);
+                    Self::merge_roots(&mut start_roots, &inherited);
                     st.pending_rerun = false;
-                    st.pending_roots.clear();
                     self.scanning.store(true, Ordering::SeqCst);
-                    Some(my_gen)
+                    Some((my_gen, start_roots))
                 } else {
                     if requested_target_gen.is_none() {
                         Self::merge_roots(&mut st.pending_roots, music_paths);
@@ -209,7 +221,7 @@ impl ScanCoordinator {
                 }
             };
 
-            if let Some(my_gen) = become_leader {
+            if let Some((my_gen, start_roots)) = become_leader {
                 // RAII guard guarantees `scanning=false`, `running=false`, and waiter wakeup on drop/cancel/panic.
                 let _guard = ActiveScanGuard {
                     scanning: self.scanning.clone(),
@@ -217,7 +229,7 @@ impl ScanCoordinator {
                     gen_tx: self.gen_tx.clone(),
                 };
                 return self
-                    .run_leader_loop(db, music_paths, cancel, tx, job_id, my_gen)
+                    .run_leader_loop(db, &start_roots, cancel, tx, job_id, my_gen)
                     .await;
             }
 
@@ -249,6 +261,7 @@ impl ScanCoordinator {
         job_id: Option<&str>,
         mut active_gen: u64,
     ) -> Result<ScanOutcome, String> {
+        const MAX_BURST_PASSES: u8 = 8;
         let mut current_paths = initial_paths.to_vec();
         let mut pass = 0u8;
         let mut last_result: Result<ScanOutcome, String>;
@@ -261,13 +274,22 @@ impl ScanCoordinator {
 
             let completed_val = active_gen;
             let mut follow_up: Option<Vec<PathBuf>> = None;
-            {
+            let notify_val = {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.total_passes_executed += 1;
                 st.completed_gen = completed_val;
                 st.last_outcome = Some(res.clone());
+                let pass_cancelled = matches!(&res, Ok(o) if o.cancelled);
+                if !pass_cancelled {
+                    st.gen_outcomes
+                        .push((completed_val, current_paths.clone(), res.clone()));
+                    if st.gen_outcomes.len() > 16 {
+                        let excess = st.gen_outcomes.len() - 16;
+                        st.gen_outcomes.drain(0..excess);
+                    }
+                }
 
-                if st.pending_rerun && !cancel.is_cancelled() && pass < 2 {
+                if st.pending_rerun && !cancel.is_cancelled() && pass < MAX_BURST_PASSES {
                     let next_roots = std::mem::take(&mut st.pending_roots);
                     st.pending_rerun = false;
                     st.current_gen += 1;
@@ -278,8 +300,10 @@ impl ScanCoordinator {
                         next_roots
                     });
                 }
-            }
-            let _ = self.gen_tx.send(completed_val);
+                st.notify_seq = st.notify_seq.wrapping_add(1);
+                st.notify_seq
+            };
+            let _ = self.gen_tx.send(notify_val);
             last_result = res;
 
             match follow_up {

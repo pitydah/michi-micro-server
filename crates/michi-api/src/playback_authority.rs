@@ -319,12 +319,42 @@ pub async fn execute_playback_command(
             playing,
             volume,
         } => {
+            // SD03 (§4.1.1): Resolve ALL fallible preconditions (track lookup AND output selection/resolution)
+            // BEFORE applying any side effect such as `set_volume` so a failed composite request never
+            // leaves a hidden partial volume mutation behind.
             let resolved_track = if let Some(tid) = track_id {
                 let resolver = michi_playback::SqliteTrackResolver::new(
                     state.db.clone(),
                     state.config.music_paths.clone(),
                 );
                 Some(resolver.get_track(tid).await.map_err(map_playback_err)?)
+            } else {
+                None
+            };
+
+            let resolved_output_plan = if playing && resolved_track.is_some() {
+                let selection = state
+                    .playback_output_selection
+                    .read()
+                    .await
+                    .clone()
+                    .ok_or_else(|| {
+                        PlaybackAuthorityError::new(
+                            StatusCode::CONFLICT,
+                            "NO_OUTPUT_SELECTED",
+                            "no playback output selected",
+                        )
+                    })?;
+                let plan = crate::output::resolve_output(&selection, state)
+                    .await
+                    .map_err(|e| {
+                        PlaybackAuthorityError::new(
+                            StatusCode::BAD_GATEWAY,
+                            e.error_code(),
+                            e.to_string(),
+                        )
+                    })?;
+                Some(plan)
             } else {
                 None
             };
@@ -338,28 +368,7 @@ pub async fn execute_playback_command(
             }
 
             if playing {
-                if let Some(track) = resolved_track {
-                    let selection = state
-                        .playback_output_selection
-                        .read()
-                        .await
-                        .clone()
-                        .ok_or_else(|| {
-                            PlaybackAuthorityError::new(
-                                StatusCode::CONFLICT,
-                                "NO_OUTPUT_SELECTED",
-                                "no playback output selected",
-                            )
-                        })?;
-                    let plan = crate::output::resolve_output(&selection, state)
-                        .await
-                        .map_err(|e| {
-                            PlaybackAuthorityError::new(
-                                StatusCode::BAD_GATEWAY,
-                                e.error_code(),
-                                e.to_string(),
-                            )
-                        })?;
+                if let (Some(track), Some(plan)) = (resolved_track, resolved_output_plan) {
                     let desc = plan.description.clone();
                     state
                         .playback_engine
