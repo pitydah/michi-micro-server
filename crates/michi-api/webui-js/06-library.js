@@ -213,12 +213,14 @@ function qhSwitchLibraryMode(mode){
   if(albumsTab){albumsTab.classList.toggle('active',next==='albums');albumsTab.setAttribute('aria-selected',String(next==='albums'));albumsTab.tabIndex=next==='albums'?0:-1;}
   const grid=$('#qh-albums-grid'),table=$('#library-table');
   if(next==='albums'){
+    qhActiveAlbumMeta=null;qhRenderAlbumDetailHeader();
     if(grid)grid.hidden=false;if(table)table.hidden=true;
     for(const suffix of ['','-top']){const bar=$('#qh-library-pagination'+suffix);if(bar)bar.hidden=true;}
     const ctx=$('#qh-library-context');if(ctx)ctx.textContent=t('qh.music.tab_albums');
     const back=$('#qh-library-back');if(back)back.hidden=true;
-    void qhLoadAlbums();
+    if(qhAlbumsState==='ready'&&qhAlbumsList.length){qhRenderAlbumsGrid();}else{void qhLoadAlbums();}
   }else{
+    qhActiveAlbumMeta=null;qhRenderAlbumDetailHeader();
     if(grid)grid.hidden=true;if(table)table.hidden=false;
     qhRenderLibrary(false);
   }
@@ -298,7 +300,7 @@ function qhRenderAlbumDetailHeader(){
   const retId=String(alb.id||'');
   backBtn.addEventListener('click',()=>{
     qhActiveAlbumMeta=null;hdr.hidden=true;hdr.replaceChildren();
-    if(typeof qhSetLibraryMode==='function')qhSetLibraryMode('albums');
+    qhSwitchLibraryMode('albums');
     document.querySelector('#qh-albums-grid .qh-album-card[data-album-id="'+CSS.escape(retId)+'"]')?.focus();
   });
   actions.append(playBtn,backBtn);
