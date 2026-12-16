@@ -993,14 +993,22 @@ async fn test_r3_a03_a04_a05_aircat_push_chunks_no_overwrite_and_crash_recovery(
         .join(&sid_rec)
         .join("crash_recover.wav");
     let now_s = Utc::now().to_rfc3339();
-    michi_db::upsert_aircat_push_journal(
+    // SD02: a legitimate crashed durable publish persists the proven `device_inode` of the file
+    // it created; recovery adopts only files whose live inode matches that proof.
+    let proven_inode = michi_api::durable_publish::file_device_inode(&published_disk);
+    michi_db::upsert_aircat_push_journal_v2(
         &h.pool,
-        &michi_db::AirCatPushJournalRecord {
+        &michi_db::AirCatPushJournalV2 {
             session_id: sid_rec.clone(),
             destination_root_id: "music_0".to_string(),
             staging_path: staging_path.to_string_lossy().to_string(),
             temp_dest_path: None,
             final_dest_path: Some(published_disk.to_string_lossy().to_string()),
+            candidate_rel_path: Some("crash_recover.wav".to_string()),
+            temp_rel_path: None,
+            attempt_seq: 1,
+            device_inode: proven_inode,
+            quarantine_reason: None,
             expected_sha256: sha_rec.clone(),
             expected_size_bytes: wav_rec.len() as i64,
             owner_principal_id: home1_pid.clone(),

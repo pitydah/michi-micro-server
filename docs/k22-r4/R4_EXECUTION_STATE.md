@@ -1,33 +1,28 @@
-# K22-R4 Execution State (Terminal Product Refinement Checkpoint)
+# K22-R4 & Sprint Definitivo R1.1 Execution State
 
-- **Date**: 2026-12-13
-- **Status**: `TERMINAL_PRODUCT_REFINEMENT_PR_AND_CERTIFICATION` (PR #35 merged at `84a45b446100` 24/24 CI PASS; PR #36 Final Closure merged at `3f327c19cd44` 24/24 CI PASS; Terminal Product Refinement packages `TP01`..`TP07` verified on `k22-r4/terminal-product-refinement`; entering `TP08` single protected PR, terminal CI, merge, final AMD64 TAR, patches, and certification seal)
-- **Verdict**: `NO_GO_EXTERNAL_ONLY` (0 internal technical P0 blockers; `READY_FOR_PRODUCTION = false`, `H20_PHYSICAL = NO-GO`)
-- **Prior PR #35 Merge Commit (`main`)**: `84a45b44610085e4fde72c9d0e99c2079051ae9f` (tree `c7c7e8a6cd4a1de6f32f66f71ad69cc7ad63c671`, `main` push CI `49066647099` 24/24 PASS)
-- **Prior PR #36 Final Closure Merge Commit (`main`)**: `3f327c19cd4456f288a71725d174d0df11e789e8` (tree `c4a4a65013a18996149749773190244c5a8a165f`, `main` push CI `49130078934` 24/24 PASS)
-- **Active Refinement Branch**: `k22-r4/terminal-product-refinement` (single protected PR -> `main`; separated Line F / Line W / Delivery commits; Legacy Consolidation explicitly excluded)
-- **Mobile Master (read-only)**: `origin/master` `425a22074d4e5c550791470930269f0eca379ae5` (`MOBILE_MSH = BLOCKED_CLIENT`; local dirty checkout `ae66a4f8` left untouched)
+- **Date**: 2026-12-15
+- **Status**: `SPRINT_DEFINITIVO_R1_1_PR_AND_FINAL_DELIVERY` (PR #35 `84a45b446100`, PR #36 `3f327c19cd44`, PR #37 `118283fbb587`, PR #39 `74fdf91cd8d4`, and PR #40 `2b2ad6949d40` merged with 24/24 CI PASS; Sprint Definitivo R1.1 packages `SD01`–`SD07` verified on `fix/micro-server-terminal-stabilization`; executing `SD08` single protected PR, 24/24 CI, merge, final AMD64 TAR, isolated `60 -> 61 -> rollback` lab, live Mobile Gradle lab, and tree-verified patches)
+- **Verdict**: `INTERNAL_CLOSURE_COMPLETE_EXTERNAL_PENDING` (0 internal technical P0 blockers; `READY_FOR_PRODUCTION = false`, `H20_PHYSICAL = NO-GO`, `SB01 = SIGNOFF_PENDING`, `MOBILE_MSH = BLOCKED_CLIENT`, `NATIVE_SAFARI = NOT_RUN_EXTERNAL_PLATFORM`)
+- **Pre-Sprint `main` Baseline (PR #40)**: `2b2ad6949d40f12e701868c9bfb4c3bed72720e2` (tree `3ad384b3b5c214c7a7ec60ea59e690031df191fa`, `main` push CI `49391889125` 24/24 PASS)
+- **Active Branch**: `fix/micro-server-terminal-stabilization` (single protected PR -> `main`; PR #38 `docs/micro-server-product-overhaul` kept strictly separate/read-only)
+- **Mobile Master (read-only)**: `origin/master` `425a22074d4e5c550791470930269f0eca379ae5` (`MOBILE_MSH = BLOCKED_CLIENT`; local checkout `ae66a4f8` untouched)
 - **Link Pin (read-only)**: `c21692c8a47e6d141df8d3a26fed619a1cc531ff` (`SB01 = SIGNOFF_PENDING`)
 - **Music Stream Pin (read-only)**: `c7b80f588369cb02179ebbc987944ff40eb9248b`
 
-## Terminal Product Refinement Package Progress (`TP01`..`TP08`)
+## Sprint Definitivo R1.1 Package Progress (`SD01`..`SD08`)
 
-| Package | Line | Scope | Status | Verified Evidence |
+| Package | Acceptance IDs | Scope | Status | Verified Evidence |
 |---|---|---|---|---|
-| `TP01` | F | Baseline AMD64 Lab Candidate TAR (`3f327c19cd44`) | `COMPLETED` | `target/release-evidence/k22-r4/michi-micro-server-k22-r4-3f327c19cd44-amd64.tar` (`sha256: 086583e86584fd819c6932691412c580775f8ff43e95d8f1d6ff2f85dcde1f97`, `amd64/linux`, strict-TLS + Mobile `425a2207` lab PASS; final TAR rebuilt from merged `main` HEAD in `TP08`) |
-| `TP02` | F | Mobile Handoff, Presets, Admin Filters & 4-Route Pagination Parity | `VERIFIED_LOCAL` | `c9fc58c`; reconciled `K22_R4_MOBILE_HANDOFF.md` & `K22_R4_OPERATOR_RUNBOOK.md` (`MICHI_AIRCAT_IMPORT_ROOT`), verified verbatim 5-preset Rust == WebUI == Handoff parity (`test_tp02_handoff_and_webui_preset_scope_parity`, `test_tp02_aircat_admin_filters_two_principals_grant_cas_and_4_route_pagination`) |
-| `TP03` | F | AirCat Ownership Inode Fix, Full Sync Upload, Handoff & Revocation | `VERIFIED_LOCAL` | `c9fc58c` + `a54ad3a` + `13ce0ac`; persisted `journal.device_inode` & fail-closed inode ownership in `aircat_push.rs` (`test_tp03_aircat_recovery_preexisting_same_hash_not_adopted_or_deleted`), real 2-chunk `>1 MiB` Sync upload + Handoff pos/neg + Home grant revocation (`test_tp03_sync_full_chunked_upload_handoff_pos_neg_and_home_revocation`), `aircat_tests` 11/11 PASS, upgraded `U10`/`U12`/`U14`/`U15` live browser E2E PASS |
-| `TP04` | F | Sync & DTO Divergence Reproduction & Honest Classification | `VERIFIED_LOCAL` | `a54ad3a`; `test_tp04_sync_manifest_delta_state_catalog_and_dto_reproduction` + frozen `vendor/michi-link/schemas/*.json` validation (`tp04_live_sync_dto_fixtures.json`, `tp04_sync_dto_differential.json`), classifying `F-SYNC-01..03`, `F-CAT-01`, `F-DTO-01` in `R4_LAB_DIFFERENTIAL_REPORT.md` without unilateral contract drift |
-| `TP05` | W | Signature UX — Musical Surfaces (Home, Library, Albums, Now Playing, Queue) | `VERIFIED_LOCAL` | `13ce0ac`; locale tabular numerals, responsive 5th card, unobstructed mobile Hero toast placement, `.qh-track-playing` active row anchor, `#qh-library-search-chip`, studio `.np-cover-placeholder` vignette + ring, inline `#qh-sig-summary` (honest `Unverified`), `.qh-queue-row.active` anchor, `.mini-player.is-active` accent hairline |
-| `TP06` | W | Signature UX — Operational Surfaces (Michi Link, Permissions, Transfers) | `VERIFIED_LOCAL` | `13ce0ac`; live 1s server-TTL `.qh-pin-countdown`, safe `id#<8>` `.qh-device-id-chip` for same-name Home devices, generation-scoped `_qhGrantDrafts`, global-policy-blocked scope chips (`.qh-scope-domain-chip--blocked`), `#qh-transfer-summary-strip`, honest `.qh-transfer-progress` bars |
-| `TP07` | W | Authenticated CLS Elimination (`0.137 -> 0.062`), 50-Cycle Stress & A11y | `VERIFIED_LOCAL` | `13ce0ac`; `warm_auth` CLS p95 `0.137 -> 0.062` (`-54.7%`, all 20 samples `<= 0.10`), `cold_anon` CLS `0.044 -> 0.037`, 50-cycle 100k+WS+RSS stress (`+1` listener, mid-session catalog revision bump, bounded heap/DOM), 12/12 R08 visual diff Chromium+Firefox PASS (`max 0.2954% <= 0.5%`), 48/48 QH checks, 24/24 E2E pytest, 15/15 journeys |
-| `TP08` | F/W/C | Full Regression, Single Protected PR, Terminal CI, Final TAR & Seal | `IN_PROGRESS` | Opening single protected PR `k22-r4/terminal-product-refinement` -> `main`, terminal 24/24 CI, merge, final AMD64 TAR, verified patches, Mobile `425a2207` lab, and head-bound certification manifest |
-
-## Prior Final Closure Packages (`CL01`..`CL10`)
-
-Completed and merged into `main` via PR #36 (`3f327c19cd4456f288a71725d174d0df11e789e8`, `main` push CI `49130078934` 24/24 PASS).
+| `SD01` | `AD01`, `AD02` | Sync Delta Streaming Completeness (`>5,000` tracks) & Journal Overflow/Prune Guards | `VERIFIED_LOCAL` | `c729fdc`; `test_sd01_sync_delta_completeness_streaming_and_journal_overflow_ad01_ad02`, `test_tp04`, `michi-db` 21/21 |
+| `SD02` | `AD03`, `AD04` | AirCat Proven-Inode Recovery (`None => false`) & Import Fail-Closed Rollback (`409 ROLLBACK_RECONCILIATION_REQUIRED`) | `VERIFIED_LOCAL` | `9fa3c09`; `test_sd02_aircat_temp_ownership_fail_closed_and_import_rollback_reconciliation_ad03_ad04`, `test_tc03`, `aircat_tests` 11/11, `api` import 16/16 |
+| `SD03` | `AD05`, `AD06` | Composite Playback Preconditions, `search_v1` Cursor Upgrade `409 STALE_CURSOR`, & Late Disjoint Scan Roots | `VERIFIED_LOCAL` | `81e4936`; `test_sd03_composite_playback_preconditions_search_v1_upgrade_and_disjoint_scan_ad05_ad06`, `test_tc05`, `test_tc06` |
+| `SD04` | `AD07`–`AD10` | Playlist Owner `422` Fail-Closed Validation, Rotated Share Privacy, Link Schema Conflict Matrix, Isolated `60->61->Rollback` Lab | `VERIFIED_LOCAL` | `042cf77`; `test_sd04_backup_restore_playlist_owner_validation_and_rotated_share_privacy`, `test_tc04`, `MICHI_LINK_CT_PROPOSAL.md`, final Docker labs in `SD08` |
+| `SD05` | `AD11`–`AD13` | Signature UX Musical Surfaces (Editorial Album Detail Header + Focus Return, Queue Hierarchy, Smart Playlist Badges) | `VERIFIED_LOCAL` | `4de90d9`, `49374a9`; 48/48 QH gates, 28/28 K20.1/K20.2, 15/15 K22-R4 journeys |
+| `SD06` | `AD14` | Signature UX Operational Surfaces (Transfer Center Selection/Error Truth, 9-Locale Schema `60->61` Maintenance Advisory) | `VERIFIED_LOCAL` | `866d8c4`; 48/48 QH gates, 928 keys x 9 locales, 94/94 action contracts, 0 DAG violations |
+| `SD07` | `AD15`, `AD16` | Resource Budget (`35.42 MB` RSS), 100k Keyset (`388 µs` p95), `n=20` Perf (`0.062` Auth CLS), 150-Cycle Stability, Multi-Engine Chromium+Firefox | `VERIFIED_LOCAL` | `sd07_resource_budget.json`, `sd07_catalog_scale_100k.json`, `sd07_webui_perf_150cycles.json`, `sd07_multiengine_a11y.json` |
+| `SD08` | `AD17`, `AD18` | Unified Runbook/Handoff, Full Workspace Regression, Protected PR, 24/24 CI, Merge, Final AMD64 TAR, Isolated `60->61->Rollback` & Mobile Labs, Patches | `IN_PROGRESS` | Executing pre-PR full regression, protected PR, 24/24 CI, merge, and final delivery artifacts |
 
 ## Active Blockers
 
 - **Internal Technical**: None.
-- **External (Preserved Honestly)**: `H20_PHYSICAL = NO-GO`, `MS_PH10 = ROOT_CAUSE_PENDING`, `READY_FOR_PRODUCTION = false`, `SB01 = SIGNOFF_PENDING`, `MOBILE_MSH = BLOCKED_CLIENT`, `NATIVE_SAFARI = NOT_RUN_EXTERNAL_PLATFORM`.
+- **External (Preserved Honestly)**: `H20_PHYSICAL = NO-GO`, `MS_PH10 = ROOT_CAUSE_PENDING`, `READY_FOR_PRODUCTION = false`, `SB01 = SIGNOFF_PENDING`, `MOBILE_MSH = BLOCKED_CLIENT`, `NATIVE_SAFARI = NOT_RUN_EXTERNAL_PLATFORM`, `LINUX_WEBKIT = NOT_RUN_HOST_DEPS_MISSING`.
