@@ -529,6 +529,7 @@ function qhNormalizePushSession(raw) {
     can_retry: s.can_retry === true || upper === 'IMPORT_PENDING' || upper === 'STAGED' || raw.import_pending === true,
     can_cancel: ['PROPOSED', 'ADMITTED', 'RECEIVING', 'VERIFIED', 'IMPORT_PENDING'].includes(upper),
     is_published: upper === 'PUBLISHED' || upper === 'INDEXED' || upper === 'COMMITTED',
+    is_error: ['FAILED', 'QUARANTINED', 'RECONCILIATION_REQUIRED', 'REJECTED'].includes(upper),
   };
 }
 
@@ -599,6 +600,7 @@ async function loadTransferCenter() {
       var normAll = pushSessions.map(qhNormalizePushSession).filter(function (x) { return x && x.session_id; });
       var pubCount = normAll.filter(function (x) { return x.is_published; }).length;
       var pendCount = normAll.filter(function (x) { return x.can_retry || x.upper === 'IMPORT_PENDING'; }).length;
+      var errCount = normAll.filter(function (x) { return x.is_error; }).length;
       var addStat = function (label, val, mod) {
         var pill = document.createElement('span');
         pill.className = 'qh-transfer-stat' + (mod ? ' ' + mod : '');
@@ -608,6 +610,7 @@ async function loadTransferCenter() {
       if (normAll.length || syncUploads.length) {
         addStat(t('qh.transfers.state_published'), pubCount, pubCount ? 'qh-transfer-stat--ok' : '');
         addStat(t('qh.transfers.state_import_pending'), pendCount, pendCount ? 'qh-transfer-stat--warn' : '');
+        if (errCount) addStat(t('qh.transfers.state_failed'), errCount, 'qh-transfer-stat--err');
         addStat(t('qh.transfers.sync_uploads'), syncUploads.length, '');
       }
     }
@@ -621,7 +624,9 @@ async function loadTransferCenter() {
         var s = qhNormalizePushSession(raw);
         if (!s || !s.session_id) return;
         var row = document.createElement('div');
-        row.className = 'device-card qh-transfer-list-row';
+        var isSelected = !!_qhSelectedTransferId && s.session_id === _qhSelectedTransferId;
+        row.className = 'device-card qh-transfer-list-row' + (isSelected ? ' is-selected' : '');
+        if (isSelected) row.setAttribute('aria-current', 'true');
         row.dataset.transferSessionId = s.session_id;
         row.dataset.transferState = s.upper;
 
@@ -631,7 +636,7 @@ async function loadTransferCenter() {
         title.className = 'device-card__name';
         title.textContent = s.filename + ' ';
         var badge = document.createElement('span');
-        badge.className = 'badge ' + (s.is_published ? 'stable' : s.can_retry ? 'warning' : 'disabled');
+        badge.className = 'badge ' + (s.is_published ? 'stable' : s.can_retry ? 'warning' : s.is_error ? 'error' : 'disabled');
         badge.textContent = s.state;
         title.appendChild(badge);
         info.appendChild(title);
@@ -716,6 +721,15 @@ async function inspectAirCatPushSession(explicitId) {
     return;
   }
   _qhSelectedTransferId = sid;
+  var transferListEl = $('#qh-transfer-sessions-list');
+  if (transferListEl) {
+    transferListEl.querySelectorAll('.qh-transfer-list-row').forEach(function (r) {
+      var active = r.dataset.transferSessionId === sid;
+      r.classList.toggle('is-selected', active);
+      if (active) r.setAttribute('aria-current', 'true');
+      else r.removeAttribute('aria-current');
+    });
+  }
   if (input && input.value.trim() !== sid) input.value = sid;
   out.textContent = t('common.loading');
   try {
@@ -738,7 +752,7 @@ async function inspectAirCatPushSession(explicitId) {
     head.className = 'device-card__name';
     head.textContent = s.filename + ' ';
     var badge = document.createElement('span');
-    badge.className = 'badge ' + (s.is_published ? 'stable' : s.can_retry ? 'warning' : 'disabled');
+    badge.className = 'badge ' + (s.is_published ? 'stable' : s.can_retry ? 'warning' : s.is_error ? 'error' : 'disabled');
     badge.textContent = s.state;
     head.appendChild(badge);
     info.appendChild(head);
@@ -866,6 +880,11 @@ async function inspectAirCatPushSession(explicitId) {
       ok.className = 'qh-muted-help qh-mt-2';
       ok.textContent = t('qh.transfers.published');
       info.appendChild(ok);
+    } else if (s.is_error) {
+      var errNote = document.createElement('p');
+      errNote.className = 'pairing-banner pairing-banner--warn qh-mt-2';
+      errNote.textContent = s.state + (s.error_code ? ' (' + s.error_code + ')' : '') + (s.error_message ? ': ' + s.error_message : '');
+      info.appendChild(errNote);
     }
 
     card.appendChild(info);

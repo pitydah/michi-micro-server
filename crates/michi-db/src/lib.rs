@@ -6275,7 +6275,7 @@ pub async fn get_tracks_manifest_paged(
         .await?;
     let rows = sqlx::query(
         "SELECT id, file_path, title, artist, album, duration_ms, artwork_id
-         FROM tracks ORDER BY file_path ASC LIMIT ? OFFSET ?",
+         FROM tracks ORDER BY file_path ASC, id ASC LIMIT ? OFFSET ?",
     )
     .bind(limit.clamp(1, 5000))
     .bind(offset.max(0))
@@ -6299,6 +6299,79 @@ pub async fn get_tracks_manifest_paged(
         })
         .collect();
     Ok((items, total))
+}
+
+/// SD01: Locate the exact `(file_path, id)` keyset anchor at 0-based `cursor - 1` inside an
+/// open read snapshot transaction so subsequent streaming batches use pure keyset seeks.
+pub async fn get_tracks_manifest_anchor_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    cursor: i64,
+) -> Result<Option<(String, String)>, DbError> {
+    if cursor <= 0 {
+        return Ok(None);
+    }
+    let row = sqlx::query(
+        "SELECT file_path, id FROM tracks ORDER BY file_path ASC, id ASC LIMIT 1 OFFSET ?",
+    )
+    .bind(cursor - 1)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(|r| {
+        (
+            r.get::<&str, _>("file_path").to_string(),
+            r.get::<&str, _>("id").to_string(),
+        )
+    }))
+}
+
+/// SD01: Fetch a bounded keyset batch of tracks (`ORDER BY file_path ASC, id ASC`) inside an open
+/// read snapshot transaction without allocating the full library in memory.
+pub async fn get_tracks_manifest_batch_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    after: Option<(&str, &str)>,
+    batch_size: i64,
+) -> Result<Vec<ManifestTrackTuple>, DbError> {
+    let limit = batch_size.clamp(1, 1000);
+    let rows = match after {
+        None => {
+            sqlx::query(
+                "SELECT id, file_path, title, artist, album, duration_ms, artwork_id
+                 FROM tracks ORDER BY file_path ASC, id ASC LIMIT ?",
+            )
+            .bind(limit)
+            .fetch_all(&mut **tx)
+            .await?
+        }
+        Some((fp, id)) => {
+            sqlx::query(
+                "SELECT id, file_path, title, artist, album, duration_ms, artwork_id
+                 FROM tracks
+                 WHERE (file_path, id) > (?, ?)
+                 ORDER BY file_path ASC, id ASC
+                 LIMIT ?",
+            )
+            .bind(fp)
+            .bind(id)
+            .bind(limit)
+            .fetch_all(&mut **tx)
+            .await?
+        }
+    };
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let id = Uuid::parse_str(r.get::<&str, _>("id")).unwrap_or(Uuid::nil());
+            (
+                id,
+                r.get::<&str, _>("file_path").to_string(),
+                r.get::<Option<String>, _>("title"),
+                r.get::<Option<String>, _>("artist"),
+                r.get::<Option<String>, _>("album"),
+                r.get::<Option<i64>, _>("duration_ms"),
+                r.get::<Option<String>, _>("artwork_id").unwrap_or_default(),
+            )
+        })
+        .collect())
 }
 
 pub async fn update_track(
@@ -9606,7 +9679,7 @@ pub async fn read_journal_delta_since(
     let needs_reset = since_seq < 0
         || since_seq > high_watermark_seq
         || (last_reset_seq > 0 && since_seq < last_reset_seq)
-        || (since_seq > 0 && since_seq + 1 < min_retained_seq);
+        || (min_retained_seq > 1 && since_seq + 1 < min_retained_seq);
 
     if needs_reset {
         tx.commit().await?;

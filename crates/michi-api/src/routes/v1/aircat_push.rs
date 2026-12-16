@@ -2840,22 +2840,76 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
         }
         cursor = journals.last().map(|j| j.session_id.clone());
 
+        /// SD02: Remove a journaled temp file ONLY after proving `(device, inode)` ownership via
+        /// `durable_publish::remove_owned_published_file`. Never deletes unproven, foreign, or
+        /// symlinked paths; returns `Err(reason)` so the caller quarantines the journal honestly.
+        async fn remove_owned_temp_for_journal(
+            tmp_path: &str,
+            expected_device_inode: Option<&str>,
+        ) -> Result<(), String> {
+            let path = PathBuf::from(tmp_path);
+            let expected = expected_device_inode
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            // If no inode was persisted yet, a genuinely absent temp file is harmless (`Missing`),
+            // while ANY existing file/symlink/dir at `tmp_path` is unproven and MUST NOT be unlinked.
+            if expected.is_none() {
+                return match std::fs::symlink_metadata(&path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Ok(_) => Err(format!(
+                        "refusing to delete unproven temp file without device_inode proof: {}",
+                        path.display()
+                    )),
+                    Err(e) => Err(format!(
+                        "cannot inspect temp file {} without device_inode proof: {e}",
+                        path.display()
+                    )),
+                };
+            }
+            let owned = crate::durable_publish::OwnedPublishedFile {
+                path: path.clone(),
+                device_inode: expected,
+            };
+            let outcome = tokio::task::spawn_blocking(move || {
+                crate::durable_publish::remove_owned_published_file(&owned)
+            })
+            .await
+            .unwrap_or_else(|e| crate::durable_publish::RemoveOwnedOutcome::IoError(e.to_string()));
+            match outcome {
+                crate::durable_publish::RemoveOwnedOutcome::Removed
+                | crate::durable_publish::RemoveOwnedOutcome::Missing => Ok(()),
+                crate::durable_publish::RemoveOwnedOutcome::RefusedUnprovenOwnership => Err(
+                    "refused temp cleanup: unproven ownership (missing device_inode)".to_string(),
+                ),
+                crate::durable_publish::RemoveOwnedOutcome::RefusedSymlink => {
+                    Err("refused temp cleanup: temp_dest_path is a symlink".to_string())
+                }
+                crate::durable_publish::RemoveOwnedOutcome::RefusedInodeMismatch => Err(
+                    "refused temp cleanup: temp_dest_path device_inode does not match journal"
+                        .to_string(),
+                ),
+                crate::durable_publish::RemoveOwnedOutcome::IoError(e) => {
+                    Err(format!("temp cleanup IO error: {e}"))
+                }
+            }
+        }
+
         for mut j in journals {
             match j.phase.as_str() {
                 "INTENT" | "INTENT_RESERVED" | "TEMP_SYNCED" | "PUBLISH_INTENT" => {
-                    // Remove any orphan temp file recorded in journal
-                    if let Some(ref tmp) = j.temp_dest_path {
-                        let _ = tokio::fs::remove_file(tmp).await;
-                    }
-
-                    // R4-A02 / TP03 critical ownership guard: ONLY in `PUBLISH_INTENT` (after
-                    // recording our exclusive temp file's exact `(dev, ino)` before `hard_link`)
-                    // may recovery adopt `final_path`. Pre-existing files with identical SHA-256
-                    // or journals lacking `device_inode` MUST NEVER be adopted or deleted.
+                    // R4-A02 / TP03 / SD02 critical ownership guard: resolve `PUBLISH_INTENT`
+                    // candidate BEFORE cleaning up `temp_dest_path`, and ONLY adopt `final_path`
+                    // when `device_inode` is proven and matches regular file + size + SHA-256.
                     if j.phase == "PUBLISH_INTENT" {
                         if let Some(ref final_path_str) = j.final_dest_path {
                             let final_path = PathBuf::from(final_path_str);
-                            let inode_matches = match j.device_inode.as_deref() {
+                            let inode_matches = match j
+                                .device_inode
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
                                 Some(expected_ino) => {
                                     file_device_inode(&final_path).as_deref() == Some(expected_ino)
                                 }
@@ -2868,6 +2922,23 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
                                     &j.expected_sha256,
                                 )
                             {
+                                if let Some(ref tmp) = j.temp_dest_path {
+                                    if let Err(reason) = remove_owned_temp_for_journal(
+                                        tmp,
+                                        j.device_inode.as_deref(),
+                                    )
+                                    .await
+                                    {
+                                        let _ = michi_db::quarantine_aircat_push_journal(
+                                            &state.db,
+                                            &j.session_id,
+                                            &reason,
+                                        )
+                                        .await;
+                                        summary.quarantined += 1;
+                                        continue;
+                                    }
+                                }
                                 let rec_opt =
                                     michi_db::get_aircat_push_session(&state.db, &j.session_id)
                                         .await
@@ -2887,8 +2958,17 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
 
                                 j.device_inode = file_device_inode(&final_path);
                                 j.phase = "FILE_VISIBLE".to_string();
-                                let _ =
-                                    michi_db::upsert_aircat_push_journal_v2(&state.db, &j).await;
+                                if let Err(e) =
+                                    michi_db::upsert_aircat_push_journal_v2(&state.db, &j).await
+                                {
+                                    tracing::warn!(
+                                        session_id = %j.session_id,
+                                        error = %e,
+                                        "failed persisting FILE_VISIBLE transition during recovery"
+                                    );
+                                    summary.errors += 1;
+                                    continue;
+                                }
 
                                 let meta = michi_metadata::read_metadata_safe(&final_path);
                                 let track = build_track_from_published(
@@ -2932,6 +3012,22 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
                                 }
                                 continue;
                             }
+                        }
+                    }
+
+                    // SD02: Clean up owned temp file ONLY after proving ownership; quarantine on mismatch/symlink/unproven!
+                    if let Some(ref tmp) = j.temp_dest_path {
+                        if let Err(reason) =
+                            remove_owned_temp_for_journal(tmp, j.device_inode.as_deref()).await
+                        {
+                            let _ = michi_db::quarantine_aircat_push_journal(
+                                &state.db,
+                                &j.session_id,
+                                &reason,
+                            )
+                            .await;
+                            summary.quarantined += 1;
+                            continue;
                         }
                     }
 
@@ -2979,8 +3075,20 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
                     summary.intent_rolled_back += 1;
                 }
                 "FILE_VISIBLE" | "PUBLISHED_FILE" | "INDEX_PENDING" => {
+                    // SD02: Never blindly unlink temp_dest_path without proven ownership
                     if let Some(ref tmp) = j.temp_dest_path {
-                        let _ = tokio::fs::remove_file(tmp).await;
+                        if let Err(reason) =
+                            remove_owned_temp_for_journal(tmp, j.device_inode.as_deref()).await
+                        {
+                            let _ = michi_db::quarantine_aircat_push_journal(
+                                &state.db,
+                                &j.session_id,
+                                &reason,
+                            )
+                            .await;
+                            summary.quarantined += 1;
+                            continue;
+                        }
                     }
                     let Some(ref final_path_str) = j.final_dest_path else {
                         let _ = michi_db::quarantine_aircat_push_journal(
@@ -3009,11 +3117,19 @@ pub async fn reconcile_aircat_push_journal(state: &AppState) -> AirCatPushReconc
                         })
                         .unwrap_or_else(|| "recovered.flac".to_string());
 
-                    let visible_inode_ok = match j.device_inode.as_deref() {
+                    // SD02: Fail-closed ownership proof — NEVER `None => true`! Legacy or incomplete
+                    // journals lacking `device_inode` are conservatively quarantined without deleting
+                    // or adopting bytes on disk.
+                    let visible_inode_ok = match j
+                        .device_inode
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
                         Some(expected_ino) => {
                             file_device_inode(&final_path).as_deref() == Some(expected_ino)
                         }
-                        None => true,
+                        None => false,
                     };
                     if visible_inode_ok
                         && is_verified_regular_file(

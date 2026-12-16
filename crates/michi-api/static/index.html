@@ -182,6 +182,7 @@
                     <span data-i18n="qh.music.stale_cursor">The catalog changed while paging. Reload from the first page to see current items.</span>
                     <button type="button" class="btn btn-sm btn-primary" id="qh-library-reload-btn" data-qh-click="qh-reload-stale-catalog" data-i18n="qh.music.reload_catalog">Reload catalog</button>
                 </div>
+                <div class="qh-album-detail-header" id="qh-album-detail-header" hidden></div>
                 <div class="qh-albums-grid" id="qh-albums-grid" hidden></div>
                 <div class="qh-page-nav qh-page-nav-top" id="qh-library-pagination-top" hidden>
                     <button type="button" class="btn btn-ghost" id="qh-library-prev-top" data-i18n="qh.history.prev">Previous</button>
@@ -1001,6 +1002,7 @@
                         <div class="panel qh-danger-panel">
                             <div class="panel-header"><span data-i18n="qh.operation.restore">Restore Backup</span> <span class="badge error" data-i18n="qh.settings.danger_zone">Destructive maintenance</span></div>
                             <p class="qh-help-compact" data-i18n="qh.legacy.restore_help">Restore database data from a canonical backup; music files are not included.</p>
+                            <p class="qh-schema-advisory" id="qh-backup-schema-advisory" data-i18n="qh.maint.schema_advisory">Schema 60 to 61 upgrades are additive. Preserve server_id, keep a /config snapshot, and reconcile revocations in isolation before restoring an older snapshot.</p>
                             <div class="panel-row"><label for="backup-restore-file" class="panel-label" data-i18n="qh.ui.backup_file">Backup JSON</label><input type="file" id="backup-restore-file" class="panel-input" accept=".json"></div>
                             <div class="panel-row"><span class="panel-label"></span><button type="button" class="btn btn-danger btn-sm" id="qh-settings-restore" data-qh-click="restore-backup" data-i18n="qh.maint.restore_action">Restore Database</button></div>
                             <div id="backup-restore-result" class="panel-result" role="status" aria-live="polite"></div>

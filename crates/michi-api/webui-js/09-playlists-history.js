@@ -15,7 +15,8 @@ function qhRenderPlaylistCards(playlists,container){
   container.replaceChildren();const epoch=qhLibraryEpoch;
   for(const p of playlists){if(!qhValidTrackId(p.id))continue;
     const card=document.createElement('div');card.className='playlist-item qh-playlist-card';
-    const open=document.createElement('button');open.type='button';open.className='qh-playlist-open';open.innerHTML=fluentIcon('list')+'<span><strong>'+esc(p.name||'—')+'</strong><span>'+esc(p.description||'')+'</span></span>';
+    const isSmart=typeof p.description==='string'&&p.description.startsWith('Smart playlist');
+    const open=document.createElement('button');open.type='button';open.className='qh-playlist-open';open.innerHTML=fluentIcon(isSmart?'star':'list')+'<span><strong>'+esc(p.name||'—')+(isSmart?' <span class="badge beta qh-playlist-smart-badge">'+esc(t('qh.ui.playlist_smart'))+'</span>':'')+'</strong><span>'+esc(p.description||'')+'</span></span>';
     const current=()=>epoch===qhLibraryEpoch&&AuthSession.state==='authenticated'&&card.isConnected;
     open.addEventListener('click',()=>{if(current())openPlaylistTracks(p.id,p.name);});card.append(open);
     const meta=document.createElement('span');meta.className='qh-playlist-count';meta.textContent=Number.isSafeInteger(p.track_count)&&p.track_count>=0?String(p.track_count):'—';card.append(meta);

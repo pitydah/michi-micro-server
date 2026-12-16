@@ -1465,6 +1465,31 @@ body[data-qh-player="detail"] .np-cover { max-width:280px; align-self:center; }
   *,*::before,*::after { animation-duration:0s!important; transition-duration:0s!important; scroll-behavior:auto!important; }
 }
 
+/* SD05/SD06 Signature UX: Editorial Albums, Queue Hierarchy, Playlist Provenance, Operational Polish */
+.qh-albums-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(176px, 44vw), 1fr)); gap:var(--qh-space-4,16px); margin-top:var(--qh-space-3,12px); }
+.qh-album-card { display:flex; flex-direction:column; gap:10px; padding:10px; border-radius:var(--qh-radius-lg,14px); border:1px solid var(--border); background:var(--qh-surface, var(--surface)); color:var(--text-1); text-align:left; cursor:pointer; transition:transform var(--qh-duration-fast,150ms) ease, border-color var(--qh-duration-fast,150ms) ease, background var(--qh-duration-fast,150ms) ease; }
+.qh-album-card:hover,.qh-album-card:focus-visible { border-color:color-mix(in srgb, var(--primary) 55%, var(--border)); transform:translateY(-2px); }
+.qh-album-art { aspect-ratio:1/1; width:100%; border-radius:10px; overflow:hidden; background:color-mix(in srgb, var(--qh-surface-2, var(--surface-2)) 88%, var(--primary) 12%); display:grid; place-items:center; color:var(--text-3); }
+.qh-album-art img { width:100%; height:100%; object-fit:cover; display:block; }
+.qh-album-copy { display:flex; flex-direction:column; gap:3px; min-width:0; }
+.qh-album-copy strong { font-size:var(--qh-type-body,.9375rem); font-weight:600; color:var(--text-1); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.qh-album-copy span { font-size:var(--qh-type-sm,.8125rem); color:var(--text-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.qh-album-detail-header { display:flex; flex-wrap:wrap; align-items:center; gap:var(--qh-space-4,16px); padding:var(--qh-space-4,16px); margin:var(--qh-space-3,12px) 0; border-radius:var(--qh-radius-lg,14px); border:1px solid var(--border); background:color-mix(in srgb, var(--qh-surface, var(--surface)) 94%, var(--primary) 6%); }
+.qh-album-detail-art { width:88px; height:88px; flex:0 0 88px; border-radius:10px; overflow:hidden; background:var(--qh-surface-2, var(--surface-2)); display:grid; place-items:center; color:var(--text-3); }
+.qh-album-detail-art img { width:100%; height:100%; object-fit:cover; display:block; }
+.qh-album-detail-copy { flex:1 1 220px; min-width:0; display:flex; flex-direction:column; gap:6px; }
+.qh-album-detail-title { margin:0; font-size:var(--qh-type-heading,1.1875rem); line-height:1.25; color:var(--text-1); overflow-wrap:anywhere; }
+.qh-album-detail-meta { margin:0; font-size:var(--qh-type-label,.875rem); color:var(--text-3); font-variant-numeric:tabular-nums; }
+.qh-album-detail-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:4px; }
+.qh-album-detail-actions .btn { min-height:44px; display:inline-flex; align-items:center; gap:6px; }
+.qh-queue-index { font-size:var(--qh-type-xs,.75rem); font-variant-numeric:tabular-nums; color:var(--text-3); min-width:22px; flex:0 0 22px; text-align:right; opacity:.8; }
+.qh-queue-row.active { border-left:3px solid var(--primary); background:color-mix(in srgb, var(--primary) 10%, transparent); }
+.qh-queue-next-pill { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-size:var(--qh-type-xs,.75rem); font-weight:600; color:var(--primary); background:color-mix(in srgb, var(--primary) 14%, transparent); vertical-align:middle; }
+.qh-playlist-smart-badge { margin-left:6px; vertical-align:middle; font-size:var(--qh-type-xs,.75rem); }
+.qh-transfer-list-row.is-selected { border-color:var(--primary); box-shadow:0 0 0 1px color-mix(in srgb, var(--primary) 45%, transparent); }
+.qh-transfer-stat--err { color:var(--danger, #e5534b); border-color:color-mix(in srgb, var(--danger, #e5534b) 45%, var(--border)); background:color-mix(in srgb, var(--danger, #e5534b) 10%, transparent); }
+.qh-schema-advisory { margin-top:var(--qh-space-3,12px); padding:12px 14px; border-radius:10px; border:1px solid color-mix(in srgb, var(--warning, #d29922) 45%, var(--border)); background:color-mix(in srgb, var(--warning, #d29922) 9%, transparent); font-size:var(--qh-type-sm,.8125rem); line-height:1.45; color:var(--text-2); }
+
 /* Quiet Hi-Fi settings index, single destination per action. Brand is not a UI glyph. */
 .sidebar .brand-mark { display:grid; width:48px; height:48px; flex:0 0 48px; place-items:center; }
 .sidebar .sidebar-logo-img { display:block; width:100%; height:100%; object-fit:contain; filter:none; }

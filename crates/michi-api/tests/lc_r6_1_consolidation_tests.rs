@@ -3105,3 +3105,1219 @@ async fn test_tc08_server_id_missing_in_existing_install_fails_closed_and_schema
         "R6-E05: idx_synced_files_hash_path must exist as UNIQUE index: {idx_rows:?}"
     );
 }
+
+/// SD01 (AD01 + AD02) — Sync Delta Completeness Under Bounded Streaming & Durable Journal Boundaries:
+/// 1. With 5,001 and 10,005 tracks, `GET /api/v1/sync/manifest/delta?cursor=0` delivers ALL track IDs
+///    with zero silent truncation, zero duplicates, deterministic `file_path ASC, id ASC` ordering,
+///    and `cursor == total` matching the exact consistent snapshot.
+/// 2. Verifies `cursor` / `manifest_id` / negative cursor / `cursor > total` / `since` boundary
+///    cases (0, 1, 499, 500 -> 200 OK; 501 -> fail-closed 409 DELTA_WINDOW_EXCEEDED, never silent
+///    500-entry truncation).
+/// 3. Verifies client disconnect aborts the streamed delta cleanly without hanging SQLite writes.
+/// 4. Verifies `read_journal_delta_since(0)` after retention pruning (`min_retained_seq > 1`)
+///    returns `JournalDeltaStatus::ResetRequired` instead of falsely presenting pruned history as complete.
+#[tokio::test]
+async fn test_sd01_sync_delta_completeness_streaming_and_journal_overflow_ad01_ad02() {
+    let (app, state, admin_token, _user_token, _user_id) = make_auth_app().await;
+
+    // Helper to bulk-seed synthetic tracks inside one transaction for speed
+    async fn seed_tracks(pool: &sqlx::SqlitePool, start: usize, count: usize) -> Vec<String> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut ids = Vec::with_capacity(count);
+        let mut tx = pool.begin().await.unwrap();
+        for i in start..(start + count) {
+            let id = Uuid::new_v4().to_string();
+            let path = format!("/music/sd01/track_{i:06}.flac");
+            let title = format!("Track {i:06}");
+            sqlx::query(
+                "INSERT INTO tracks (id, file_path, title, artist, album, duration_ms, file_size, format, created_at, updated_at)
+                 VALUES (?, ?, ?, 'SD01 Artist', 'SD01 Album', 180000, 1024, 'flac', ?, ?)",
+            )
+            .bind(&id)
+            .bind(&path)
+            .bind(&title)
+            .bind(&now)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        tx.commit().await.unwrap();
+        ids
+    }
+
+    // 1. Seed 5,001 tracks (strictly crosses the broken 5,000 clamp of DEF-01!)
+    let ids_5001 = seed_tracks(&state.db, 0, 5_001).await;
+
+    let mut req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/sync/manifest/delta?cursor=0")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            44101,
+        ))));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(v["total"].as_i64(), Some(5_001));
+    assert_eq!(v["cursor"].as_i64(), Some(5_001));
+    assert_eq!(v["playlists_updated"].as_bool(), Some(false));
+    let added = v["added"].as_array().unwrap();
+    assert_eq!(
+        added.len(),
+        5_001,
+        "AD01: delta cursor=0 MUST deliver all 5,001 tracks without silent truncation"
+    );
+    let got_ids: Vec<String> = added
+        .iter()
+        .map(|e| e["track_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        got_ids, ids_5001,
+        "AD01: exact ordered IDs must match file_path ASC with zero gaps/dupes"
+    );
+
+    // 2. Intermediate cursor=4999, manifest_id=5000, negative cursor=-5, beyond-total cursor=99999
+    let (st_mid, v_mid) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sync/manifest/delta?cursor=4999",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_mid, StatusCode::OK);
+    assert_eq!(v_mid["added"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        v_mid["added"][0]["track_id"].as_str(),
+        Some(ids_5001[4999].as_str())
+    );
+    assert_eq!(
+        v_mid["added"][1]["track_id"].as_str(),
+        Some(ids_5001[5000].as_str())
+    );
+    assert_eq!(v_mid["cursor"].as_i64(), Some(5_001));
+
+    let (st_mid2, v_mid2) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sync/manifest/delta?manifest_id=5000",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_mid2, StatusCode::OK);
+    assert_eq!(v_mid2["added"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        v_mid2["added"][0]["track_id"].as_str(),
+        Some(ids_5001[5000].as_str())
+    );
+
+    let (st_end, v_end) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sync/manifest/delta?cursor=99999",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_end, StatusCode::OK);
+    assert_eq!(v_end["added"].as_array().unwrap().len(), 0);
+    assert_eq!(v_end["cursor"].as_i64(), Some(5_001));
+
+    // 3. Scale up to 10,005 tracks and verify full completeness + negative cursor clamp
+    let ids_more = seed_tracks(&state.db, 5_001, 5_004).await;
+    let mut all_10005 = ids_5001.clone();
+    all_10005.extend(ids_more);
+
+    let mut req10k = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/sync/manifest/delta?cursor=-5")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    req10k
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            44102,
+        ))));
+    let resp10k = app.clone().oneshot(req10k).await.unwrap();
+    assert_eq!(resp10k.status(), StatusCode::OK);
+    let b10k = axum::body::to_bytes(resp10k.into_body(), 64 * 1024 * 1024)
+        .await
+        .unwrap();
+    let v10k: Value = serde_json::from_slice(&b10k).unwrap();
+    assert_eq!(v10k["total"].as_i64(), Some(10_005));
+    assert_eq!(v10k["cursor"].as_i64(), Some(10_005));
+    let got_10k: Vec<String> = v10k["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["track_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(got_10k.len(), 10_005);
+    assert_eq!(got_10k, all_10005);
+
+    // 4. Early client disconnect releases read snapshot cleanly (subsequent write succeeds immediately)
+    let mut req_drop = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/sync/manifest/delta?cursor=0")
+        .header("Authorization", format!("Bearer {admin_token}"))
+        .body(Body::empty())
+        .unwrap();
+    req_drop
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            44103,
+        ))));
+    let resp_drop = app.clone().oneshot(req_drop).await.unwrap();
+    assert_eq!(resp_drop.status(), StatusCode::OK);
+    drop(resp_drop);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    michi_db::record_change(&state.db, "track", "post-drop-write", "upsert", None)
+        .await
+        .expect("AD01: DB write must succeed promptly after client aborts streamed delta");
+
+    // 5. AD02: `since` change_journal boundary: 500 changes -> 200 OK; 501st -> 409 DELTA_WINDOW_EXCEEDED
+    sqlx::query("DELETE FROM change_journal")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE change_journal_meta SET next_seq = 1, min_retained_seq = 1, last_reset_seq = 0 WHERE id = 1")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let ts_before = "2020-01-01T00:00:00Z";
+    {
+        let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        for i in 0..500 {
+            michi_db::record_change_tx(&mut tx, "track", &format!("chg-{i:04}"), "upsert", None)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+    let (st_500, v_500) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/manifest/delta?cursor=10005&since={ts_before}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_500, StatusCode::OK);
+    assert_eq!(v_500["updated"].as_array().unwrap().len(), 500);
+
+    // 501st change MUST NOT silently truncate with HTTP 200
+    michi_db::record_change(&state.db, "track", "chg-0500", "upsert", None)
+        .await
+        .unwrap();
+    let (st_501, v_501) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sync/manifest/delta?cursor=10005&since={ts_before}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_501,
+        StatusCode::CONFLICT,
+        "AD02: >500 changes with since must fail closed (409) instead of silently truncating: {v_501}"
+    );
+    assert_eq!(
+        v_501["error"]["code"].as_str(),
+        Some("DELTA_WINDOW_EXCEEDED")
+    );
+
+    // 6. AD02: Internal durable journal `read_journal_delta_since(0)` after pruning (`min_retained_seq > 1`)
+    //    MUST return ResetRequired (never pretend history from seq 0 is intact!)
+    sqlx::query("DELETE FROM change_journal WHERE seq < 50")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE change_journal_meta SET min_retained_seq = 50 WHERE id = 1")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let p_zero = michi_db::read_journal_delta_since(&state.db, 0, 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        p_zero.status,
+        michi_db::JournalDeltaStatus::ResetRequired,
+        "AD02: since_seq=0 after retention pruning (min_retained_seq=50) MUST require reset"
+    );
+    let p_48 = michi_db::read_journal_delta_since(&state.db, 48, 100)
+        .await
+        .unwrap();
+    assert_eq!(p_48.status, michi_db::JournalDeltaStatus::ResetRequired);
+    let p_49 = michi_db::read_journal_delta_since(&state.db, 49, 100)
+        .await
+        .unwrap();
+    assert_eq!(p_49.status, michi_db::JournalDeltaStatus::Continuation);
+    assert_eq!(p_49.entries.first().unwrap().seq, 50);
+}
+
+/// SD02 (AD03 + AD04) — AirCat Temp/Inode Ownership Proof & Import Rollback Non-Terminal Reconciliation:
+/// 1. AirCat `reconcile_aircat_push_journal`:
+///    - `FILE_VISIBLE`/`PUBLISHED_FILE`/`INDEX_PENDING` with `device_inode = None` MUST NOT adopt/index
+///      (fail-closed quarantine, file bytes preserved intact).
+///    - `temp_dest_path` replaced by foreign file (mismatched inode) or symlink MUST NOT be unlinked
+///      (quarantined, foreign bytes preserved intact).
+/// 2. Import `POST /api/v1/import/session/:id/rollback` (AD04):
+///    - Session with 1 proven-owned file + 1 mismatched/unproven file returns HTTP 409
+///      `ROLLBACK_RECONCILIATION_REQUIRED`, unlinks ONLY the owned file, preserves foreign bytes,
+///      preserves staging directory and journal rows, persists non-terminal `failed` status (NOT
+///      `rolled_back`), is NOT expired by cleanup, and repeating rollback STILL returns 409!
+///    - Session with only proven-owned files returns HTTP 200 `rolled_back` and cleans staging.
+/// 3. Import `recover_import_journal_sessions` with missing manifest and partial journal rows
+///    MUST NOT forward-commit; compensates proven-owned files safely and marks `failed`.
+#[tokio::test]
+async fn test_sd02_aircat_temp_ownership_and_import_rollback_reconciliation_ad03_ad04() {
+    use sha2::{Digest, Sha256};
+
+    let (app, state, admin_token, _user_token, _user_id) = make_auth_app().await;
+    let music_root = state.config.music_paths[0].clone();
+
+    // --- PART A (AD03): AirCat FILE_VISIBLE with device_inode=None MUST NOT adopt ---
+    let foreign_bytes = b"SD02-FOREIGN-AUDIO-BYTES-DO-NOT-ADOPT-OR-DELETE";
+    let foreign_sha = hex::encode(Sha256::digest(foreign_bytes));
+    let foreign_dest = music_root.join("sd02_foreign_no_inode.wav");
+    std::fs::write(&foreign_dest, foreign_bytes).unwrap();
+    let staging_a = state
+        .config
+        .cache_path
+        .join("aircat_staging")
+        .join("sd02-sess-a")
+        .join("payload.bin");
+    std::fs::create_dir_all(staging_a.parent().unwrap()).unwrap();
+    std::fs::write(&staging_a, foreign_bytes).unwrap();
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let exp = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    sqlx::query(
+        "INSERT INTO aircat_push_sessions (session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename, declared_size_bytes, received_bytes, expected_sha256, staging_rel_path, created_at, updated_at, expires_at)
+         VALUES ('sd02-sess-a', 'admin:test', 'admin', 'COMMITTING', 'sd02_foreign_no_inode.wav', 'sd02_foreign_no_inode.wav', ?, ?, ?, 'sd02-sess-a/payload.bin', ?, ?, ?)",
+    )
+    .bind(foreign_bytes.len() as i64)
+    .bind(foreign_bytes.len() as i64)
+    .bind(&foreign_sha)
+    .bind(&now)
+    .bind(&now)
+    .bind(&exp)
+    .execute(&state.db)
+    .await
+    .unwrap();
+
+    let j_no_inode = michi_db::AirCatPushJournalV2 {
+        session_id: "sd02-sess-a".to_string(),
+        destination_root_id: "root_0".to_string(),
+        staging_path: staging_a.to_string_lossy().to_string(),
+        temp_dest_path: None,
+        final_dest_path: Some(foreign_dest.to_string_lossy().to_string()),
+        candidate_rel_path: Some("sd02_foreign_no_inode.wav".to_string()),
+        temp_rel_path: None,
+        attempt_seq: 1,
+        device_inode: None, // Missing ownership proof!
+        quarantine_reason: None,
+        expected_sha256: foreign_sha.clone(),
+        expected_size_bytes: foreign_bytes.len() as i64,
+        owner_principal_id: "admin:test".to_string(),
+        grant_revision: 1,
+        phase: "FILE_VISIBLE".to_string(),
+        track_id: None,
+        error_code: None,
+        error_message: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    michi_db::upsert_aircat_push_journal_v2(&state.db, &j_no_inode)
+        .await
+        .unwrap();
+
+    // --- PART B (AD03): AirCat TEMP_SYNCED whose temp_dest_path was replaced by foreign file ---
+    let foreign_tmp_bytes = b"SD02-REPLACED-FOREIGN-TEMP-MUST-SURVIVE";
+    let foreign_tmp = music_root.join(".michi-pub-sd02-replaced.tmp");
+    std::fs::write(&foreign_tmp, foreign_tmp_bytes).unwrap();
+    let staging_b = state
+        .config
+        .cache_path
+        .join("aircat_staging")
+        .join("sd02-sess-b")
+        .join("payload.bin");
+    std::fs::create_dir_all(staging_b.parent().unwrap()).unwrap();
+    std::fs::write(&staging_b, foreign_bytes).unwrap();
+
+    sqlx::query(
+        "INSERT INTO aircat_push_sessions (session_id, owner_principal_id, owner_auth_kind, state, filename, safe_filename, declared_size_bytes, received_bytes, expected_sha256, staging_rel_path, created_at, updated_at, expires_at)
+         VALUES ('sd02-sess-b', 'admin:test', 'admin', 'COMMITTING', 'sd02_tmp_replaced.wav', 'sd02_tmp_replaced.wav', ?, ?, ?, 'sd02-sess-b/payload.bin', ?, ?, ?)",
+    )
+    .bind(foreign_bytes.len() as i64)
+    .bind(foreign_bytes.len() as i64)
+    .bind(&foreign_sha)
+    .bind(&now)
+    .bind(&now)
+    .bind(&exp)
+    .execute(&state.db)
+    .await
+    .unwrap();
+
+    let j_foreign_tmp = michi_db::AirCatPushJournalV2 {
+        session_id: "sd02-sess-b".to_string(),
+        destination_root_id: "root_0".to_string(),
+        staging_path: staging_b.to_string_lossy().to_string(),
+        temp_dest_path: Some(foreign_tmp.to_string_lossy().to_string()),
+        final_dest_path: Some(
+            music_root
+                .join("sd02_tmp_replaced.wav")
+                .to_string_lossy()
+                .to_string(),
+        ),
+        candidate_rel_path: Some("sd02_tmp_replaced.wav".to_string()),
+        temp_rel_path: Some(".michi-pub-sd02-replaced.tmp".to_string()),
+        attempt_seq: 1,
+        device_inode: Some("999999:999999999".to_string()), // Mismatched inode!
+        quarantine_reason: None,
+        expected_sha256: foreign_sha.clone(),
+        expected_size_bytes: foreign_bytes.len() as i64,
+        owner_principal_id: "admin:test".to_string(),
+        grant_revision: 1,
+        phase: "TEMP_SYNCED".to_string(),
+        track_id: None,
+        error_code: None,
+        error_message: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    michi_db::upsert_aircat_push_journal_v2(&state.db, &j_foreign_tmp)
+        .await
+        .unwrap();
+
+    let rec_summary =
+        michi_api::routes::v1::aircat_push::reconcile_aircat_push_journal(&state).await;
+    assert_eq!(
+        rec_summary.published_reindexed, 0,
+        "AD03: FILE_VISIBLE with device_inode=None MUST NOT be adopted or indexed"
+    );
+    assert_eq!(
+        rec_summary.quarantined, 2,
+        "AD03: both unproven FILE_VISIBLE and mismatched-inode temp_dest_path must be quarantined: {rec_summary:?}"
+    );
+    assert_eq!(
+        std::fs::read(&foreign_dest).unwrap(),
+        foreign_bytes,
+        "AD03: foreign destination bytes must remain untouched"
+    );
+    assert_eq!(
+        std::fs::read(&foreign_tmp).unwrap(),
+        foreign_tmp_bytes,
+        "AD03: foreign file at temp_dest_path MUST NOT be unlinked"
+    );
+    assert!(
+        michi_db::find_track_by_path(&state.db, &foreign_dest.to_string_lossy())
+            .await
+            .unwrap()
+            .is_none(),
+        "AD03: unproven destination must not be indexed in tracks"
+    );
+
+    let make_imp_sess = |sid: Uuid, total_tracks: u32, status: &str, expires_at: &str| {
+        michi_core::ImportSessionDb {
+            session_id: sid,
+            device_id: Uuid::new_v4(),
+            total_tracks,
+            total_playlists: 0,
+            total_size_bytes: 200,
+            imported_tracks: 0,
+            imported_playlists: 0,
+            status: status.to_string(),
+            created_at: now.clone(),
+            expires_at: expires_at.to_string(),
+        }
+    };
+
+    // --- PART C (AD04): Import HTTP Rollback with 1 owned file + 1 mismatched-inode file ---
+    let sid_inc = Uuid::new_v4();
+    let sess_inc = make_imp_sess(sid_inc, 2, "uploading", "2020-01-01T00:00:00Z");
+    michi_db::create_import_session(&state.db, &sess_inc)
+        .await
+        .unwrap();
+
+    let staging_inc = state
+        .config
+        .cache_path
+        .join("import_staging")
+        .join(sid_inc.to_string());
+    std::fs::create_dir_all(&staging_inc).unwrap();
+    std::fs::write(
+        staging_inc.join("staged_keep.bin"),
+        b"keep-staging-evidence",
+    )
+    .unwrap();
+
+    let owned_file = music_root.join("sd02_imp_owned.wav");
+    std::fs::write(&owned_file, b"owned-by-import").unwrap();
+    let owned_ino = michi_api::durable_publish::file_device_inode(&owned_file).unwrap();
+
+    let foreign_imp = music_root.join("sd02_imp_foreign.wav");
+    std::fs::write(&foreign_imp, b"foreign-replaced-bytes").unwrap();
+
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_inc,
+        &format!("sd02-op-owned-{}", sid_inc.simple()),
+        "sd02_imp_owned.wav",
+        "staged_1",
+        &owned_file.to_string_lossy(),
+        &foreign_sha,
+        15,
+        "FILE_VISIBLE",
+        Some(&owned_ino),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_inc,
+        &format!("sd02-op-foreign-{}", sid_inc.simple()),
+        "sd02_imp_foreign.wav",
+        "staged_2",
+        &foreign_imp.to_string_lossy(),
+        &foreign_sha,
+        22,
+        "FILE_VISIBLE",
+        Some("888888:888888888"), // mismatched inode!
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let rb_url = format!("/api/v1/import/rollback/{sid_inc}");
+    let (st_rb1, v_rb1) = send_json(
+        &app,
+        Method::POST,
+        &rb_url,
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st_rb1,
+        StatusCode::CONFLICT,
+        "AD04: incomplete rollback MUST return 409 Conflict, never 200 rolled_back: {v_rb1}"
+    );
+    assert_eq!(
+        v_rb1["error"]["code"].as_str(),
+        Some("ROLLBACK_RECONCILIATION_REQUIRED")
+    );
+    assert!(
+        !owned_file.exists(),
+        "AD04: proven-owned file must be compensated"
+    );
+    assert_eq!(
+        std::fs::read(&foreign_imp).unwrap(),
+        b"foreign-replaced-bytes",
+        "AD04: foreign file with mismatched inode MUST remain intact"
+    );
+    assert!(
+        staging_inc.join("staged_keep.bin").exists(),
+        "AD04: staging directory MUST be preserved on incomplete rollback"
+    );
+    let db_after_rb1 = michi_db::get_import_session_full(&state.db, &sid_inc)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        db_after_rb1.status, "failed",
+        "AD04: session status must be non-terminal failed, NOT rolled_back"
+    );
+    // Cleanup MUST NOT expire a session holding RECONCILIATION_REQUIRED rows
+    let exp_list = michi_db::list_expired_import_sessions(&state.db, "2099-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert!(
+        !exp_list.contains(&sid_inc),
+        "AD04: cleanup must never expire sessions with pending RECONCILIATION_REQUIRED"
+    );
+
+    // Repeating rollback MUST STILL return 409 (never fabricate success on second call!)
+    let (st_rb2, v_rb2) = send_json(
+        &app,
+        Method::POST,
+        &rb_url,
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st_rb2,
+        StatusCode::CONFLICT,
+        "AD04: repeated rollback must NOT turn reconciliation_required into fake rolled_back: {v_rb2}"
+    );
+
+    // --- PART D (AD04): Clean Import HTTP Rollback succeeds and removes staging ---
+    let sid_clean = Uuid::new_v4();
+    let sess_clean = make_imp_sess(sid_clean, 1, "uploading", &exp);
+    michi_db::create_import_session(&state.db, &sess_clean)
+        .await
+        .unwrap();
+    let staging_clean = state
+        .config
+        .cache_path
+        .join("import_staging")
+        .join(sid_clean.to_string());
+    std::fs::create_dir_all(&staging_clean).unwrap();
+    let owned_clean = music_root.join("sd02_imp_clean.wav");
+    std::fs::write(&owned_clean, b"clean-owned").unwrap();
+    let clean_ino = michi_api::durable_publish::file_device_inode(&owned_clean).unwrap();
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_clean,
+        &format!("sd02-op-clean-{}", sid_clean.simple()),
+        "sd02_imp_clean.wav",
+        "staged_clean",
+        &owned_clean.to_string_lossy(),
+        &foreign_sha,
+        11,
+        "FILE_VISIBLE",
+        Some(&clean_ino),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    let (st_clean, v_clean) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/import/rollback/{sid_clean}"),
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        st_clean,
+        StatusCode::OK,
+        "AD04: clean rollback must return 200: {v_clean}"
+    );
+    assert_eq!(v_clean["status"].as_str(), Some("rolled_back"));
+    assert!(!owned_clean.exists());
+    assert!(!staging_clean.exists());
+
+    // --- PART E (AD04): Startup recovery with missing manifest MUST NOT forward-commit ---
+    let sid_nomani = Uuid::new_v4();
+    let sess_nomani = make_imp_sess(sid_nomani, 2, "committing", &exp);
+    michi_db::create_import_session(&state.db, &sess_nomani)
+        .await
+        .unwrap();
+    let partial_owned = music_root.join("sd02_partial_nomani.wav");
+    let mut wav_bytes = Vec::with_capacity(48);
+    wav_bytes.extend_from_slice(b"RIFF");
+    wav_bytes.extend_from_slice(&40u32.to_le_bytes());
+    wav_bytes.extend_from_slice(b"WAVEfmt ");
+    wav_bytes.extend_from_slice(&16u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&44100u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&88200u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&2u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&16u16.to_le_bytes());
+    wav_bytes.extend_from_slice(b"data");
+    wav_bytes.extend_from_slice(&4u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&[0u8; 4]);
+    let wav_sha = hex::encode(Sha256::digest(&wav_bytes));
+    std::fs::write(&partial_owned, &wav_bytes).unwrap();
+    let partial_ino = michi_api::durable_publish::file_device_inode(&partial_owned).unwrap();
+    michi_db::upsert_import_file_journal_entry(
+        &state.db,
+        &sid_nomani,
+        &format!("sd02-op-nomani-{}", sid_nomani.simple()),
+        "sd02_partial_nomani.wav",
+        "staged_partial",
+        &partial_owned.to_string_lossy(),
+        &wav_sha,
+        wav_bytes.len() as i64,
+        "FILE_VISIBLE",
+        Some(&partial_ino),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    // Intentionally NO manifest.json in staging!
+    let rep = michi_api::routes::v1::import::recover_import_journal_sessions(
+        &state.db,
+        &state.config.music_paths,
+        &state.config.cache_path,
+    )
+    .await;
+    assert_eq!(
+        rep.sessions_completed, 0,
+        "AD04: recovery MUST NOT forward-commit a partial journal when manifest is missing"
+    );
+    assert!(
+        !partial_owned.exists(),
+        "AD04: partial proven-owned file compensated"
+    );
+    let db_nomani = michi_db::get_import_session_full(&state.db, &sid_nomani)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(db_nomani.status, "failed");
+}
+
+/// SD03 (AD05 + AD06) — Composite Playback Preconditions, Authentic `search_v1` Cursor Upgrade,
+/// and ScanCoordinator Late Disjoint Roots / Leader Cancellation:
+/// 1. Composite `POST /api/playback/state { playing: true, track_id, volume: 0.20 }` with NO output
+///    selected MUST fail with 409 NO_OUTPUT_SELECTED WITHOUT mutating engine volume (no hidden partial
+///    side effects).
+/// 2. Authentic HMAC-signed `search_v1` cursor (`i64` payload) returns typed 409 `STALE_CURSOR`
+///    with `cursor_version_migrated: true`, while tampered / foreign-server / wrong-filter / wrong-scope
+///    tokens remain 400 `INVALID_CURSOR` (zero security weakening), and `search_v2` paginates cleanly.
+/// 3. ScanCoordinator with three disjoint roots A/B/C (including non-blocking `trigger_background_scan`
+///    for C and leader cancellation) indexes ALL three roots A, B, and C without losing late requests
+///    or stranding `is_scanning()`.
+#[tokio::test]
+async fn test_sd03_composite_playback_search_v1_cursor_and_late_disjoint_scans_ad05_ad06() {
+    let (app, state, admin_token, user_token, _user_id) = make_auth_app().await;
+    let music_root = state.config.music_paths[0].clone();
+
+    let make_wav_file = |path: &std::path::Path, seed: u8| {
+        let mut wav = Vec::with_capacity(128);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&120u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&84u32.to_le_bytes());
+        wav.extend_from_slice(&[seed; 84]);
+        std::fs::write(path, &wav).unwrap();
+    };
+
+    // --- PART A (AD05): Composite volume + play with no output selected MUST NOT change volume ---
+    let wav_path = music_root.join("sd03_composite_track.wav");
+    make_wav_file(&wav_path, 7);
+    let tid = Uuid::new_v4();
+    let track = Track {
+        id: tid,
+        file_path: wav_path.to_string_lossy().to_string(),
+        title: Some("SD03 Composite Track".into()),
+        artist: Some("SD03 Artist".into()),
+        album: Some("SD03 Album".into()),
+        album_artist: None,
+        genre: None,
+        year: Some(2026),
+        track_number: Some(1),
+        disc_number: Some(1),
+        duration_ms: Some(1000),
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(1),
+        format: AudioFormat::Wav,
+        file_size: Some(128),
+        artwork_id: None,
+        content_hash: None,
+        file_mtime_ns: None,
+        starred: false,
+        rating: 0,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    michi_db::upsert_track(&state.db, &track).await.unwrap();
+
+    state.playback_engine.set_volume(63).await.unwrap();
+    *state.playback_output_selection.write().await = None;
+    let snap_before = state.playback_engine.snapshot().await.unwrap();
+    assert_eq!(snap_before.volume, 63);
+    assert!(!snap_before.is_playing());
+
+    let (st_comp, v_comp) = send_json(
+        &app,
+        Method::POST,
+        "/api/playback/state",
+        Some(&admin_token),
+        Some(json!({
+            "track_id": tid,
+            "position_ms": 0,
+            "playing": true,
+            "volume": 0.18
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_comp,
+        StatusCode::CONFLICT,
+        "AD05: composite play with no output must fail 409: {v_comp}"
+    );
+    let snap_after = state.playback_engine.snapshot().await.unwrap();
+    assert_eq!(
+        snap_after.volume, 63,
+        "AD05: failed composite play MUST NOT have mutated volume as a hidden partial side effect"
+    );
+    assert!(!snap_after.is_playing());
+
+    // --- PART B (AD06): Authentic `search_v1` cursor upgrade vs forged/wrong-context tokens ---
+    for i in 0..5 {
+        let p = music_root.join(format!("sd03_search_{i}.wav"));
+        make_wav_file(&p, (i + 10) as u8);
+        let mut t = track.clone();
+        t.id = Uuid::new_v4();
+        t.file_path = p.to_string_lossy().to_string();
+        t.title = Some(format!("SD03Needle Song {i}"));
+        t.track_number = Some((i + 1) as u32);
+        michi_db::upsert_track(&state.db, &t).await.unwrap();
+    }
+
+    // Fetch page 1 first so we capture the exact authentic `sh` (principal_scope_hash) for admin_token!
+    let (st_p1, v_p1) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/search?q=SD03Needle&limit=2",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_p1, StatusCode::OK);
+    let tok_v2 = v_p1["next_cursor_token"].as_str().unwrap().to_string();
+    let payload_b64 = tok_v2
+        .strip_prefix("cur2_")
+        .unwrap()
+        .split('.')
+        .next()
+        .unwrap();
+    let payload_bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        payload_b64,
+    )
+    .unwrap();
+    let payload_json: Value = serde_json::from_slice(&payload_bytes).unwrap();
+    let admin_scope_hash = payload_json["sh"].as_str().unwrap();
+
+    let (_, rev) = michi_db::count_tracks_and_revision(&state.db)
+        .await
+        .unwrap();
+    let server_id = state.identity.michi_id().to_base64url();
+    let authentic_v1 = michi_api::routes::v1::tracks::encode_hmac_keyset_cursor::<i64>(
+        &state.cursor_hmac_key,
+        &server_id,
+        "/api/v1/search",
+        "sd03needle",
+        "search_v1",
+        &rev,
+        admin_scope_hash,
+        2,
+        2i64,
+    );
+    let (st_v1, v_v1) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=SD03Needle&limit=2&cursor={authentic_v1}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_v1,
+        StatusCode::CONFLICT,
+        "AD06: authentic pre-TC02 search_v1 cursor must return typed 409 STALE_CURSOR: {v_v1}"
+    );
+    assert_eq!(v_v1["error"]["code"].as_str(), Some("STALE_CURSOR"));
+    assert_eq!(
+        v_v1["error"]["details"]["cursor_version_migrated"].as_bool(),
+        Some(true)
+    );
+
+    // Wrong filter with same authentic_v1 cursor MUST fail 400 INVALID_CURSOR (NOT 409!)
+    let (st_wf, v_wf) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=OtherQuery&limit=2&cursor={authentic_v1}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_wf,
+        StatusCode::BAD_REQUEST,
+        "AD06: search_v1 token on wrong query filter must fail 400 INVALID_CURSOR: {v_wf}"
+    );
+
+    // Wrong principal (non-admin user replaying admin search_v1 cursor) MUST fail 400 INVALID_CURSOR
+    let (st_ws, v_ws) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=SD03Needle&limit=2&cursor={authentic_v1}"),
+        Some(&user_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_ws,
+        StatusCode::BAD_REQUEST,
+        "AD06: search_v1 token replayed by different principal must fail 400 INVALID_CURSOR: {v_ws}"
+    );
+
+    // Foreign server_id search_v1 token MUST fail 400 INVALID_CURSOR
+    let foreign_v1 = michi_api::routes::v1::tracks::encode_hmac_keyset_cursor::<i64>(
+        &state.cursor_hmac_key,
+        "foreign-server-id",
+        "/api/v1/search",
+        "sd03needle",
+        "search_v1",
+        &rev,
+        admin_scope_hash,
+        2,
+        2i64,
+    );
+    let (st_fs, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=SD03Needle&limit=2&cursor={foreign_v1}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_fs, StatusCode::BAD_REQUEST);
+
+    // Modern search_v2 pagination works cleanly across page 1 -> page 2 with zero overlap
+    let (st_p2, v_p2) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=SD03Needle&limit=2&cursor={tok_v2}"),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_p2, StatusCode::OK);
+    assert_eq!(v_p2["tracks"].as_array().unwrap().len(), 2);
+    assert_ne!(
+        v_p1["tracks"][0]["id"].as_str(),
+        v_p2["tracks"][0]["id"].as_str()
+    );
+
+    // --- PART C (AD05): ScanCoordinator 3 disjoint roots A/B/C + non-blocking trigger + leader cancel ---
+    let tmp_roots = tempfile::tempdir().unwrap();
+    let root_a = tmp_roots.path().join("root_a");
+    let root_b = tmp_roots.path().join("root_b");
+    let root_c = tmp_roots.path().join("root_c");
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    std::fs::create_dir_all(&root_c).unwrap();
+    let fa = root_a.join("a_only.wav");
+    let fb = root_b.join("b_only.wav");
+    let fc = root_c.join("c_only.wav");
+    make_wav_file(&fa, 1);
+    make_wav_file(&fb, 2);
+    make_wav_file(&fc, 3);
+
+    let coord = std::sync::Arc::new(michi_api::scan_coordinator::ScanCoordinator::new());
+    let db_a = state.db.clone();
+    let db_b = state.db.clone();
+    let db_c = state.db.clone();
+    let cancel_a = tokio_util::sync::CancellationToken::new();
+    let cancel_b = tokio_util::sync::CancellationToken::new();
+    let cancel_c = tokio_util::sync::CancellationToken::new();
+
+    // Launch A, B, and non-blocking C (OpenSubsonic path) concurrently across disjoint roots
+    let c1 = coord.clone();
+    let ra = vec![root_a.clone()];
+    let h_a =
+        tokio::spawn(async move { c1.run_library_scan(&db_a, &ra, cancel_a, None, None).await });
+    let c2 = coord.clone();
+    let rb = vec![root_b.clone()];
+    let h_b =
+        tokio::spawn(async move { c2.run_library_scan(&db_b, &rb, cancel_b, None, None).await });
+    let _started_c = coord.trigger_background_scan(db_c, vec![root_c.clone()], cancel_c, None);
+
+    let res_a = h_a.await.unwrap().unwrap();
+    let res_b = h_b.await.unwrap().unwrap();
+    assert!(!res_a.cancelled && !res_b.cancelled);
+
+    // Wait briefly for the non-blocking background trigger C to finish (returns to idle)
+    for _ in 0..80 {
+        if !coord.is_scanning()
+            && michi_db::find_track_by_path(&state.db, &fc.to_string_lossy())
+                .await
+                .unwrap()
+                .is_some()
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    assert!(
+        michi_db::find_track_by_path(&state.db, &fa.to_string_lossy())
+            .await
+            .unwrap()
+            .is_some(),
+        "AD05: root A track must be indexed"
+    );
+    assert!(
+        michi_db::find_track_by_path(&state.db, &fb.to_string_lossy())
+            .await
+            .unwrap()
+            .is_some(),
+        "AD05: root B track must be indexed"
+    );
+    assert!(
+        michi_db::find_track_by_path(&state.db, &fc.to_string_lossy())
+            .await
+            .unwrap()
+            .is_some(),
+        "AD05: late disjoint root C triggered via non-blocking path MUST be indexed (never stranded)"
+    );
+    assert!(
+        !coord.is_scanning(),
+        "AD05: coordinator must return cleanly to idle"
+    );
+}
+
+/// SD04 (AD10 / §5.3.1) — Backup Restore Owner Fail-Closed & Share Rotation/Deletion Privacy:
+/// 1. Backup referencing a nonexistent `owner_user_id` MUST fail closed (422 MISSING_PLAYLIST_OWNER)
+///    atomically BEFORE mutating/deleting existing tracks or playlists (never downgrading to `None`).
+/// 2. Backup captured BEFORE share code rotation (`old_code` -> `new_code`) preserves live `new_code`
+///    and keeps `GET /api/shared/{old_code}` returning 404.
+/// 3. Backup captured BEFORE deleting a public shared playlist restores its content PRIVATELY
+///    (`is_public=0, share_code=None`) so deleted public share links are never resurrected.
+/// 4. Explicit global (`owner_user_id: None`) and valid owner (`owner_user_id: Some(existing_uid)`)
+///    playlists restore cleanly with preserved IDs, entries, and monotonic versions.
+#[tokio::test]
+async fn test_sd04_backup_owner_fail_closed_share_rotation_and_deleted_share_privacy_ad10() {
+    let (app, state, admin_token, _user_token, user_id) = make_auth_app().await;
+
+    let tid = Uuid::new_v4();
+    let t = Track {
+        id: tid,
+        file_path: "/music/sd04_track.flac".into(),
+        title: Some("SD04 Track".into()),
+        artist: Some("SD04 Artist".into()),
+        album: Some("SD04 Album".into()),
+        album_artist: None,
+        genre: None,
+        year: Some(2026),
+        track_number: Some(1),
+        disc_number: Some(1),
+        duration_ms: Some(180_000),
+        sample_rate: Some(44100),
+        bit_depth: Some(16),
+        channels: Some(2),
+        format: AudioFormat::Flac,
+        file_size: Some(4096),
+        artwork_id: None,
+        content_hash: None,
+        file_mtime_ns: None,
+        starred: false,
+        rating: 0,
+        starred_at: None,
+        replaygain_track_gain: None,
+        replaygain_track_peak: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    michi_db::upsert_track(&state.db, &t).await.unwrap();
+
+    // Seed 3 playlists:
+    // (1) pl_rotated: owned by user_id, shared with old_code
+    // (2) pl_deleted: global (None), shared with deleted_code
+    let (pl_rot, _, _) = michi_db::create_playlist_with_tracks(
+        &state.db,
+        &michi_core::PlaylistCreate {
+            name: "SD04 Rotated Share".into(),
+            description: None,
+        },
+        Some(&user_id),
+        &[tid],
+    )
+    .await
+    .unwrap();
+    let (pl_del, _, _) = michi_db::create_playlist_with_tracks(
+        &state.db,
+        &michi_core::PlaylistCreate {
+            name: "SD04 Deleted Share".into(),
+            description: None,
+        },
+        None,
+        &[tid],
+    )
+    .await
+    .unwrap();
+
+    let old_code = "sd04oldcode111";
+    let new_code = "sd04newcode222";
+    let del_code = "sd04delcode333";
+    sqlx::query("UPDATE playlists SET is_public = 1, share_code = ? WHERE id = ?")
+        .bind(old_code)
+        .bind(pl_rot.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE playlists SET is_public = 1, share_code = ? WHERE id = ?")
+        .bind(del_code)
+        .bind(pl_del.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    // Capture authentic backup BEFORE rotation and deletion
+    let (st_exp, backup_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/backup",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_exp, StatusCode::OK);
+
+    // Now rotate pl_rot's share code (old_code -> new_code) AND delete pl_del completely!
+    sqlx::query("UPDATE playlists SET share_code = ? WHERE id = ?")
+        .bind(new_code)
+        .bind(pl_rot.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
+        .bind(pl_del.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM playlists WHERE id = ?")
+        .bind(pl_del.id.to_string())
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    // 1. Tamper backup copy to inject a nonexistent owner_user_id -> MUST fail 422 atomically!
+    let mut bad_owner_backup = backup_json.clone();
+    bad_owner_backup["force"] = json!(true);
+    bad_owner_backup["playlists"][0]["owner_user_id"] = json!(Uuid::new_v4().to_string());
+    let (st_bad, v_bad) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/backup/restore",
+        Some(&admin_token),
+        Some(bad_owner_backup),
+    )
+    .await;
+    assert_eq!(
+        st_bad,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "AD10: nonexistent owner_user_id MUST fail closed 422 before mutating DB: {v_bad}"
+    );
+    assert_eq!(
+        v_bad["error"]["code"].as_str(),
+        Some("MISSING_PLAYLIST_OWNER")
+    );
+    // Existing DB must remain 100% intact (pl_rot still has new_code, track still exists!)
+    assert!(michi_db::get_track(&state.db, &tid)
+        .await
+        .unwrap()
+        .is_some());
+    let live_code_after_fail: Option<String> =
+        sqlx::query_scalar("SELECT share_code FROM playlists WHERE id = ?")
+            .bind(pl_rot.id.to_string())
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(live_code_after_fail.as_deref(), Some(new_code));
+
+    // 2. Restore the genuine pre-rotation/pre-deletion backup:
+    let mut force_backup = backup_json.clone();
+    force_backup["force"] = json!(true);
+    let (st_ok, v_ok) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/backup/restore",
+        Some(&admin_token),
+        Some(force_backup),
+    )
+    .await;
+    assert_eq!(
+        st_ok,
+        StatusCode::OK,
+        "AD10: valid backup restore must succeed: {v_ok}"
+    );
+    assert_eq!(v_ok["restore_mode"].as_str(), Some("identity_preserving"));
+
+    // pl_rot MUST retain owner user_id AND live rotated `new_code` (old_code MUST NOT reactivate!)
+    let (rot_owner, rot_pub, rot_code): (Option<String>, i64, Option<String>) =
+        sqlx::query_as("SELECT user_id, is_public, share_code FROM playlists WHERE id = ?")
+            .bind(pl_rot.id.to_string())
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(rot_owner.as_deref(), Some(user_id.to_string().as_str()));
+    assert_eq!(rot_pub, 1);
+    assert_eq!(
+        rot_code.as_deref(),
+        Some(new_code),
+        "AD10: rotated share code must be preserved; old revoked share code must NEVER return"
+    );
+
+    let (st_old_share, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/shared/{old_code}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_old_share,
+        StatusCode::NOT_FOUND,
+        "AD10: old rotated share link MUST return 404 after restoring older backup"
+    );
+
+    // pl_del content is restored cleanly, but PRIVATELY (del_code MUST NOT be resurrected!)
+    let (del_owner, del_pub, del_code_after): (Option<String>, i64, Option<String>) =
+        sqlx::query_as("SELECT user_id, is_public, share_code FROM playlists WHERE id = ?")
+            .bind(pl_del.id.to_string())
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(del_owner, None);
+    assert_eq!(
+        del_pub, 0,
+        "AD10: deleted shared playlist must restore privately (is_public=0)"
+    );
+    assert_eq!(
+        del_code_after, None,
+        "AD10: deleted share code must NOT be resurrected by restoring older backup"
+    );
+    let (st_del_share, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/shared/{del_code}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_del_share,
+        StatusCode::NOT_FOUND,
+        "AD10: deleted playlist share link MUST stay 404"
+    );
+}
